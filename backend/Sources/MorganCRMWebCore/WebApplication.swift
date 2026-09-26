@@ -1,0 +1,322 @@
+import Hummingbird
+import HummingbirdWebSocket
+import NIOCore
+import Foundation
+
+extension AuthorizationDTO: ResponseCodable {}
+extension ChatDTO: ResponseCodable {}
+extension MessageDTO: ResponseCodable {}
+extension MessagePageDTO: ResponseCodable {}
+extension ChatContextDTO: ResponseCodable {}
+extension ChatDetailsDTO: ResponseCodable {}
+extension CRMCatalogDTO: ResponseCodable {}
+extension TaskDTO: ResponseCodable {}
+extension EmojiListDTO: ResponseCodable {}
+extension FocusDTO: ResponseCodable {}
+extension HealthDTO: ResponseCodable {}
+extension HistoryDiagnosticsDTO: ResponseCodable {}
+
+public enum WebApplication {
+    public static func run() async throws {
+        let repository = try CRMRepository(databaseURL: AppPaths.crmDatabase())
+        try await repository.initialize()
+        let eventHub = EventHub()
+        let telegram = TelegramEngine(repository: repository, eventHub: eventHub)
+        await telegram.start()
+
+        let router = Router()
+        router.get("/health") { _, _ -> HealthDTO in HealthDTO(status: "ok") }
+        router.get("/api/status") { _, _ -> AuthorizationDTO in await telegram.status() }
+        router.post("/api/telegram/credentials") { request, context async throws -> AuthorizationDTO in
+            let input = try await request.decode(as: TelegramCredentialsInput.self, context: context)
+            do { return try await telegram.configure(apiID: input.apiID, apiHash: input.apiHash) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/telegram/authorization") { request, context async throws -> AuthorizationDTO in
+            let input = try await request.decode(as: AuthorizationInput.self, context: context)
+            do { return try await telegram.submitAuthorization(input) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/chats") { request, _ async throws -> [ChatDTO] in
+            do {
+                return try await telegram.chats(
+                    search: queryValue(request, named: "q"),
+                    lane: queryValue(request, named: "lane")
+                )
+            } catch { throw httpError(error) }
+        }
+        router.get("/api/catalog") { _, _ async throws -> CRMCatalogDTO in
+            do { return try await telegram.catalog() }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/catalog/folders") { request, context async throws -> CRMCatalogDTO in
+            let input = try await request.decode(as: FolderInput.self, context: context)
+            do { return try await telegram.createFolder(input) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/catalog/folders/{id}") { request, context async throws -> CRMCatalogDTO in
+            let id = try context.parameters.require("id")
+            let input = try await request.decode(as: FolderInput.self, context: context)
+            do { return try await telegram.updateFolder(id: id, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/catalog/folders/{id}") { _, context async throws -> CRMCatalogDTO in
+            let id = try context.parameters.require("id")
+            do { return try await telegram.deleteFolder(id: id) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/catalog/folders/reorder") { request, context async throws -> CRMCatalogDTO in
+            let input = try await request.decode(as: ReorderInput.self, context: context)
+            do { return try await telegram.reorderFolders(ids: input.ids) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/catalog/statuses") { request, context async throws -> CRMCatalogDTO in
+            let input = try await request.decode(as: StatusInput.self, context: context)
+            do { return try await telegram.createStatus(input) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/catalog/statuses/{id}") { request, context async throws -> CRMCatalogDTO in
+            let id = try context.parameters.require("id")
+            let input = try await request.decode(as: StatusInput.self, context: context)
+            do { return try await telegram.updateStatus(id: id, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/catalog/statuses/{id}") { request, context async throws -> CRMCatalogDTO in
+            let id = try context.parameters.require("id")
+            do { return try await telegram.deleteStatus(id: id, replacementID: queryValue(request, named: "replacement")) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/catalog/statuses/reorder") { request, context async throws -> CRMCatalogDTO in
+            let input = try await request.decode(as: ReorderInput.self, context: context)
+            do { return try await telegram.reorderStatuses(ids: input.ids) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/catalog/{kind}") { request, context async throws -> CRMCatalogDTO in
+            let kind = try requireVocabulary(context)
+            let input = try await request.decode(as: VocabularyInput.self, context: context)
+            do { return try await telegram.createVocabulary(kind: kind, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/catalog/{kind}/{id}") { request, context async throws -> CRMCatalogDTO in
+            let kind = try requireVocabulary(context)
+            let id = try context.parameters.require("id")
+            let input = try await request.decode(as: VocabularyInput.self, context: context)
+            do { return try await telegram.updateVocabulary(kind: kind, id: id, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/catalog/{kind}/{id}") { _, context async throws -> CRMCatalogDTO in
+            let kind = try requireVocabulary(context)
+            let id = try context.parameters.require("id")
+            do { return try await telegram.deleteVocabulary(kind: kind, id: id) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/chats/visibility") { request, context async throws -> [ChatDTO] in
+            let input = try await request.decode(as: VisibilityInput.self, context: context)
+            do { return try await telegram.setVisibility(input) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}") { _, context async throws -> ChatContextDTO in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.chatContext(chatID: chatID) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/open") { _, context async throws -> MessagePageDTO in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.openChat(chatID) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/messages") { request, context async throws -> MessagePageDTO in
+            let chatID = try requireChatID(context)
+            let before = queryValue(request, named: "before").flatMap(Int64.init)
+            let after = queryValue(request, named: "after").flatMap(Int64.init)
+            do {
+                return try await telegram.history(chatID: chatID, cursor: before ?? after, direction: after == nil ? "older" : "newer")
+            } catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/history-diagnostics") { _, context async throws -> HistoryDiagnosticsDTO in
+            let chatID = try requireChatID(context)
+            return await telegram.historyDiagnostics(chatID: chatID)
+        }
+        router.post("/api/chats/{chatID}/messages") { request, context async throws -> MessageDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: SendMessageInput.self, context: context)
+            do { return try await telegram.sendText(chatID: chatID, text: input.text, replyTo: input.replyToMessageID.flatMap(Int64.init)) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/media") { request, context async throws -> MessageDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: SendMediaInput.self, context: context)
+            do { return try await telegram.sendMedia(chatID: chatID, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/details") { _, context async throws -> ChatDetailsDTO in
+            let chatID = try requireChatID(context)
+            guard let details = await telegram.details(chatID: chatID) else {
+                throw HTTPError(.notFound, message: "Telegram пока не дал сведения об этом чате.")
+            }
+            return details
+        }
+        router.get("/api/chats/{chatID}/messages/{messageID}/actions") { _, context async throws -> MessageDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            do { return try await telegram.messageCapabilities(chatID: chatID, messageID: messageID) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/messages/{messageID}/context") { _, context async throws -> MessagePageDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            do { return try await telegram.messageContext(chatID: chatID, messageID: messageID) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/messages/{messageID}/available-reactions") { _, context async throws -> EmojiListDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            do { return EmojiListDTO(emojis: try await telegram.availableReactions(chatID: chatID, messageID: messageID)) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/chats/{chatID}/messages/{messageID}") { request, context async throws -> MessageDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            let input = try await request.decode(as: EditMessageInput.self, context: context)
+            do { return try await telegram.editMessage(chatID: chatID, messageID: messageID, text: input.text) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/chats/{chatID}/messages/{messageID}") { request, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            let revoke = queryValue(request, named: "revoke") == "true"
+            do { try await telegram.deleteMessage(chatID: chatID, messageID: messageID, revoke: revoke) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/chats/{chatID}/messages/{messageID}/reactions") { request, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let rawMessageID = try context.parameters.require("messageID")
+            guard let messageID = Int64(rawMessageID) else {
+                throw HTTPError(.badRequest, message: "Некорректный идентификатор сообщения.")
+            }
+            let input = try await request.decode(as: ReactionInput.self, context: context)
+            do { try await telegram.toggleReaction(chatID: chatID, messageID: messageID, input: input) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/messages/{messageID}/reply") { request, context async throws -> MessageDTO in
+            let rawMessageID = try context.parameters.require("messageID")
+            guard let messageID = Int64(rawMessageID) else {
+                throw HTTPError(.badRequest, message: "Некорректный идентификатор сообщения.")
+            }
+            let input = try await request.decode(as: ReplyInput.self, context: context)
+            guard let chatID = Int64(input.chatID) else { throw HTTPError(.badRequest, message: "Некорректный идентификатор чата.") }
+            do { return try await telegram.sendText(chatID: chatID, text: input.text, replyTo: messageID) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/chats/{chatID}/crm") { request, context async throws -> ChatContextDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: CRMUpdateInput.self, context: context)
+            do { return try await telegram.updateCRM(chatID: chatID, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/tasks") { request, context async throws -> TaskDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: CreateTaskInput.self, context: context)
+            do { return try await telegram.createTask(chatID: chatID, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/tasks/{taskID}") { request, context async throws -> TaskDTO in
+            let taskID = try context.parameters.require("taskID")
+            // A bodyless PATCH keeps meaning "toggle", which is what the
+            // checkbox in the inspector and in Focus sends.
+            let input = (try? await request.decode(as: UpdateTaskInput.self, context: context))
+                ?? UpdateTaskInput(title: nil, dueDate: nil, clearDueDate: nil, toggle: true)
+            do { return try await telegram.updateTask(id: taskID, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/tasks/{taskID}") { _, context async throws -> HealthDTO in
+            let taskID = try context.parameters.require("taskID")
+            do { try await telegram.deleteTask(id: taskID) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.get("/api/focus") { _, _ async throws -> FocusDTO in
+            do { return try await telegram.focusSnapshot() }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/media/{fileID}") { _, context async throws -> Response in
+            let rawFileID = try context.parameters.require("fileID")
+            guard let fileID = Int64(rawFileID) else {
+                throw HTTPError(.badRequest, message: "Некорректный идентификатор файла.")
+            }
+            do {
+                let file = try await telegram.media(fileID: fileID)
+                var headers = HTTPFields()
+                headers[.contentType] = file.mimeType
+                headers[.cacheControl] = "private, max-age=300"
+                return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: file.data)))
+            } catch { throw httpError(error) }
+        }
+
+        let webSocketRouter = Router(context: BasicWebSocketRequestContext.self)
+        webSocketRouter.ws("/api/events") { request, _ in
+            let origin = request.headers[.origin] ?? ""
+            guard origin == "http://localhost:3000" || origin == "http://127.0.0.1:3000" else { return .dontUpgrade }
+            return .upgrade()
+        } onUpgrade: { inbound, outbound, _ in
+            let (subscriptionID, stream) = await eventHub.subscribe()
+            let sender = Task {
+                let encoder = JSONEncoder()
+                for await event in stream {
+                    guard let data = try? encoder.encode(event),
+                          let text = String(data: data, encoding: .utf8) else { continue }
+                    try await outbound.write(.text(text))
+                }
+            }
+            do {
+                for try await _ in inbound { }
+            } catch { }
+            sender.cancel()
+            await eventHub.unsubscribe(subscriptionID)
+        }
+
+        let port = Int(ProcessInfo.processInfo.environment["MORGANCRM_WEB_API_PORT"] ?? "8081") ?? 8081
+        let app = Application(
+            router: router,
+            server: .http1WebSocketUpgrade(webSocketRouter: webSocketRouter),
+            configuration: .init(address: .hostname("127.0.0.1", port: port))
+        )
+        do { try await app.runService() }
+        catch { await telegram.shutdown(); throw error }
+        await telegram.shutdown()
+    }
+
+    private static func requireMessageID(_ context: BasicRequestContext) throws -> Int64 {
+        let raw = try context.parameters.require("messageID")
+        guard let value = Int64(raw) else { throw HTTPError(.badRequest, message: "Некорректный идентификатор сообщения.") }
+        return value
+    }
+
+    /// Only the two editable vocabularies are routable; anything else is a
+    /// bad request rather than a table name reaching the repository.
+    private static func requireVocabulary(_ context: BasicRequestContext) throws -> String {
+        let kind = try context.parameters.require("kind")
+        guard kind == "tags" || kind == "labels" else {
+            throw HTTPError(.notFound, message: "Неизвестный раздел каталога.")
+        }
+        return kind
+    }
+
+    private static func requireChatID(_ context: BasicRequestContext) throws -> Int64 {
+        let raw = try context.parameters.require("chatID")
+        guard let value = Int64(raw) else { throw HTTPError(.badRequest, message: "Некорректный идентификатор чата.") }
+        return value
+    }
+
+    private static func queryValue(_ request: Request, named name: String) -> String? {
+        guard let query = request.uri.query,
+              let components = URLComponents(string: "http://localhost/?\(query)") else { return nil }
+        return components.queryItems?.first(where: { $0.name == name })?.value
+    }
+
+    private static func httpError(_ error: Error) -> HTTPError {
+        HTTPError(.badRequest, message: error.localizedDescription)
+    }
+}

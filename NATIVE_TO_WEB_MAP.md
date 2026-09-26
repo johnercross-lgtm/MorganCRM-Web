@@ -1,0 +1,29 @@
+# Native MorganCRM → Web map
+
+| Native file/type | Ответственность | Web module | Решение и причина |
+|---|---|---|---|
+| `Telegram/TDLibClient.swift` | Поток TDLib JSON, сопоставление ответов, корректное закрытие | `backend/.../TDLibClient.swift` | Адаптировать: оставить порядок update/response и shutdown contract, убрать SwiftUI/DEBUG probes |
+| `Telegram/TelegramService.swift` | Авторизация, список чатов, history, unread, send, media, updates | `backend/.../TelegramEngine.swift` | Адаптировать как серверный actor и typed events; native service связан с Combine/SwiftUI, `@MainActor` и UI channels |
+| `Telegram/TelegramMessage.swift` | Разбор сообщений, текста/entities, replies, send status, реакции | `backend/.../Domain/TelegramMessage.swift` | Повторно использовать Foundation-only доменную модель как исходный код web target |
+| `Telegram/TelegramModels.swift` | Telegram chat/auth модели и JSON mapping | `backend/.../Domain/TelegramModels.swift` | Повторно использовать; DTO сериализация добавляется отдельно, TDLib JSON не уходит в браузер |
+| `Telegram/TelegramMediaModels.swift` | Типизированные файлы, фото, видео, голосовые сообщения | `backend/.../Domain/TelegramMediaModels.swift` | Повторно использовать; выдача файлов оборачивается opaque HTTP ID |
+| `Telegram/ChatHistory.swift` | Merge, dedupe, cursor boundaries, 500-сообщений окно | `backend/.../Domain/ChatHistory.swift` | Повторно использовать; viewport anchor реализуется в React virtualizer |
+| `Models/CRMVisibility.swift` | CRM triage + Telegram-kind defaults + precedence | `backend/.../Domain/CRMVisibility.swift` | Повторно использовать; операции записи идут в отдельную SQLite базу |
+| `Models/CRMModels.swift` (`CRMChat`, `CRMStatus`, `Project`, `Tag`, `CRMTask`) | CRM поля и бизнес-связи | `backend/.../Domain/CRMChatRecord.swift`, `Domain/CRMCatalogModels.swift`, `CRMRepository.swift` | Перенесено: те же поля и те же идентификаторы статусов; SwiftData нельзя безопасно разделить с native store |
+| `Models/CRMWorkspace.swift` (`CRMLabel`, `FocusPlanner`, `FocusSnapshot`) | Ярлыки и вся логика Фокуса | `backend/.../Domain/CRMProjection.swift` | Перенесено как чистые функции: today/attention/pins/notes. Календарь EventKit и очередь отложенных сообщений — gap |
+| `Views/ChatListSnapshotStore.swift` (`ChatListProjection`, `SidebarCountsProjection`) | Состав и счётчики каждого раздела списка | `backend/.../Domain/CRMProjection.swift` (`CRMLane`, `CRMProjection`) | Перенесены те же правила; SwiftUI-кеш снимков не нужен — фильтрация идёт на сервере |
+| `Store/CRMStore.swift` | Seed, triage, Telegram→CRM sync, tag migration | `backend/.../CRMRepository.swift` | Адаптировать правила без открытия canonical SwiftData файла |
+| `Store/CRMCatalog.swift` | Папки, статусы, tags/labels, smart collections, filters | `CRMRepository` (CRUD) + `/api/catalog/*` + `WorkspaceSidebar.tsx` | Перенесено: дерево папок, защита от цикла, удаление с переносом чатов/подпапок, переименование без потери связей. Smart collections — gap |
+| `Views/ContentView.swift`, `WorkspaceNavigation.swift` | Focus, sidebar destinations, chat switching | `MorganCRMWorkspace.tsx`, `WorkspaceSidebar.tsx`, `ChatRow.tsx`, `ChatMenu.tsx`, `FocusDashboard.tsx` | Переписана презентация; видимость, сортировка и состав разделов сохранены. Разделы по статусу, метке и ярлыку добавлены сверх native |
+| `Views/ChatDetailView.swift`, `HistoryViewport.swift` | Chat UX, loading, anchors, reply navigation | `frontend/src/components/MessageTimeline.tsx` | Переписать на virtualized DOM; сохранить cursor semantics и per-chat viewport |
+| `Views/Inspector/CRMInspectorView.swift` | CRM context: статус, папки, priority, labels, tags, actions, tasks, notes | `frontend/src/components/CRMInspector.tsx` | Переписан как read-view с инлайновым редактированием. Доступы (credentials) и ссылки — gap |
+| `Views/ChatDetailView.swift` (`MessageActionItems`) | Reply, копирование, реакции, изменить, удалить | `MessageTimeline.tsx` + `/messages/{id}/actions`, `/available-reactions`, PATCH/DELETE | Перенесено с тем же правилом: действие показывается только после ответа TDLib. Пересылка и выделение диапазона — gap |
+| `Telegram/TelegramService.swift` (`TelegramMessageCapabilities`) | `can_be_edited` / `can_be_deleted_*` | `backend/.../Domain/TelegramMessageCapabilities.swift` | Повторно использовано; разбор добавлен в web-копию `TelegramMessage` вместе с `edit_date` |
+| `Telegram/KeychainStore.swift` | Хранение ключей native app | `backend/.../KeychainStore.swift` | Адаптировать с другими Keychain service/account names |
+| `Store/AppPaths.swift`, `MorganCRMApp.swift` | Canonical path и lifecycle native приложения | `backend/.../AppPaths.swift`, `main.swift` | Отдельные web paths и graceful TDLib shutdown; native пути не используются |
+| `Telegram/TelegramMediaRecorder.swift` | Voice/video recording | planned web media capture | Переписывать через browser MediaRecorder после базовых file/photo/video flows |
+| `Views/ScheduleMessageView.swift`, `MessageScheduling.swift` | Scheduled message workflow | planned | Не смешивать с обычным send path; переносить отдельным этапом |
+| EventKit Focus calendar | Calendar permissions and event planning | planned backend macOS integration | Веб-клиент не имеет доступа к нативному EventKit workflow без серверного bridge |
+| AI Usage, Meet launcher, Credentials vault, Useful Links | Supporting app modules | planned CRM modules | Вне первого Telegram+CRM interaction slice, отметить gaps до реализации |
+
+В web project сохраняются адаптированные Foundation-only domain-копии: `TelegramMessage`, `TelegramModels`, `TelegramMediaModels`, `TelegramUserInfo`, `ChatHistory`, `CRMVisibility` и правило `MyChatBotRule`. Native checkout не редактируется. TDLib binary в web target — независимая копия arm64 dylib той же версии `1.8.67`.

@@ -1,0 +1,9 @@
+.DS_Store
+.next/
+node_modules/
+frontend/node_modules/
+frontend/.next/
+backend/.build/
+backend/.swiftpm/
+*.tsbuildinfo
+coverage/

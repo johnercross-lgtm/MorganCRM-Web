@@ -1,0 +1,5 @@
+module CTDLib [system] {
+    header "include/td/telegram/td_json_client.h"
+    link "tdjson.1.8.67"
+    export *
+}

@@ -1,0 +1,1332 @@
+import Foundation
+
+actor TelegramEngine {
+    private let repository: CRMRepository
+    private let eventHub: EventHub
+    private var client: TDLibClient?
+    private var updateContinuation: AsyncStream<[String: Any]>.Continuation?
+    private var updateTask: Task<Void, Never>?
+    private var authorization = AuthorizationDTO(
+        state: "needsCredentials", prompt: "Введите Telegram API ID и API hash.", hint: nil,
+        error: nil, credentialsConfigured: false, accountName: nil
+    )
+    private var chats: [Int64: TelegramChat] = [:]
+    private var histories: [Int64: ChatHistory] = [:]
+    private var initialHistoryTasks: [Int64: Task<Void, Error>] = [:]
+    private var historyDiagnosticsByChat: [Int64: HistoryDiagnostics] = [:]
+    private var openChatID: Int64?
+    private var lastReadOutboxID: [Int64: Int64] = [:]
+    private var botUserIDs: Set<Int64> = []
+    /// Display names for message senders and service events. Filled from
+    /// `updateUser` and, when a history page names somebody unseen, by one
+    /// `getUser` per person rather than one per message.
+    private var userNames: [Int64: String] = [:]
+    /// Telegram's own view of a chat for the header: presence, members, bio.
+    private var chatDetails: [Int64: ChatDetailsDTO] = [:]
+    /// Last known presence per user, so a private chat's header can be built
+    /// without asking TDLib again on every render.
+    private var userPresence: [Int64: (state: String, lastSeen: Date?)] = [:]
+    private let encoder = JSONEncoder()
+
+    init(repository: CRMRepository, eventHub: EventHub) {
+        self.repository = repository
+        self.eventHub = eventHub
+        encoder.dateEncodingStrategy = .iso8601
+    }
+
+    func start() async {
+        do {
+            let apiID = try KeychainStore.read("telegram.api-id")
+            let apiHash = try KeychainStore.read("telegram.api-hash")
+            guard let apiID, let apiHash, Int(apiID) != nil, !apiHash.isEmpty else { return }
+            authorization.credentialsConfigured = true
+            try await startClient()
+        } catch {
+            authorization.error = safeError(error)
+        }
+    }
+
+    func status() -> AuthorizationDTO { authorization }
+
+    func configure(apiID: String, apiHash: String) async throws -> AuthorizationDTO {
+        let cleanID = apiID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHash = apiHash.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let numericID = Int(cleanID), numericID > 0, !cleanHash.isEmpty else {
+            throw EngineError.invalidCredentials
+        }
+        try KeychainStore.save(cleanID, account: "telegram.api-id")
+        try KeychainStore.save(cleanHash, account: "telegram.api-hash")
+        authorization.credentialsConfigured = true
+        authorization.error = nil
+        try await startClient()
+        return authorization
+    }
+
+    func submitAuthorization(_ input: AuthorizationInput) async throws -> AuthorizationDTO {
+        let value = input.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch authorization.state {
+        case "waitingForPhoneNumber":
+            guard !value.isEmpty else { throw EngineError.invalidAuthorizationInput }
+            _ = try await requestThrowing(["@type": "setAuthenticationPhoneNumber", "phone_number": value])
+        case "waitingForCode":
+            guard !value.isEmpty else { throw EngineError.invalidAuthorizationInput }
+            _ = try await requestThrowing(["@type": "checkAuthenticationCode", "code": value])
+        case "waitingForPassword":
+            guard !value.isEmpty else { throw EngineError.invalidAuthorizationInput }
+            _ = try await requestThrowing(["@type": "checkAuthenticationPassword", "password": value])
+        case "waitingForEmailAddress":
+            guard !value.isEmpty else { throw EngineError.invalidAuthorizationInput }
+            _ = try await requestThrowing(["@type": "setAuthenticationEmailAddress", "email_address": value])
+        case "waitingForEmailCode":
+            guard !value.isEmpty else { throw EngineError.invalidAuthorizationInput }
+            _ = try await requestThrowing(["@type": "checkAuthenticationEmailCode", "code": ["@type": "emailAddressAuthenticationCode", "code": value]])
+        case "waitingForRegistration":
+            guard let firstName = input.firstName?.trimmingCharacters(in: .whitespacesAndNewlines), !firstName.isEmpty else {
+                throw EngineError.invalidAuthorizationInput
+            }
+            _ = try await requestThrowing(["@type": "registerUser", "first_name": firstName, "last_name": input.lastName ?? ""])
+        default:
+            throw EngineError.authorizationNotWaiting
+        }
+        return authorization
+    }
+
+    /// The chats one sidebar destination holds, in the order a chat list is
+    /// read: pinned first, then by last message. Membership is decided by the
+    /// same rules as native `ChatListProjection` — this is a working CRM, not
+    /// the whole Telegram account.
+    func chats(search query: String? = nil, lane rawLane: String? = nil) async throws -> [ChatDTO] {
+        let records = try await repository.allChats()
+        let statuses = try await repository.statuses()
+        let roles = Dictionary(statuses.map { ($0.id, $0.role) }, uniquingKeysWith: { first, _ in first })
+        let selected = CRMProjection.search(query, in: CRMProjection.chats(in: CRMLane.parse(rawLane), from: records, statusRoles: roles))
+        let openTaskChatIDs = Set(try await repository.allOpenTasks().compactMap(\.telegramChatID))
+
+        return selected
+            .map { record in (record, chats[record.telegramID]) }
+            .sorted { left, right in
+                let leftPinned = left.1?.isPinned ?? false
+                let rightPinned = right.1?.isPinned ?? false
+                if leftPinned != rightPinned { return leftPinned }
+                let leftDate = left.1?.lastMessageAt ?? left.0.lastMessageAt ?? .distantPast
+                let rightDate = right.1?.lastMessageAt ?? right.0.lastMessageAt ?? .distantPast
+                if leftDate != rightDate { return leftDate > rightDate }
+                return left.0.title.localizedStandardCompare(right.0.title) == .orderedAscending
+            }
+            .map { ChatDTO(telegram: $0.1, crm: $0.0, hasOpenTask: openTaskChatIDs.contains($0.0.telegramID)) }
+    }
+
+    func chatContext(chatID: Int64) async throws -> ChatContextDTO {
+        let telegram = try await getChat(chatID)
+        let record = try await repository.syncTelegramChat(telegram)
+        let tasks = try await repository.tasks(telegramID: chatID)
+        return ChatContextDTO(
+            chat: ChatDTO(telegram: telegram, crm: record, hasOpenTask: tasks.contains { $0.isCompleted == false }),
+            catalog: try await catalog(),
+            tasks: tasks.map { TaskDTO($0, chatTitle: record.title) },
+            details: await details(chatID: chatID)
+        )
+    }
+
+    func openChat(_ chatID: Int64) async throws -> MessagePageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        if openChatID != chatID, let previous = openChatID {
+            _ = await request(["@type": "closeChat", "chat_id": previous])
+        }
+        _ = await request(["@type": "openChat", "chat_id": chatID])
+        openChatID = chatID
+        if histories[chatID]?.didLoadInitialPage != true {
+            try await loadHistory(chatID: chatID, cursor: 0, direction: .older, initial: true)
+        }
+        await markReadIfNeeded(chatID)
+        return await page(chatID)
+    }
+
+    func history(chatID: Int64, cursor: Int64?, direction: String) async throws -> MessagePageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        if histories[chatID]?.didLoadInitialPage != true {
+            return try await openChat(chatID)
+        }
+        guard let cursor else { return await page(chatID) }
+        let pageDirection: HistoryDirection = direction == "newer" ? .newer : .older
+        try await loadHistory(chatID: chatID, cursor: cursor, direction: pageDirection, initial: false)
+        return await page(chatID)
+    }
+
+    func historyDiagnostics(chatID: Int64) -> HistoryDiagnosticsDTO {
+        let diagnostics = historyDiagnosticsByChat[chatID] ?? HistoryDiagnostics(chatID: chatID)
+        let history = histories[chatID] ?? ChatHistory()
+        return diagnostics.dto(history: history)
+    }
+
+    func sendText(chatID: Int64, text: String, replyTo: Int64?) async throws -> MessageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { throw EngineError.emptyMessage }
+        var requestBody: [String: Any] = [
+            "@type": "sendMessage",
+            "chat_id": chatID,
+            "input_message_content": [
+                "@type": "inputMessageText",
+                "text": ["@type": "formattedText", "text": text, "entities": []],
+                "link_preview_options": NSNull(),
+                "clear_draft": true
+            ]
+        ]
+        if let replyTo {
+            requestBody["reply_to"] = ["@type": "inputMessageReplyToMessage", "message_id": replyTo]
+        }
+        let response = await request(requestBody)
+        guard let message = TelegramMessage.fromSendResponse(response) else { throw EngineError.invalidTelegramResponse }
+        let didInsert = upsert(message)
+        await updateChatSummary(with: message, unreadCount: nil)
+        let dto = await messageDTO(message)
+        if didInsert { await eventHub.publish(ServerEvent(type: "message.created", chatID: String(chatID), message: dto)) }
+        return dto
+    }
+
+    func sendMedia(chatID: Int64, input: SendMediaInput) async throws -> MessageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        guard let data = Data(base64Encoded: input.dataBase64), !data.isEmpty,
+              data.count <= 64 * 1_024 * 1_024 else { throw EngineError.invalidMedia }
+        let safeName = URL(fileURLWithPath: input.fileName).lastPathComponent
+        guard !safeName.isEmpty, safeName != ".", safeName != ".." else { throw EngineError.invalidMedia }
+        let root = try AppPaths.applicationSupportDirectory().appendingPathComponent("Uploads", isDirectory: true)
+        try AppPaths.createPrivateDirectory(root)
+        let fileURL = root.appendingPathComponent(UUID().uuidString).appendingPathComponent(safeName)
+        try AppPaths.createPrivateDirectory(fileURL.deletingLastPathComponent())
+        try data.write(to: fileURL, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: fileURL.path)
+
+        let file: [String: Any] = ["@type": "inputFileLocal", "path": fileURL.path]
+        let caption = input.caption ?? ""
+        let content: [String: Any]
+        if input.mimeType.lowercased().hasPrefix("image/") {
+            content = ["@type": "inputMessagePhoto", "photo": [
+                "@type": "inputPhoto", "photo": file, "thumbnail": NSNull(), "video": NSNull(),
+                "added_sticker_file_ids": [], "width": 0, "height": 0
+            ], "caption": ["@type": "formattedText", "text": caption, "entities": []]]
+        } else if input.mimeType.lowercased().hasPrefix("video/") {
+            content = ["@type": "inputMessageVideo", "video": ["@type": "inputVideo", "video": file,
+                       "thumbnail": NSNull(), "cover": NSNull(), "start_timestamp": 0,
+                       "added_sticker_file_ids": [], "duration": 0, "width": 0, "height": 0,
+                       "supports_streaming": false],
+                       "caption": ["@type": "formattedText", "text": caption, "entities": []]]
+        } else {
+            content = ["@type": "inputMessageDocument", "document": ["@type": "inputDocument", "document": file,
+                       "thumbnail": NSNull(), "disable_content_type_detection": false,
+                       ], "caption": ["@type": "formattedText", "text": caption, "entities": []]]
+        }
+
+        var requestBody: [String: Any] = ["@type": "sendMessage", "chat_id": chatID, "input_message_content": content]
+        if let reply = input.replyToMessageID.flatMap(Int64.init) {
+            requestBody["reply_to"] = ["@type": "inputMessageReplyToMessage", "message_id": reply]
+        }
+        let response = try await requestThrowing(requestBody)
+        guard let message = TelegramMessage.fromSendResponse(response) else { throw EngineError.invalidTelegramResponse }
+        _ = upsert(message)
+        await updateChatSummary(with: message, unreadCount: nil)
+        let dto = await messageDTO(message)
+        await eventHub.publish(ServerEvent(type: "message.created", chatID: String(chatID), message: dto))
+        return dto
+    }
+
+    func toggleReaction(chatID: Int64, messageID: Int64, input: ReactionInput) async throws {
+        guard let request = (input.isChosen
+            ? TelegramReactionRequest.remove(chatID: chatID, messageID: messageID, reaction: .emoji(input.emoji))
+            : TelegramReactionRequest.add(chatID: chatID, messageID: messageID, reaction: .emoji(input.emoji))) else {
+            throw EngineError.invalidMedia
+        }
+        _ = try await requestThrowing(request)
+        await refreshMessage(chatID: chatID, messageID: messageID)
+    }
+
+    func media(fileID: Int64) async throws -> MediaFileResponse {
+        guard authorization.state == "ready", fileID > 0 else { throw EngineError.telegramNotReady }
+        let response = try await requestThrowing(["@type": "getFile", "file_id": fileID])
+        var file = try parseFile(response)
+        if !file.isDownloaded {
+            _ = try await requestThrowing([
+                "@type": "downloadFile", "file_id": fileID, "priority": 16,
+                "offset": 0, "limit": 0, "synchronous": false
+            ])
+            let deadline = Date().addingTimeInterval(90)
+            while Date() < deadline {
+                try await Task.sleep(for: .milliseconds(350))
+                let updated = try await requestThrowing(["@type": "getFile", "file_id": fileID])
+                file = try parseFile(updated)
+                if file.isDownloaded { break }
+            }
+        }
+        guard file.isDownloaded, let path = file.localPath else { throw EngineError.mediaUnavailable }
+        let directories = try AppPaths.telegramDirectory()
+        let root = directories.files.standardizedFileURL.path + "/"
+        let resolved = URL(fileURLWithPath: path).standardizedFileURL
+        guard resolved.path.hasPrefix(root) else { throw EngineError.mediaUnavailable }
+        let attributes = try FileManager.default.attributesOfItem(atPath: resolved.path)
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 0, size <= 100 * 1_024 * 1_024 else { throw EngineError.mediaTooLarge }
+        return MediaFileResponse(data: try Data(contentsOf: resolved), mimeType: file.mimeType, fileName: file.name)
+    }
+
+    private func parseFile(_ response: [String: Any]) throws -> TelegramMediaFile {
+        guard let file = TelegramMediaFile.fromFileObject(response.dictionary(forKey: "file") ?? response) else {
+            throw EngineError.mediaUnavailable
+        }
+        return file
+    }
+
+    func updateCRM(chatID: Int64, input: CRMUpdateInput) async throws -> ChatContextDTO {
+        let updated = try await repository.updateChat(telegramID: chatID, input: input)
+        await publishChat(updated)
+        return try await chatContext(chatID: chatID)
+    }
+
+    func createTask(chatID: Int64?, input: CreateTaskInput) async throws -> TaskDTO {
+        let task = try await repository.createTask(telegramID: chatID, title: input.title, dueDate: input.dueDate)
+        await eventHub.publish(ServerEvent(type: "crm.updated", chatID: chatID.map(String.init)))
+        return TaskDTO(task, chatTitle: chatID.flatMap { chats[$0]?.title })
+    }
+
+    func updateTask(id: String, input: UpdateTaskInput) async throws -> TaskDTO {
+        var task = input.toggle == true
+            ? try await repository.toggleTask(id: id)
+            : try await repository.task(id: id)
+        if input.title != nil || input.dueDate != nil || input.clearDueDate == true {
+            task = try await repository.updateTask(id: id, title: input.title, dueDate: input.dueDate, clearDueDate: input.clearDueDate)
+        }
+        guard let task else { throw EngineError.chatNotFound }
+        await eventHub.publish(ServerEvent(type: "crm.updated", chatID: task.telegramChatID.map(String.init)))
+        return TaskDTO(task, chatTitle: task.telegramChatID.flatMap { chats[$0]?.title })
+    }
+
+    func deleteTask(id: String) async throws {
+        let task = try await repository.task(id: id)
+        try await repository.deleteTask(id: id)
+        await eventHub.publish(ServerEvent(type: "crm.updated", chatID: task?.telegramChatID.map(String.init)))
+    }
+
+    /// Focus as the native workspace defines it: today's working chats, what
+    /// is asking for attention and why, pinned conversations and folders,
+    /// pinned notes, and the day's tasks.
+    ///
+    /// The calendar and Telegram's scheduled queue are part of native Focus and
+    /// are not here yet; they are named as gaps rather than approximated.
+    func focusSnapshot() async throws -> FocusDTO {
+        let records = try await repository.allChats()
+        let folders = try await repository.folders()
+        let tasks = try await repository.allTasks()
+        let snapshot = CRMFocusPlanner.build(chats: records, folders: folders, tasks: tasks)
+        let openTaskChatIDs = Set(tasks.filter { $0.isCompleted == false }.compactMap(\.telegramChatID))
+        let titles = Dictionary(records.map { ($0.telegramID, $0.title) }, uniquingKeysWith: { first, _ in first })
+
+        func dto(_ record: CRMChatRecord) -> ChatDTO {
+            ChatDTO(telegram: chats[record.telegramID], crm: record,
+                    hasOpenTask: openTaskChatIDs.contains(record.telegramID))
+        }
+        let pinnedChatIDs = Set(snapshot.pins.filter { $0.kind == .chat }.map(\.objectID))
+
+        return FocusDTO(
+            unreadCount: snapshot.unreadCount,
+            workingChats: snapshot.workingChats,
+            attentionCount: snapshot.attention.count,
+            todayChats: snapshot.todayChats.map(dto),
+            attention: snapshot.attention.map {
+                FocusAttentionDTO(id: $0.id, chatID: $0.chatID.map(String.init), title: $0.title,
+                                  detail: $0.detail, kinds: $0.kinds.map(\.rawValue),
+                                  kindTitles: $0.kinds.map(\.title))
+            },
+            pins: snapshot.pins.map {
+                FocusPinDTO(id: $0.id, kind: $0.kind.rawValue, objectID: $0.objectID, title: $0.title)
+            },
+            pinnedChats: records.filter { pinnedChatIDs.contains(String($0.telegramID)) }.map(dto),
+            notes: snapshot.notes.map {
+                FocusNoteDTO(id: "note-\($0.chatID)", chatID: String($0.chatID), chatTitle: $0.chatTitle,
+                             text: $0.text, updatedAt: $0.updatedAt)
+            },
+            todayTasks: snapshot.todayTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) },
+            openTasks: snapshot.openTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) }
+        )
+    }
+
+    func shutdown() {
+        updateTask?.cancel()
+        updateContinuation?.finish()
+        client?.closeAndWait()
+        client = nil
+    }
+
+    private func startClient() async throws {
+        guard client == nil else {
+            _ = await request(["@type": "getAuthorizationState"])
+            return
+        }
+        let client = TDLibClient()
+        let (stream, continuation) = AsyncStream<[String: Any]>.makeStream(bufferingPolicy: .bufferingNewest(512))
+        self.client = client
+        updateContinuation = continuation
+        client.start { update in continuation.yield(update) }
+        updateTask = Task { [weak self] in
+            for await update in stream {
+                await self?.handle(update: update)
+            }
+        }
+        authorization.error = nil
+        _ = await request(["@type": "getOption", "name": "version"])
+    }
+
+    private func handle(update: [String: Any]) async {
+        switch update.string(forKey: "@type") {
+        case "updateAuthorizationState":
+            guard let state = update.dictionary(forKey: "authorization_state") else { return }
+            await applyAuthorizationState(state)
+        case "updateNewChat":
+            guard let raw = update.dictionary(forKey: "chat"), let chat = TelegramChat.fromChatObject(raw) else { return }
+            await store(chat)
+        case "updateUser":
+            await applyUserUpdate(update.dictionary(forKey: "user") ?? update)
+        case "updateNewMessage":
+            guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw), !message.isScheduled else { return }
+            let didInsert = upsert(message)
+            await updateChatSummary(with: message, unreadCount: nil)
+            if didInsert { await eventHub.publish(ServerEvent(type: "message.created", chatID: String(message.chatID), message: await messageDTO(message))) }
+        case "updateMessageSendSucceeded":
+            guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw) else { return }
+            let chatID = message.chatID
+            if let oldID = update.int64(forKey: "old_message_id") {
+                var history = histories[chatID] ?? ChatHistory()
+                _ = history.replace(id: oldID, with: message)
+                histories[chatID] = history
+            } else { upsert(message) }
+            await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
+        case "updateMessageSendFailed":
+            guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw) else { return }
+            upsert(message)
+            await eventHub.publish(ServerEvent(type: "message.failed", chatID: String(message.chatID), message: await messageDTO(message)))
+        case "updateMessageContent":
+            guard let chatID = update.int64(forKey: "chat_id"), let messageID = update.int64(forKey: "message_id"),
+                  let content = update.dictionary(forKey: "new_content") else { return }
+            var history = histories[chatID] ?? ChatHistory()
+            _ = history.update(id: messageID) { message in message = message.withContent(content) }
+            histories[chatID] = history
+            if let message = history.messages.first(where: { $0.id == messageID }) {
+                await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
+            }
+        case "updateDeleteMessages":
+            guard let chatID = update.int64(forKey: "chat_id") else { return }
+            let ids = Set((update.array(forKey: "message_ids") ?? []).compactMap(Self.int64Value))
+            var history = histories[chatID] ?? ChatHistory()
+            _ = history.remove(ids: ids)
+            histories[chatID] = history
+            for id in ids { await eventHub.publish(ServerEvent(type: "message.deleted", chatID: String(chatID), messageID: String(id))) }
+        case "updateChatReadInbox":
+            guard let chatID = update.int64(forKey: "chat_id"), let count = update.int(forKey: "unread_count") else { return }
+            await refreshChat(chatID, unreadCount: count)
+        case "updateChatReadOutbox":
+            if let chatID = update.int64(forKey: "chat_id"), let id = update.int64(forKey: "last_read_outbox_message_id") {
+                lastReadOutboxID[chatID] = id
+            }
+        case "updateChatTitle", "updateChatLastMessage", "updateChatPosition", "updateChatPermissions", "updateChatAvailableReactions":
+            guard let chatID = update.int64(forKey: "chat_id") else { return }
+            await refreshChat(chatID, unreadCount: nil)
+            if chatID == openChatID {
+                await eventHub.publish(ServerEvent(type: "chat.presence", chatID: String(chatID),
+                                                   details: await details(chatID: chatID)))
+            }
+        case "updateSupergroupFullInfo", "updateBasicGroupFullInfo":
+            if let chatID = openChatID {
+                await eventHub.publish(ServerEvent(type: "chat.presence", chatID: String(chatID),
+                                                   details: await details(chatID: chatID)))
+            }
+        case "updateMessageReactions":
+            guard let chatID = update.int64(forKey: "chat_id"), let messageID = update.int64(forKey: "message_id") else { return }
+            await refreshMessage(chatID: chatID, messageID: messageID)
+        case "updateUserStatus":
+            guard let userID = update.int64(forKey: "user_id"),
+                  let status = update.dictionary(forKey: "status") else { return }
+            applyPresence(userID: userID, status: status)
+            // Only a chat currently on screen needs to redraw its header.
+            if let chatID = openChatID, chats[chatID]?.privateUserID == userID {
+                await eventHub.publish(ServerEvent(type: "chat.presence", chatID: String(chatID),
+                                                   details: await details(chatID: chatID)))
+            }
+        case "updateChatAction":
+            guard let chatID = update.int64(forKey: "chat_id") else { return }
+            // Telegram says who is typing; in a group that is the whole point.
+            let senderID = update.dictionary(forKey: "sender_id")
+            let actor: String?
+            if senderID?.string(forKey: "@type") == "messageSenderUser", let userID = senderID?.int64(forKey: "user_id") {
+                actor = await resolveUserName(userID)
+            } else { actor = nil }
+            let isCancel = update.dictionary(forKey: "action")?.string(forKey: "@type") == "chatActionCancel"
+            await eventHub.publish(ServerEvent(type: isCancel ? "chat.typing.stopped" : "chat.typing",
+                                               chatID: String(chatID), actor: actor))
+        case "updateFile":
+            guard let file = update.dictionary(forKey: "file"),
+                  let id = file.int64(forKey: "id"),
+                  let local = file.dictionary(forKey: "local") else { return }
+            await eventHub.publish(ServerEvent(type: "media.progress", chatID: nil, messageID: String(id), unreadCount: local.int(forKey: "downloaded_size")))
+        default:
+            break
+        }
+    }
+
+    private func applyAuthorizationState(_ raw: [String: Any]) async {
+        let state = TelegramAuthorizationState.from(raw)
+        authorization.error = nil
+        switch state {
+        case .waitingForTdlibParameters:
+            do { try await sendTdlibParameters() }
+            catch { authorization.error = safeError(error) }
+            authorization.state = "connecting"
+            authorization.prompt = "Подключаем отдельную сессию Telegram…"
+        case .waitingForPhoneNumber:
+            authorization.state = "waitingForPhoneNumber"
+            authorization.prompt = "Введите номер телефона Telegram."
+        case .waitingForCode(let pattern):
+            authorization.state = "waitingForCode"
+            authorization.prompt = pattern.map { "Код отправлен на \($0)." } ?? "Введите код Telegram."
+        case .waitingForPassword(let hint):
+            authorization.state = "waitingForPassword"
+            authorization.prompt = "Введите пароль двухэтапной проверки."
+            authorization.hint = hint
+        case .waitingForEmailAddress:
+            authorization.state = "waitingForEmailAddress"
+            authorization.prompt = "Введите адрес электронной почты."
+        case .waitingForEmailCode:
+            authorization.state = "waitingForEmailCode"
+            authorization.prompt = "Введите код из письма."
+        case .waitingForRegistration:
+            authorization.state = "waitingForRegistration"
+            authorization.prompt = "Для этого аккаунта Telegram требуется регистрация."
+        case .waitingForOtherDeviceConfirmation:
+            authorization.state = "waitingForOtherDeviceConfirmation"
+            authorization.prompt = "Подтвердите вход в Telegram на другом устройстве."
+        case .ready:
+            authorization.state = "ready"
+            authorization.prompt = "Telegram подключён."
+            authorization.error = nil
+            await loadChats()
+        case .waitingForPremiumPurchase:
+            authorization.state = "waitingForPremiumPurchase"
+            authorization.prompt = "Telegram требует Premium для завершения входа."
+        case .loggingOut, .closing, .closed:
+            authorization.state = "closed"
+            authorization.prompt = "Сессия Telegram закрыта."
+        case .unknown(let value):
+            authorization.state = "unknown"
+            authorization.error = "Неизвестное состояние Telegram: \(value)"
+        case .notConfigured:
+            authorization.state = "needsCredentials"
+            authorization.prompt = "Введите Telegram API ID и API hash."
+        }
+        await eventHub.publish(ServerEvent(type: "authorization.updated"))
+    }
+
+    private func sendTdlibParameters() async throws {
+        guard let apiIDText = try KeychainStore.read("telegram.api-id"), let apiID = Int(apiIDText),
+              let apiHash = try KeychainStore.read("telegram.api-hash"), !apiHash.isEmpty else {
+            throw EngineError.invalidCredentials
+        }
+        let directories = try AppPaths.telegramDirectory()
+        let databaseKey = try KeychainStore.databaseKey()
+        let response = await request([
+            "@type": "setTdlibParameters",
+            "database_directory": directories.database.path,
+            "files_directory": directories.files.path,
+            "database_encryption_key": databaseKey,
+            "use_test_dc": false,
+            "use_file_database": true,
+            "use_chat_info_database": true,
+            "use_message_database": true,
+            "use_secret_chats": false,
+            "api_id": apiID,
+            "api_hash": apiHash,
+            "system_language_code": "ru",
+            "device_model": "MorganCRM Web macOS",
+            "application_version": "1.0",
+            "enable_storage_optimizer": true
+        ])
+        if response.string(forKey: "@type") == "error" { throw EngineError.tdlib(response.string(forKey: "message") ?? "TDLib error") }
+    }
+
+    private func loadChats() async {
+        authorization.accountName = nil
+        let load = await request(["@type": "loadChats", "chat_list": ["@type": "chatListMain"], "limit": 200])
+        if load.string(forKey: "@type") == "error" {
+            authorization.error = load.string(forKey: "message")
+            return
+        }
+        let response = await request(["@type": "getChats", "chat_list": ["@type": "chatListMain"], "limit": 200])
+        guard response.string(forKey: "@type") == "chats" else { return }
+        let ids = (response.array(forKey: "chat_ids") ?? []).compactMap(Self.int64Value)
+        for offset in stride(from: 0, to: ids.count, by: 8) {
+            let batch = ids[offset..<min(offset + 8, ids.count)]
+            await withTaskGroup(of: Void.self) { group in
+                for id in batch { group.addTask { await self.refreshChat(id, unreadCount: nil) } }
+            }
+        }
+        let me = await request(["@type": "getMe"])
+        let firstName = me.string(forKey: "first_name") ?? ""
+        let lastName = me.string(forKey: "last_name") ?? ""
+        authorization.accountName = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
+        await eventHub.publish(ServerEvent(type: "authorization.updated"))
+    }
+
+    private func refreshChat(_ id: Int64, unreadCount: Int?) async {
+        let response = await request(["@type": "getChat", "chat_id": id])
+        guard response.string(forKey: "@type") == "chat",
+              var chat = TelegramChat.fromChatObject(response) else { return }
+        if let unreadCount { chat.unreadCount = unreadCount }
+        if let userID = chat.privateUserID, botUserIDs.contains(userID) { chat.kind = .bot }
+        await store(chat)
+    }
+
+    private func getChat(_ id: Int64) async throws -> TelegramChat {
+        if let existing = chats[id] { return existing }
+        let response = try await requestThrowing(["@type": "getChat", "chat_id": id])
+        guard response.string(forKey: "@type") == "chat", let chat = TelegramChat.fromChatObject(response) else {
+            throw EngineError.chatNotFound
+        }
+        await store(chat)
+        return chats[id] ?? chat
+    }
+
+    private func store(_ chat: TelegramChat) async {
+        chats[chat.id] = chat
+        do {
+            let record = try await repository.syncTelegramChat(chat)
+            await eventHub.publish(ServerEvent(type: "chat.updated", chatID: String(chat.id), chat: ChatDTO(telegram: chat, crm: record)))
+        } catch {
+            authorization.error = safeError(error)
+        }
+    }
+
+    private func loadHistory(chatID: Int64, cursor: Int64, direction: HistoryDirection, initial: Bool) async throws {
+        if initial {
+            try await loadInitialHistory(chatID: chatID)
+            return
+        }
+        var history = histories[chatID] ?? ChatHistory()
+        if direction == .older && history.isLoadingOlder { return }
+        if direction == .newer && history.isLoadingNewer { return }
+        if direction == .older { history.isLoadingOlder = true }
+        else { history.isLoadingNewer = true }
+        histories[chatID] = history
+        await eventHub.publish(ServerEvent(type: "history.updated", chatID: String(chatID)))
+        let offset = direction == .older ? 0 : -(ChatHistory.pageSize - 1)
+        let page: [TelegramMessage]
+        do {
+            page = try await historyPage(
+                chatID: chatID,
+                cursor: cursor,
+                offset: offset,
+                limit: ChatHistory.pageSize,
+                onlyLocal: false,
+                phase: direction == .older ? "older" : "newer"
+            )
+        } catch {
+            history = histories[chatID] ?? ChatHistory()
+            history.isLoadingOlder = false
+            history.isLoadingNewer = false
+            histories[chatID] = history
+            throw error
+        }
+        history = histories[chatID] ?? ChatHistory()
+        if page.isEmpty {
+            if direction == .older { history.hasMoreOlder = false }
+            else { history.hasMoreNewer = false }
+        } else if direction == .older {
+            let previousOldest = history.oldestLoadedMessageID
+            _ = history.prependOlder(page)
+            history.hasMoreOlder = HistoryPaginationPlanner.hasMore(
+                pageWasEmpty: page.isEmpty,
+                cursorMoved: history.oldestLoadedMessageID != previousOldest
+            )
+        } else {
+            let previousNewest = history.newestLoadedMessageID
+            history.appendNewer(page)
+            history.hasMoreNewer = HistoryPaginationPlanner.hasMore(
+                pageWasEmpty: page.isEmpty,
+                cursorMoved: history.newestLoadedMessageID != previousNewest
+            )
+        }
+        history.didLoadInitialPage = true
+        history.isLoadingOlder = false
+        history.isLoadingNewer = false
+        histories[chatID] = history
+        await eventHub.publish(ServerEvent(type: "history.updated", chatID: String(chatID)))
+    }
+
+    private func loadInitialHistory(chatID: Int64) async throws {
+        if let task = initialHistoryTasks[chatID] {
+            try await task.value
+            return
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            try await self.performInitialHistoryLoad(chatID: chatID)
+        }
+        initialHistoryTasks[chatID] = task
+        do {
+            try await task.value
+            initialHistoryTasks.removeValue(forKey: chatID)
+        } catch {
+            initialHistoryTasks.removeValue(forKey: chatID)
+            throw error
+        }
+    }
+
+    private func performInitialHistoryLoad(chatID: Int64) async throws {
+        var history = histories[chatID] ?? ChatHistory()
+        history.isLoadingOlder = true
+        histories[chatID] = history
+        historyDiagnosticsByChat[chatID] = HistoryDiagnostics(chatID: chatID)
+        await eventHub.publish(ServerEvent(type: "history.updated", chatID: String(chatID)))
+
+        do {
+            // A local request makes reopening an already cached chat immediate.
+            let localPage = try await historyPage(
+                chatID: chatID,
+                cursor: 0,
+                offset: 0,
+                limit: ChatHistory.initialPageSize,
+                onlyLocal: true,
+                phase: "initial_local"
+            )
+            history = histories[chatID] ?? ChatHistory()
+            _ = history.prependOlder(localPage)
+            histories[chatID] = history
+
+            // TDLib may return one cached row for a cold session. Start again
+            // from the newest edge with network access and advance only after
+            // the previous response moved the oldest stable message cursor.
+            var cursor: Int64 = 0
+            var chainIDs = Set<Int64>()
+            var chainNewestID: Int64?
+            var requestsMade = 0
+            var reachedEnd = false
+
+            while true {
+                let networkPage = try await historyPage(
+                    chatID: chatID,
+                    cursor: cursor,
+                    offset: 0,
+                    limit: ChatHistory.initialPageSize,
+                    onlyLocal: false,
+                    phase: "initial_network"
+                )
+                requestsMade += 1
+
+                let positiveIDs = networkPage.map(\.id).filter { $0 > 0 }
+                chainIDs.formUnion(positiveIDs)
+                if let newest = positiveIDs.max() { chainNewestID = max(chainNewestID ?? newest, newest) }
+                let nextCursor = positiveIDs.min()
+
+                history = histories[chatID] ?? ChatHistory()
+                _ = history.prependOlder(networkPage)
+                histories[chatID] = history
+
+                switch InitialHistoryPlanner.next(
+                    loaded: chainIDs.count,
+                    pageWasEmpty: networkPage.isEmpty,
+                    requestedCursor: cursor,
+                    nextCursor: nextCursor,
+                    requestsMade: requestsMade
+                ) {
+                case .requestNext(let next):
+                    cursor = next
+                case .finished(let didReachEnd):
+                    reachedEnd = didReachEnd
+                    if chainIDs.isEmpty == false {
+                        _ = history.keepOnlyTraversed(chainIDs, newestInChain: chainNewestID)
+                    }
+                    history.hasMoreOlder = !reachedEnd
+                    history.didLoadInitialPage = true
+                    history.isLoadingOlder = false
+                    histories[chatID] = history
+                    await eventHub.publish(ServerEvent(type: "history.updated", chatID: String(chatID)))
+                    return
+                }
+            }
+        } catch {
+            history = histories[chatID] ?? ChatHistory()
+            history.isLoadingOlder = false
+            histories[chatID] = history
+            await eventHub.publish(ServerEvent(type: "history.updated", chatID: String(chatID)))
+            throw error
+        }
+    }
+
+    private func historyPage(
+        chatID: Int64,
+        cursor: Int64,
+        offset: Int,
+        limit: Int,
+        onlyLocal: Bool,
+        phase: String
+    ) async throws -> [TelegramMessage] {
+        let response = await request([
+            "@type": "getChatHistory",
+            "chat_id": chatID,
+            "from_message_id": cursor,
+            "offset": offset,
+            "limit": limit,
+            "only_local": onlyLocal
+        ])
+        guard response.string(forKey: "@type") != "error" else {
+            throw EngineError.tdlib(response.string(forKey: "message") ?? "Не удалось загрузить историю.")
+        }
+        let raw = (response.array(forKey: "messages") ?? []).compactMap { $0 as? [String: Any] }
+        let mapped = raw.compactMap(TelegramMessage.fromMessageObject)
+        var diagnostics = historyDiagnosticsByChat[chatID] ?? HistoryDiagnostics(chatID: chatID)
+        diagnostics.record(
+            raw: raw,
+            mapped: mapped,
+            limit: limit,
+            phase: phase,
+            cursor: cursor,
+            offset: offset,
+            onlyLocal: onlyLocal
+        )
+        historyDiagnosticsByChat[chatID] = diagnostics
+        return mapped
+    }
+
+    @discardableResult
+    private func upsert(_ message: TelegramMessage) -> Bool {
+        var history = histories[message.chatID] ?? ChatHistory()
+        let changed = history.upsert(message)
+        histories[message.chatID] = history
+        return changed
+    }
+
+    private func page(_ chatID: Int64) async -> MessagePageDTO {
+        let history = histories[chatID] ?? ChatHistory()
+        var messages: [MessageDTO] = []
+        messages.reserveCapacity(history.messages.count)
+        for message in history.messages { messages.append(await messageDTO(message)) }
+        return MessagePageDTO(chatID: String(chatID), messages: messages,
+                              hasOlder: history.hasMoreOlder, hasNewer: history.hasMoreNewer,
+                              oldestID: history.oldestLoadedMessageID.map(String.init),
+                              newestID: history.newestLoadedMessageID.map(String.init))
+    }
+
+    private func markReadIfNeeded(_ chatID: Int64) async {
+        guard let chat = chats[chatID], chat.unreadCount > 0 else { return }
+        let ids = (histories[chatID]?.messages ?? []).map(\.id).filter { $0 > 0 }
+        guard !ids.isEmpty else { return }
+        let response = await request([
+            "@type": "viewMessages", "chat_id": chatID,
+            "message_ids": ids, "force_read": true
+        ])
+        if response.string(forKey: "@type") != "error" { await refreshChat(chatID, unreadCount: 0) }
+    }
+
+    private func updateChatSummary(with message: TelegramMessage, unreadCount: Int?) async {
+        guard var chat = chats[message.chatID] else { return }
+        chat.lastMessagePreview = message.text
+        chat.lastMessageAt = message.date
+        if let unreadCount { chat.unreadCount = unreadCount }
+        chats[message.chatID] = chat
+        await store(chat)
+    }
+
+    private func applyUserUpdate(_ update: [String: Any]) async {
+        guard let userID = update.int64(forKey: "id") else { return }
+        if let name = Self.displayName(fromUser: update) { userNames[userID] = name }
+        if let status = update.dictionary(forKey: "status") { applyPresence(userID: userID, status: status) }
+        guard update.bool(forKey: "is_bot") == true else { return }
+        botUserIDs.insert(userID)
+        for (id, var chat) in chats where chat.privateUserID == userID {
+            chat.kind = .bot
+            await store(chat)
+            chats[id] = chat
+        }
+    }
+
+    private func refreshMessage(chatID: Int64, messageID: Int64) async {
+        let response = await request(["@type": "getMessage", "chat_id": chatID, "message_id": messageID])
+        guard response.string(forKey: "@type") == "message", let message = TelegramMessage.fromMessageObject(response) else { return }
+        upsert(message)
+        await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
+    }
+
+    private func requestThrowing(_ request: [String: Any]) async throws -> [String: Any] {
+        let response = await self.request(request)
+        if response.string(forKey: "@type") == "error" {
+            throw EngineError.tdlib(response.string(forKey: "message") ?? "Ошибка Telegram")
+        }
+        return response
+    }
+
+    private func request(_ request: [String: Any]) async -> [String: Any] {
+        guard let client else { return ["@type": "error", "code": -1, "message": "TDLib ещё не запущена."] }
+        return await withCheckedContinuation { continuation in
+            guard client.send(request, completion: { response in continuation.resume(returning: response) }) != nil else {
+                continuation.resume(returning: ["@type": "error", "code": -1, "message": "Не удалось отправить запрос в TDLib."])
+                return
+            }
+        }
+    }
+
+    private static func int64Value(_ value: Any) -> Int64? {
+        if let number = value as? NSNumber { return number.int64Value }
+        if let string = value as? String { return Int64(string) }
+        return nil
+    }
+
+    private func safeError(_ error: Error) -> String {
+        if let engineError = error as? EngineError { return engineError.localizedDescription }
+        if error is KeychainStore.KeychainError { return "Не удалось безопасно сохранить настройки Telegram в Keychain." }
+        return "Не удалось выполнить действие. Проверьте соединение и повторите попытку."
+    }
+
+    // MARK: - Каталог CRM
+
+    /// The whole editable vocabulary plus live counts, in one request. The
+    /// browser keeps this and resolves every status, folder, tag and label by
+    /// identifier, so renaming one thing never has to be echoed everywhere.
+    func catalog() async throws -> CRMCatalogDTO {
+        let records = try await repository.allChats()
+        let folders = try await repository.folders()
+        let statuses = try await repository.statuses()
+        let tags = try await repository.tags()
+        let labels = try await repository.labels()
+        let roles = Dictionary(statuses.map { ($0.id, $0.role) }, uniquingKeysWith: { first, _ in first })
+        let counts = CRMProjection.counts(chats: records, folders: folders, statusRoles: roles)
+
+        return CRMCatalogDTO(
+            folders: folders.filter { $0.isArchived == false }.map {
+                CRMFolderDTO(id: $0.id, title: $0.title, color: $0.color, sortOrder: $0.sortOrder,
+                             parentID: $0.parentID, isFocusPinned: $0.isFocusPinned, statusIDs: $0.statusIDs,
+                             chatCount: counts.chatsByFolder[$0.id] ?? 0,
+                             unreadCount: counts.unreadByFolder[$0.id] ?? 0)
+            },
+            statuses: statuses.map {
+                CRMStatusDTO(id: $0.id, title: $0.title, color: $0.color, sortOrder: $0.sortOrder,
+                             role: $0.role, isSystem: $0.isSystem, isHidden: $0.isHidden,
+                             chatCount: counts.chatsByStatus[$0.id] ?? 0)
+            },
+            tags: tags.map {
+                CRMVocabularyDTO(id: $0.id, title: $0.title, color: $0.color, sortOrder: $0.sortOrder,
+                                 chatCount: counts.chatsByTag[$0.id] ?? 0)
+            },
+            labels: labels.map {
+                CRMVocabularyDTO(id: $0.id, title: $0.title, color: $0.color, sortOrder: $0.sortOrder,
+                                 chatCount: counts.chatsByLabel[$0.id] ?? 0)
+            },
+            lanes: CRMLaneCountsDTO(
+                working: counts.workingChats, unread: counts.totalUnread, waiting: counts.waiting,
+                archived: counts.archived, unsorted: counts.undecided, excluded: counts.excluded,
+                focusPinned: counts.focusPinned
+            )
+        )
+    }
+
+    func createFolder(_ input: FolderInput) async throws -> CRMCatalogDTO {
+        _ = try await repository.createFolder(title: input.title ?? "", parentID: input.parentID, color: input.color)
+        return try await publishedCatalog()
+    }
+
+    func updateFolder(id: String, input: FolderInput) async throws -> CRMCatalogDTO {
+        // `clearParent` is how a subfolder is promoted to a root folder; a
+        // missing `parentID` means "leave the parent alone", which is a
+        // different request from "move to the top level".
+        let parent: String?? = input.clearParent == true ? .some(nil) : input.parentID.map { Optional($0) }
+        _ = try await repository.updateFolder(
+            id: id, title: input.title, color: input.color, parentID: parent,
+            isFocusPinned: input.isFocusPinned, statusIDs: input.statusIDs
+        )
+        return try await publishedCatalog()
+    }
+
+    func deleteFolder(id: String) async throws -> CRMCatalogDTO {
+        try await repository.deleteFolder(id: id)
+        return try await publishedCatalog()
+    }
+
+    func reorderFolders(ids: [String]) async throws -> CRMCatalogDTO {
+        try await repository.reorderFolders(ids: ids)
+        return try await publishedCatalog()
+    }
+
+    func createStatus(_ input: StatusInput) async throws -> CRMCatalogDTO {
+        _ = try await repository.createStatus(title: input.title ?? "", color: input.color)
+        return try await publishedCatalog()
+    }
+
+    func updateStatus(id: String, input: StatusInput) async throws -> CRMCatalogDTO {
+        _ = try await repository.updateStatus(id: id, title: input.title, color: input.color, isHidden: input.isHidden)
+        return try await publishedCatalog()
+    }
+
+    func deleteStatus(id: String, replacementID: String?) async throws -> CRMCatalogDTO {
+        try await repository.deleteStatus(id: id, replacementID: replacementID)
+        return try await publishedCatalog()
+    }
+
+    func reorderStatuses(ids: [String]) async throws -> CRMCatalogDTO {
+        try await repository.reorderStatuses(ids: ids)
+        return try await publishedCatalog()
+    }
+
+    func createVocabulary(kind: String, input: VocabularyInput) async throws -> CRMCatalogDTO {
+        _ = try await repository.createVocabulary(table: Self.vocabularyTable(kind), title: input.title ?? "", color: input.color)
+        return try await publishedCatalog()
+    }
+
+    func updateVocabulary(kind: String, id: String, input: VocabularyInput) async throws -> CRMCatalogDTO {
+        try await repository.updateVocabulary(table: Self.vocabularyTable(kind), id: id, title: input.title, color: input.color)
+        return try await publishedCatalog()
+    }
+
+    func deleteVocabulary(kind: String, id: String) async throws -> CRMCatalogDTO {
+        try await repository.deleteVocabulary(table: Self.vocabularyTable(kind), id: id)
+        return try await publishedCatalog()
+    }
+
+    /// Adding a chat to MorganCRM or removing it from it. Local bookkeeping
+    /// only: Telegram itself is never archived, muted or left because of this.
+    func setVisibility(_ input: VisibilityInput) async throws -> [ChatDTO] {
+        let ids = input.chatIDs.compactMap(Int64.init)
+        guard ids.isEmpty == false else { throw EngineError.chatNotFound }
+        let updated = try await repository.setVisibility(input.visibility, telegramIDs: ids)
+        for record in updated { await publishChat(record) }
+        await eventHub.publish(ServerEvent(type: "catalog.updated"))
+        return updated.map { ChatDTO(telegram: chats[$0.telegramID], crm: $0) }
+    }
+
+    private static func vocabularyTable(_ kind: String) -> String {
+        kind == "labels" ? "crm_labels" : "crm_tags"
+    }
+
+    private func publishedCatalog() async throws -> CRMCatalogDTO {
+        let catalog = try await catalog()
+        await eventHub.publish(ServerEvent(type: "catalog.updated"))
+        return catalog
+    }
+
+    private func publishChat(_ record: CRMChatRecord) async {
+        let hasOpenTask = ((try? await repository.tasks(telegramID: record.telegramID)) ?? [])
+            .contains { $0.isCompleted == false }
+        await eventHub.publish(ServerEvent(
+            type: "chat.updated", chatID: String(record.telegramID),
+            chat: ChatDTO(telegram: chats[record.telegramID], crm: record, hasOpenTask: hasOpenTask)
+        ))
+    }
+
+    // MARK: - Telegram-контекст сообщения
+
+    /// One message in the shape the browser draws, with the sender, the
+    /// forward origin and any service event already put into words. Names are
+    /// resolved once per person and then cached.
+    private func messageDTO(_ message: TelegramMessage) async -> MessageDTO {
+        var senderName: String?
+        if let userID = message.senderUserID {
+            senderName = await resolveUserName(userID)
+        } else if let chatID = message.senderChatID {
+            senderName = chats[chatID]?.title
+        }
+
+        var serviceText: String?
+        if let event = message.serviceEvent {
+            for userID in event.userIDsToResolve { _ = await resolveUserName(userID) }
+            serviceText = TelegramServiceEventResolver.sentence(for: event) { [userNames] id in userNames[id] }
+        }
+
+        var forwardedFrom: String?
+        if let origin = message.forwardInfo?.origin {
+            if let userID = origin.userIDToResolve { forwardedFrom = await resolveUserName(userID) }
+            else if let chatID = origin.chatIDToResolve { forwardedFrom = chats[chatID]?.title }
+            if forwardedFrom == nil { forwardedFrom = "Пересланное сообщение" }
+        }
+
+        return MessageDTO(message, senderName: senderName ?? message.authorSignature,
+                          serviceText: serviceText, forwardedFrom: forwardedFrom)
+    }
+
+    private func resolveUserName(_ userID: Int64) async -> String? {
+        if let cached = userNames[userID] { return cached }
+        let response = await request(["@type": "getUser", "user_id": userID])
+        guard response.string(forKey: "@type") == "user" else { return nil }
+        let name = Self.displayName(fromUser: response)
+        if let name { userNames[userID] = name }
+        if response.bool(forKey: "is_bot") == true { botUserIDs.insert(userID) }
+        if let status = response.dictionary(forKey: "status") { applyPresence(userID: userID, status: status) }
+        return name
+    }
+
+    private static func displayName(fromUser object: [String: Any]) -> String? {
+        let parts = [object.string(forKey: "first_name"), object.string(forKey: "last_name")]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.isEmpty == false }
+        if parts.isEmpty == false { return parts.joined(separator: " ") }
+        if let username = object.dictionary(forKey: "usernames")?.string(forKey: "editable_username") { return "@\(username)" }
+        return nil
+    }
+
+    /// Telegram's own presence wording. Nothing is invented: when Telegram
+    /// hides the exact time it only says «recently», and so does this.
+    private func applyPresence(userID: Int64, status: [String: Any]) {
+        switch status.string(forKey: "@type") {
+        case "userStatusOnline": userPresence[userID] = ("online", nil)
+        case "userStatusOffline":
+            let seconds = status.int(forKey: "was_online")
+            userPresence[userID] = ("lastSeen", seconds.map { Date(timeIntervalSince1970: TimeInterval($0)) })
+        case "userStatusRecently": userPresence[userID] = ("recently", nil)
+        case "userStatusLastWeek": userPresence[userID] = ("lastWeek", nil)
+        case "userStatusLastMonth": userPresence[userID] = ("lastMonth", nil)
+        default: userPresence[userID] = ("offline", nil)
+        }
+    }
+
+    /// The header's Telegram side: presence for a person, member count for a
+    /// group, and what this chat allows. Everything here comes from TDLib.
+    func details(chatID: Int64) async -> ChatDetailsDTO? {
+        let raw = await request(["@type": "getChat", "chat_id": chatID])
+        guard raw.string(forKey: "@type") == "chat" else { return chatDetails[chatID] }
+        let type = raw.dictionary(forKey: "type")
+        let permissions = raw.dictionary(forKey: "permissions")
+        let availability = TelegramChatReactionAvailability.from(raw.dictionary(forKey: "available_reactions"))
+        var presence: String?
+        var lastSeenAt: Date?
+        var memberCount: Int?
+        var onlineMemberCount: Int?
+        var bio: String?
+        var isVerified = false
+
+        switch type?.string(forKey: "@type") {
+        case "chatTypePrivate", "chatTypeSecret":
+            if let userID = type?.int64(forKey: "user_id") {
+                let user = await request(["@type": "getUser", "user_id": userID])
+                if user.string(forKey: "@type") == "user" {
+                    if let name = Self.displayName(fromUser: user) { userNames[userID] = name }
+                    isVerified = user.bool(forKey: "is_verified") == true
+                    if let status = user.dictionary(forKey: "status") { applyPresence(userID: userID, status: status) }
+                }
+                presence = userPresence[userID]?.state
+                lastSeenAt = userPresence[userID]?.lastSeen
+                let full = await request(["@type": "getUserFullInfo", "user_id": userID])
+                bio = full.dictionary(forKey: "bio")?.string(forKey: "text")
+            }
+        case "chatTypeSupergroup":
+            if let supergroupID = type?.int64(forKey: "supergroup_id") {
+                let full = await request(["@type": "getSupergroupFullInfo", "supergroup_id": supergroupID])
+                memberCount = full.int(forKey: "member_count")
+                onlineMemberCount = raw.int(forKey: "online_member_count")
+                bio = full.string(forKey: "description")
+            }
+        case "chatTypeBasicGroup":
+            if let groupID = type?.int64(forKey: "basic_group_id") {
+                let full = await request(["@type": "getBasicGroupFullInfo", "basic_group_id": groupID])
+                memberCount = (full.array(forKey: "members") ?? []).count
+                bio = full.string(forKey: "description")
+            }
+        default:
+            break
+        }
+
+        let details = ChatDetailsDTO(
+            chatID: String(chatID),
+            presence: presence,
+            lastSeenAt: lastSeenAt,
+            memberCount: memberCount,
+            onlineMemberCount: onlineMemberCount,
+            bio: bio?.isEmpty == false ? bio : nil,
+            isVerified: isVerified,
+            canSendMessages: permissions?.bool(forKey: "can_send_basic_messages") ?? true,
+            canReactToMessages: permissions?.bool(forKey: "can_react_to_messages"),
+            availableReactions: Self.emojis(from: availability)
+        )
+        chatDetails[chatID] = details
+        return details
+    }
+
+    private static func emojis(from availability: TelegramChatReactionAvailability?) -> [String] {
+        guard let availability else { return [] }
+        switch availability {
+        // `chatAvailableReactionsAll` names no list: the picker then asks
+        // Telegram per message instead of inventing a row of emoji here.
+        case .all: return []
+        case .some(let types, _): return types.filter(\.isSelectable).map(\.displayEmoji)
+        }
+    }
+
+    /// The reactions Telegram itself offers for this message, in Telegram's
+    /// own order. Never a hardcoded emoji row.
+    func availableReactions(chatID: Int64, messageID: Int64) async throws -> [String] {
+        guard let body = TelegramReactionRequest.availableForMessage(chatID: chatID, messageID: messageID) else {
+            throw EngineError.chatNotFound
+        }
+        let response = try await requestThrowing(body)
+        let ordered = TelegramAvailableMessageReactions.orderedTypes(from: response).map(\.displayEmoji)
+        if ordered.isEmpty, let cached = chatDetails[chatID]?.availableReactions, cached.isEmpty == false { return cached }
+        return ordered
+    }
+
+    // MARK: - Действия над сообщением
+
+    /// Asks TDLib what this one message allows and returns it with the answer
+    /// attached. The menu shows an action only once this has come back, so no
+    /// edit or delete is ever offered on a guess.
+    func messageCapabilities(chatID: Int64, messageID: Int64) async throws -> MessageDTO {
+        let response = try await requestThrowing(["@type": "getMessage", "chat_id": chatID, "message_id": messageID])
+        guard response.string(forKey: "@type") == "message",
+              let message = TelegramMessage.fromMessageObject(response) else { throw EngineError.invalidTelegramResponse }
+        upsert(message)
+        return await messageDTO(message)
+    }
+
+    /// Only the official TDLib edit. The rendered message is not patched from
+    /// the reply: `updateMessageContent` stays the single source of what is on
+    /// screen, exactly as the native app does it.
+    func editMessage(chatID: Int64, messageID: Int64, text: String) async throws -> MessageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.isEmpty == false else { throw EngineError.emptyMessage }
+        _ = try await requestThrowing([
+            "@type": "editMessageText",
+            "chat_id": chatID,
+            "message_id": messageID,
+            "input_message_content": [
+                "@type": "inputMessageText",
+                "text": ["@type": "formattedText", "text": body, "entities": []],
+                "clear_draft": false
+            ]
+        ])
+        return try await messageCapabilities(chatID: chatID, messageID: messageID)
+    }
+
+    /// Deletes through TDLib and waits for its answer. The row disappears on
+    /// `updateDeleteMessages`, so a refused delete leaves the history intact
+    /// instead of hiding a message that is still there.
+    func deleteMessage(chatID: Int64, messageID: Int64, revoke: Bool) async throws {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        _ = try await requestThrowing([
+            "@type": "deleteMessages", "chat_id": chatID, "message_ids": [messageID], "revoke": revoke
+        ])
+    }
+
+    /// The neighbourhood of one message, for a reply whose target is older
+    /// than the loaded window.
+    ///
+    /// Deliberately a page of its own: it is never merged into the chat's live
+    /// history window, so opening an old quote cannot disturb the timeline's
+    /// cursors, anchors or scroll position.
+    func messageContext(chatID: Int64, messageID: Int64, limit: Int = 11) async throws -> MessagePageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        let bounded = max(3, min(limit, 31))
+        let response = try await requestThrowing([
+            "@type": "getChatHistory", "chat_id": chatID, "from_message_id": messageID,
+            "offset": -(bounded / 2), "limit": bounded, "only_local": false
+        ])
+        let raw = (response.array(forKey: "messages") ?? []).compactMap { $0 as? [String: Any] }
+        var mapped = raw.compactMap(TelegramMessage.fromMessageObject).filter { $0.isScheduled == false }
+        if mapped.contains(where: { $0.id == messageID }) == false {
+            let single = try await requestThrowing(["@type": "getMessage", "chat_id": chatID, "message_id": messageID])
+            if let message = TelegramMessage.fromMessageObject(single) { mapped.append(message) }
+        }
+        mapped.sort { $0.id < $1.id }
+        var messages: [MessageDTO] = []
+        for message in mapped { messages.append(await messageDTO(message)) }
+        return MessagePageDTO(
+            chatID: String(chatID), messages: messages, hasOlder: false, hasNewer: false,
+            oldestID: messages.first?.id, newestID: messages.last?.id
+        )
+    }
+
+    private enum HistoryDirection { case older, newer }
+
+    enum EngineError: Error, LocalizedError {
+        case invalidCredentials
+        case invalidAuthorizationInput
+        case authorizationNotWaiting
+        case telegramNotReady
+        case emptyMessage
+        case invalidMedia
+        case mediaUnavailable
+        case mediaTooLarge
+        case invalidTelegramResponse
+        case chatNotFound
+        case tdlib(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidCredentials: "Проверьте Telegram API ID и API hash."
+            case .invalidAuthorizationInput: "Заполните поле авторизации."
+            case .authorizationNotWaiting: "Telegram сейчас не ожидает данные авторизации."
+            case .telegramNotReady: "Сначала завершите вход в Telegram."
+            case .emptyMessage: "Введите текст сообщения."
+            case .invalidMedia: "Файл пустой, повреждён или больше 64 МБ."
+            case .mediaUnavailable: "Файл Telegram пока недоступен."
+            case .mediaTooLarge: "Файл больше допустимого размера для просмотра в браузере."
+            case .invalidTelegramResponse: "Telegram не вернул сообщение."
+            case .chatNotFound: "Чат Telegram не найден."
+            case .tdlib(let message): message
+            }
+        }
+    }
+}
+
+struct MediaFileResponse: Sendable {
+    let data: Data
+    let mimeType: String
+    let fileName: String
+}
+
+private struct HistoryDiagnostics: Sendable {
+    let chatID: Int64
+    var requestCount = 0
+    var requestedLimit = 0
+    var rawMessageCount = 0
+    var mappedMessageCount = 0
+    var contentTypes: [String: Int] = [:]
+    var requests: [HistoryRequestDiagnosticsDTO] = []
+
+    mutating func record(
+        raw: [[String: Any]],
+        mapped: [TelegramMessage],
+        limit: Int,
+        phase: String,
+        cursor: Int64,
+        offset: Int,
+        onlyLocal: Bool
+    ) {
+        requestCount += 1
+        requestedLimit = limit
+        rawMessageCount += raw.count
+        mappedMessageCount += mapped.count
+        for message in raw {
+            let type = message.dictionary(forKey: "content")?.string(forKey: "@type") ?? "missingContent"
+            contentTypes[type, default: 0] += 1
+        }
+        let ids = mapped.map(\.id).filter { $0 > 0 }
+        requests.append(HistoryRequestDiagnosticsDTO(
+            phase: phase,
+            cursor: String(cursor),
+            offset: offset,
+            onlyLocal: onlyLocal,
+            rawMessageCount: raw.count,
+            mappedMessageCount: mapped.count,
+            oldestID: ids.min().map(String.init),
+            newestID: ids.max().map(String.init)
+        ))
+    }
+
+    func dto(history: ChatHistory) -> HistoryDiagnosticsDTO {
+        HistoryDiagnosticsDTO(
+            chatID: String(chatID),
+            requestCount: requestCount,
+            requestedLimit: requestedLimit,
+            rawMessageCount: rawMessageCount,
+            mappedMessageCount: mappedMessageCount,
+            apiMessageCount: history.count,
+            contentTypes: contentTypes,
+            oldestID: history.oldestLoadedMessageID.map(String.init),
+            newestID: history.newestLoadedMessageID.map(String.init),
+            requests: requests
+        )
+    }
+}

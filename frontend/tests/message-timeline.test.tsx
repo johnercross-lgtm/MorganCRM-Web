@@ -1,0 +1,223 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MessageTimeline } from '@/components/MessageTimeline';
+import { api } from '@/lib/api';
+import type { Message, MessagePage } from '@/lib/types';
+import { makeCatalog, makeChat, makeChatActions, makeMessage, makeStatus } from './factories';
+
+const catalog = makeCatalog({ statuses: [makeStatus({ id: 'in-progress', title: 'В работе', role: 'inProgress' })] });
+
+type TimelineProps = React.ComponentProps<typeof MessageTimeline>;
+
+function renderTimeline(page: MessagePage, overrides: Partial<TimelineProps> = {}) {
+  const props: TimelineProps = {
+    chat: makeChat({ id: 'chat-1', title: 'Проверочный диалог' }),
+    catalog,
+    chatActions: makeChatActions(),
+    page,
+    onEnsureOpen: vi.fn(),
+    onPage: vi.fn(),
+    onSend: vi.fn().mockResolvedValue(undefined),
+    onSendMedia: vi.fn().mockResolvedValue(undefined),
+    onReaction: vi.fn().mockResolvedValue(undefined),
+    viewportMemory: new Map<string, number>(),
+    ...overrides,
+  };
+  render(<MessageTimeline {...props} />);
+  return { props };
+}
+
+function pageOf(messages: Message[]): MessagePage {
+  return {
+    chatID: 'chat-1', messages, hasOlder: false, hasNewer: false,
+    oldestID: messages[0]?.id, newestID: messages.at(-1)?.id,
+  };
+}
+
+describe('virtualized message timeline', () => {
+  it('renders a small visible slice when the logical history is large', () => {
+    const messages: Message[] = Array.from({ length: 1_200 }, (_, index) => makeMessage({
+      id: String(index + 1),
+      text: `Сообщение ${index + 1}`,
+      date: 1_800_000_000 + index,
+      isOutgoing: index % 2 === 0,
+    }));
+    renderTimeline({ chatID: 'chat-1', messages, hasOlder: false, hasNewer: false, oldestID: '1', newestID: '1200' });
+
+    expect(screen.getByText('Проверочный диалог')).toBeInTheDocument();
+    expect(document.querySelectorAll('.message-row').length).toBeLessThan(40);
+    expect(document.querySelectorAll('.message-row').length).toBeGreaterThan(0);
+  });
+
+  it('keeps the loaded window untouched by the CRM chrome around it', () => {
+    const messages = Array.from({ length: 300 }, (_, index) => makeMessage({ id: String(index + 1), date: 1_800_000_000 + index }));
+    const { props } = renderTimeline(pageOf(messages));
+    expect(props.onPage).not.toHaveBeenCalled();
+    expect(document.querySelector('.virtual-spacer')).toBeInTheDocument();
+  });
+});
+
+describe('Telegram message metadata', () => {
+  it('draws a service event as a light line instead of a bubble', () => {
+    renderTimeline(pageOf([makeMessage({ id: '1', text: '', serviceText: 'Анна добавила: Пётр' })]));
+    expect(screen.getByText('Анна добавила: Пётр')).toBeInTheDocument();
+    expect(document.querySelectorAll('.message-bubble')).toHaveLength(0);
+  });
+
+  it('names the forward origin and marks an edited message', () => {
+    renderTimeline(pageOf([
+      makeMessage({ id: '1', forwardedFrom: 'Канал Новости', editedAt: 1_800_000_500 }),
+    ]));
+    expect(screen.getByText(/Переслано от Канал Новости/)).toBeInTheDocument();
+    expect(screen.getByText('изменено')).toBeInTheDocument();
+  });
+
+  it('shows the sender only in a group chat, and only once per run', () => {
+    const messages = [
+      makeMessage({ id: '1', senderID: '5', senderName: 'Пётр', date: 1_800_000_000 }),
+      makeMessage({ id: '2', senderID: '5', senderName: 'Пётр', date: 1_800_000_060 }),
+      makeMessage({ id: '3', senderID: '6', senderName: 'Анна', date: 1_800_000_120 }),
+    ];
+    renderTimeline(pageOf(messages), { chat: makeChat({ id: 'chat-1', title: 'Группа', kind: 'supergroup' }) });
+    expect(screen.getAllByText('Пётр')).toHaveLength(1);
+    expect(screen.getByText('Анна')).toBeInTheDocument();
+  });
+
+  it('shows a pending outgoing bubble without waiting for Telegram', () => {
+    renderTimeline(pageOf([makeMessage({ id: 'pending-1', isOutgoing: true, sendingState: 'sending', isOptimistic: true })]));
+    expect(screen.getByLabelText('Отправляется')).toBeInTheDocument();
+    // A message still on its way carries no actions to offer.
+    expect(document.querySelector('.message-tools')).toBeNull();
+  });
+
+  it('reports a failed send instead of pretending it went out', () => {
+    renderTimeline(pageOf([makeMessage({ id: '1', isOutgoing: true, sendingState: 'failed:Нет сети' })]));
+    expect(screen.getByText(/не отправлено/)).toBeInTheDocument();
+  });
+
+  it('shows reactions with their counts and toggles the chosen one', async () => {
+    const { props } = renderTimeline(pageOf([
+      makeMessage({ id: '1', reactions: [{ key: '👍', count: 2, isChosen: true }] }),
+    ]));
+    await userEvent.click(screen.getByRole('button', { name: /👍/ }));
+    expect(props.onReaction).toHaveBeenCalledWith('1', '👍', true);
+  });
+});
+
+describe('message actions', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('offers edit and delete only once Telegram has answered', async () => {
+    vi.spyOn(api, 'messageActions').mockResolvedValue(
+      makeMessage({ id: '1', canBeEdited: true, canBeDeletedForSelf: true, canBeDeletedForAll: false }),
+    );
+    renderTimeline(pageOf([makeMessage({ id: '1', isOutgoing: true })]));
+    await userEvent.click(screen.getByRole('button', { name: 'Ещё' }));
+    await waitFor(() => expect(screen.getByText('Изменить')).toBeInTheDocument());
+    expect(screen.getByText('Удалить')).toBeInTheDocument();
+  });
+
+  it('never offers an action Telegram refused', async () => {
+    vi.spyOn(api, 'messageActions').mockResolvedValue(
+      makeMessage({ id: '1', canBeEdited: false, canBeDeletedForSelf: false, canBeDeletedForAll: false }),
+    );
+    renderTimeline(pageOf([makeMessage({ id: '1', isOutgoing: true })]));
+    await userEvent.click(screen.getByRole('button', { name: 'Ещё' }));
+    await waitFor(() => expect(screen.getByText(/не разрешает/)).toBeInTheDocument());
+    expect(screen.queryByText('Изменить')).not.toBeInTheDocument();
+    expect(screen.queryByText('Удалить')).not.toBeInTheDocument();
+  });
+
+  it('asks Telegram which reactions this message allows instead of guessing', async () => {
+    const available = vi.spyOn(api, 'availableReactions').mockResolvedValue({ emojis: ['👍', '🔥'] });
+    const { props } = renderTimeline(pageOf([makeMessage({ id: '1' })]));
+    await userEvent.click(screen.getByRole('button', { name: 'Реакция' }));
+    await waitFor(() => expect(available).toHaveBeenCalledWith('chat-1', '1'));
+    await userEvent.click(await screen.findByRole('button', { name: '🔥' }));
+    expect(props.onReaction).toHaveBeenCalledWith('1', '🔥', false);
+  });
+
+  it('edits a message through Telegram and waits for its answer', async () => {
+    vi.spyOn(api, 'messageActions').mockResolvedValue(
+      makeMessage({ id: '1', canBeEdited: true, canBeDeletedForSelf: true, canBeDeletedForAll: true }),
+    );
+    const edit = vi.spyOn(api, 'editMessage').mockResolvedValue(makeMessage({ id: '1', text: 'Исправлено' }));
+    renderTimeline(pageOf([makeMessage({ id: '1', text: 'Опечатка', isOutgoing: true })]));
+    await userEvent.click(screen.getByRole('button', { name: 'Ещё' }));
+    await userEvent.click(await screen.findByText('Изменить'));
+    const field = screen.getByLabelText('Изменить сообщение');
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Исправлено');
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(edit).toHaveBeenCalledWith('chat-1', '1', 'Исправлено');
+  });
+
+  it('replies to a message and shows the quote in the composer', async () => {
+    renderTimeline(pageOf([makeMessage({ id: '1', text: 'Вопрос', senderName: 'Анна' })]));
+    await userEvent.click(screen.getByRole('button', { name: 'Ответить' }));
+    const composer = document.querySelector('.reply-composer');
+    expect(composer).not.toBeNull();
+    expect(within(composer as HTMLElement).getByText(/Анна: Вопрос/)).toBeInTheDocument();
+  });
+
+  it('loads the neighbourhood of a quote that is older than the window', async () => {
+    const context = vi.spyOn(api, 'messageContext').mockResolvedValue(pageOf([
+      makeMessage({ id: '900', text: 'Старое сообщение' }),
+    ]));
+    renderTimeline(pageOf([makeMessage({ id: '1000', text: 'Ответ', replyToMessageID: '900' })]));
+    await userEvent.click(screen.getByTitle('Показать сообщение'));
+    await waitFor(() => expect(context).toHaveBeenCalledWith('chat-1', '900'));
+    expect(await screen.findByText('Сообщение из истории')).toBeInTheDocument();
+  });
+});
+
+describe('composer', () => {
+  it('hands the text over at once and clears the field', async () => {
+    const { props } = renderTimeline(pageOf([makeMessage({ id: '1' })]));
+    const field = screen.getByLabelText('Сообщение');
+    await userEvent.type(field, 'Привет');
+    await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
+    expect(props.onSend).toHaveBeenCalledWith('Привет', undefined);
+    await waitFor(() => expect(field).toHaveValue(''));
+  });
+
+  it('gives the text back when the send fails', async () => {
+    const onSend = vi.fn().mockRejectedValue(new Error('Нет сети'));
+    renderTimeline(pageOf([makeMessage({ id: '1' })]), { onSend });
+    const field = screen.getByLabelText('Сообщение');
+    await userEvent.type(field, 'Привет');
+    await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
+    await waitFor(() => expect(field).toHaveValue('Привет'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Нет сети');
+  });
+
+  it('says so instead of offering a composer where Telegram forbids writing', () => {
+    renderTimeline(pageOf([makeMessage({ id: '1' })]), {
+      details: { chatID: 'chat-1', isVerified: false, canSendMessages: false, availableReactions: [] },
+    });
+    expect(screen.getByText(/нельзя писать/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Сообщение')).not.toBeInTheDocument();
+  });
+});
+
+describe('conversation header', () => {
+  it('shows Telegram presence and the CRM state side by side', () => {
+    renderTimeline(pageOf([makeMessage({ id: '1' })]), {
+      chat: makeChat({ id: 'chat-1', title: 'Клиент', statusID: 'in-progress', priority: 'high', isFocusPinned: true }),
+      details: { chatID: 'chat-1', presence: 'online', isVerified: false, canSendMessages: true, availableReactions: [] },
+    });
+    expect(screen.getByText('в сети')).toBeInTheDocument();
+    expect(screen.getByText('В работе')).toBeInTheDocument();
+    expect(screen.getByText('Высокий')).toBeInTheDocument();
+    expect(screen.getByText('В Фокусе')).toBeInTheDocument();
+  });
+
+  it('prefers a typing notice over presence while somebody is typing', () => {
+    renderTimeline(pageOf([makeMessage({ id: '1' })]), {
+      details: { chatID: 'chat-1', presence: 'online', isVerified: false, canSendMessages: true, availableReactions: [] },
+      typing: 'Анна',
+    });
+    expect(screen.getByText('Анна печатает…')).toBeInTheDocument();
+  });
+});
