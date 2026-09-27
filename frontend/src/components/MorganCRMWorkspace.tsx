@@ -12,7 +12,7 @@ import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './Wor
 import { WorkspaceSettings } from './WorkspaceSettings';
 import type { ChatActions } from './ChatMenu';
 import { api, subscribeToEvents } from '@/lib/api';
-import { mergeMessagePage, removeMessages, upsertLiveMessage } from '@/lib/history';
+import { markMessageFailed, mergeMessagePage, reconcileLiveMessage, removeMessages, upsertLiveMessage } from '@/lib/history';
 import { EMPTY_CATALOG, optimisticMessage, upsertChat } from '@/lib/crm';
 import type {
   Authorization, Chat, ChatContext, ChatDetails, CRMCatalog, CRMTask,
@@ -42,6 +42,8 @@ export function MorganCRMWorkspace() {
   const [search, setSearch] = useState('');
   const [serverError, setServerError] = useState('');
 
+  const messagesSnapshot = useRef(messages);
+  messagesSnapshot.current = messages;
   const viewportMemory = useRef(new Map<string, number>());
   const openRequests = useRef(new Map<string, Promise<void>>());
   const focusRefreshTimer = useRef<number | undefined>(undefined);
@@ -242,10 +244,7 @@ export function MorganCRMWorkspace() {
     }
     setMessages((current) => ({
       ...current,
-      [message.chatID]: upsertLiveMessage(
-        removeIDs.length ? removeMessages(current[message.chatID], new Set(removeIDs)) : current[message.chatID],
-        message,
-      ),
+      [message.chatID]: reconcileLiveMessage(current[message.chatID], message, removeIDs),
     }));
   };
 
@@ -285,9 +284,15 @@ export function MorganCRMWorkspace() {
    * The bubble appears at once and carries a small pending marker; the server
    * answer replaces it in place. Nothing waits for TDLib to draw something,
    * and the echo of our own message cannot become a second copy.
-   */
-  const handleSend = useCallback(async (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => {
-    const draft = optimisticMessage(chatID, text, replyTo);
+  */
+  const handleSend = useCallback(async (chatID: string, text: string, replyTo?: string, scheduledFor?: string, retryMessageID?: string) => {
+    const existingDraft = retryMessageID
+      ? messagesSnapshot.current[chatID]?.messages.find((message) => message.id === retryMessageID)
+      : undefined;
+    if (retryMessageID && (!existingDraft || !existingDraft.sendingState.startsWith('failed'))) return;
+    const draft = existingDraft
+      ? { ...existingDraft, sendingState: 'sending', isOptimistic: true }
+      : optimisticMessage(chatID, text, replyTo);
     pending.current.set(chatID, [...(pending.current.get(chatID) ?? []), { draftID: draft.id, text, replyTo }]);
     setMessages((current) => ({ ...current, [chatID]: upsertLiveMessage(current[chatID], draft) }));
     try {
@@ -307,33 +312,40 @@ export function MorganCRMWorkspace() {
         pending.current.set(chatID, queue.map((entry) => entry.draftID === draft.id ? { ...entry, messageID: message.id } : entry));
         setMessages((current) => ({
           ...current,
-          [chatID]: upsertLiveMessage(
-            removeMessages(current[chatID], new Set([draft.id, match.messageID].filter((id): id is string => Boolean(id)))),
-            message,
+          [chatID]: reconcileLiveMessage(
+            current[chatID], message,
+            [draft.id, match.messageID].filter((id): id is string => Boolean(id)),
           ),
         }));
       } else {
         pending.current.set(chatID, queue.filter((entry) => entry.draftID !== draft.id));
         setMessages((current) => ({
           ...current,
-          [chatID]: upsertLiveMessage(
-            removeMessages(current[chatID], new Set([draft.id, match.messageID].filter((id): id is string => Boolean(id)))),
-            message,
+          [chatID]: reconcileLiveMessage(
+            current[chatID], message,
+            [draft.id, match.messageID].filter((id): id is string => Boolean(id)),
           ),
         }));
       }
     } catch (error) {
       const queue = pending.current.get(chatID) ?? [];
+      const pendingSend = queue.find((entry) => entry.draftID === draft.id);
       pending.current.set(chatID, queue.filter((entry) => entry.draftID !== draft.id));
-      // If TDLib already supplied a temporary message, removing only the
-      // browser draft leaves that acknowledged bubble visible for its update.
+      const reason = error instanceof Error ? error.message : 'Ошибка отправки';
+      // Keep the bubble in place even when the backend could not acknowledge it.
       setMessages((current) => ({
         ...current,
-        [chatID]: removeMessages(current[chatID], new Set([draft.id])) ?? current[chatID],
+        [chatID]: markMessageFailed(current[chatID], pendingSend?.messageID ?? draft.id, reason) ?? current[chatID],
       }));
       throw error;
     }
   }, []);
+
+  const retryMessage = useCallback((chatID: string, messageID: string) => {
+    const message = messagesSnapshot.current[chatID]?.messages.find((item) => item.id === messageID);
+    if (!message) return Promise.resolve();
+    return handleSend(chatID, message.text, message.replyToMessageID, undefined, messageID).catch(() => undefined);
+  }, [handleSend]);
 
   const handleSendMedia = useCallback(async (chatID: string, file: File, caption: string, replyTo?: string) => {
     const dataBase64 = await fileAsBase64(file);
@@ -543,6 +555,7 @@ export function MorganCRMWorkspace() {
             onEnsureOpen={ensureOpen}
             onPage={(page, direction) => handlePage(activeChat.id, page, direction)}
             onSend={(text, replyTo) => handleSend(activeChat.id, text, replyTo)}
+            onRetry={(messageID) => retryMessage(activeChat.id, messageID)}
             onSendToChat={handleSend}
             onSendMedia={(file, caption, replyTo) => handleSendMedia(activeChat.id, file, caption, replyTo)}
             primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}

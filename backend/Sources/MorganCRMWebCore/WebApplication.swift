@@ -359,7 +359,7 @@ public enum WebApplication {
         } onUpgrade: { inbound, outbound, _ in
             let (subscriptionID, stream) = await eventHub.subscribe()
             let sender = Task {
-                let encoder = JSONEncoder()
+                let encoder = WebSocketEventEncoder.make()
                 for await event in stream {
                     guard let data = try? encoder.encode(event),
                           let text = String(data: data, encoding: .utf8) else { continue }

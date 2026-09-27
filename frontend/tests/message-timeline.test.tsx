@@ -19,13 +19,17 @@ function renderTimeline(page: MessagePage, overrides: Partial<TimelineProps> = {
     onEnsureOpen: vi.fn(),
     onPage: vi.fn(),
     onSend: vi.fn().mockResolvedValue(undefined),
+    onRetry: vi.fn().mockResolvedValue(undefined),
     onSendMedia: vi.fn().mockResolvedValue(undefined),
     onReaction: vi.fn().mockResolvedValue(undefined),
     viewportMemory: new Map<string, number>(),
     ...overrides,
   };
-  render(<MessageTimeline {...props} />);
-  return { props };
+  const view = render(<MessageTimeline {...props} />);
+  return {
+    props,
+    rerenderPage: (nextPage: MessagePage) => view.rerender(<MessageTimeline {...props} page={nextPage} />),
+  };
 }
 
 function pageOf(messages: Message[]): MessagePage {
@@ -94,6 +98,21 @@ describe('Telegram message metadata', () => {
   it('reports a failed send instead of pretending it went out', () => {
     renderTimeline(pageOf([makeMessage({ id: '1', isOutgoing: true, sendingState: 'failed:Нет сети' })]));
     expect(screen.getByText(/не отправлено/)).toBeInTheDocument();
+  });
+
+  it('offers retry on the visible failed outgoing bubble', async () => {
+    const { props } = renderTimeline(pageOf([makeMessage({ id: 'failed-1', isOutgoing: true, sendingState: 'failed:Нет сети' })]));
+    await userEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(props.onRetry).toHaveBeenCalledWith('failed-1');
+  });
+
+  it('renders the newly appended outgoing row when timeline input grows', () => {
+    const existing = makeMessage({ id: '1' });
+    const { rerenderPage } = renderTimeline(pageOf([existing]));
+    const sent = makeMessage({ id: '2', isOutgoing: true, sendingState: 'sent' });
+    rerenderPage(pageOf([existing, sent]));
+
+    expect(document.querySelector('[data-message-id="2"]')).toBeInTheDocument();
   });
 
   it('shows reactions with their counts and toggles the chosen one', async () => {
@@ -178,7 +197,7 @@ describe('composer', () => {
     const field = screen.getByLabelText('Сообщение');
     await userEvent.type(field, 'Привет');
     await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
-    expect(props.onSend).toHaveBeenCalledWith('Привет', undefined);
+    expect(props.onSend).toHaveBeenCalledWith('Привет', undefined, undefined);
     await waitFor(() => expect(field).toHaveValue(''));
   });
 

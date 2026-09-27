@@ -26,6 +26,7 @@ type Props = {
   onEnsureOpen: (chatID: string) => void;
   onPage: (page: MessagePage, direction: 'replace' | 'older' | 'newer') => void;
   onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
+  onRetry: (messageID: string) => Promise<void>;
   onSendToChat?: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (file: File, caption: string, replyTo?: string) => Promise<void>;
   onReaction: (messageID: string, emoji: string, isChosen: boolean) => Promise<void>;
@@ -384,6 +385,7 @@ export function MessageTimeline(props: Props) {
                       onCancelEdit={() => setEditing(undefined)}
                       onSubmitEdit={(text) => void submitEdit(message, text)}
                       onDelete={() => void confirmDelete(message)}
+                      onRetry={() => void props.onRetry(message.id)}
                       onPin={() => void pinMessage(message)}
                       onToggleSelect={() => toggleSelected(message.id)}
                       onPreview={(url, name) => setPreview({ url, name })}
@@ -474,6 +476,7 @@ function MessageRow(props: {
   onCancelEdit: () => void;
   onSubmitEdit: (text: string) => void;
   onDelete: () => void;
+  onRetry: () => void;
   onPin: () => void;
   onToggleSelect: () => void;
   onPreview: (url: string, name: string) => void;
@@ -566,7 +569,10 @@ function MessageRow(props: {
             {message.editedAt && <span className="edited-mark" title={`Изменено ${formatDateTime(message.editedAt)}`}>изменено</span>}
             <time>{formatTime(message.date)}</time>
             {message.isOutgoing && (
-              failed ? <span className="send-failed"><TriangleAlert size={11} /> не отправлено</span>
+              failed ? <>
+                <span className="send-failed"><TriangleAlert size={11} /> не отправлено</span>
+                <button type="button" className="send-retry" onClick={props.onRetry}>Повторить</button>
+              </>
                 : sending ? <LoaderCircle size={11} className="spin" aria-label="Отправляется" />
                 : <CheckCheck size={13} className="sent-icon" aria-label="Отправлено" />
             )}

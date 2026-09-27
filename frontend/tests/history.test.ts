@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeMessagePage, upsertLiveMessage } from '@/lib/history';
+import { markMessageFailed, mergeMessagePage, reconcileLiveMessage, upsertLiveMessage } from '@/lib/history';
 import type { Message, MessagePage } from '@/lib/types';
 
 function message(id: string, second: number, text = id): Message {
@@ -49,6 +49,80 @@ describe('chat history window', () => {
     expect(result.messages).toHaveLength(101);
     expect(result.messages[0]?.id).toBe('1');
     expect(result.messages.at(-1)?.id).toBe('1001');
+  });
+
+  it('inserts an optimistic outgoing bubble immediately without replacing loaded history', () => {
+    const current = page(Array.from({ length: 100 }, (_, index) => message(String(index + 1), index)));
+    const draft = { ...message('pending-send', 101), isOutgoing: true, sendingState: 'sending', isOptimistic: true };
+    const result = upsertLiveMessage(current, draft);
+
+    expect(result.messages).toHaveLength(101);
+    expect(result.messages.at(-1)).toMatchObject({ id: 'pending-send', sendingState: 'sending' });
+  });
+
+  it('confirms the same message ID without creating a second bubble', () => {
+    const sending = { ...message('telegram-temp', 101), isOutgoing: true, sendingState: 'sending', isOptimistic: true };
+    const current = page([message('1', 0), sending]);
+    const sent = { ...sending, sendingState: 'sent', isOptimistic: false };
+    const result = reconcileLiveMessage(current, sent);
+
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages.filter((item) => item.id === 'telegram-temp')).toHaveLength(1);
+    expect(result.messages.at(-1)?.sendingState).toBe('sent');
+  });
+
+  it('reconciles a temporary ID to a final ID without changing the bubble count', () => {
+    const temporary = { ...message('temp-A', 101), isOutgoing: true, sendingState: 'sending' };
+    const current = page([message('1', 0), temporary]);
+    const final = { ...message('final-B', 101), isOutgoing: true, sendingState: 'sent' };
+    const result = reconcileLiveMessage(current, final, [temporary.id]);
+
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages.some((item) => item.id === 'temp-A')).toBe(false);
+    expect(result.messages.filter((item) => item.id === 'final-B')).toHaveLength(1);
+  });
+
+  it('upserts an own outgoing WebSocket update into the active history', () => {
+    const current = page(Array.from({ length: 100 }, (_, index) => message(String(index + 1), index)));
+    const outgoing = { ...message('ws-outgoing', 101), isOutgoing: true };
+    const result = reconcileLiveMessage(current, outgoing);
+
+    expect(result.messages).toHaveLength(101);
+    expect(result.messages.filter((item) => item.id === 'ws-outgoing')).toHaveLength(1);
+    expect(result.messages.at(-1)?.isOutgoing).toBe(true);
+  });
+
+  it('preserves an optimistic outgoing bubble when a stale history page completes', () => {
+    const olderMessages = Array.from({ length: 100 }, (_, index) => message(String(index + 1), index));
+    const optimistic = { ...message('pending-send', 101), isOutgoing: true, sendingState: 'sending', isOptimistic: true };
+    const current = page([...olderMessages, optimistic]);
+    const staleResponse = page(olderMessages.slice(0, 25));
+    const result = mergeMessagePage(current, staleResponse, 'older');
+
+    expect(result.messages).toHaveLength(101);
+    expect(result.messages.some((item) => item.id === 'pending-send' && item.sendingState === 'sending')).toBe(true);
+  });
+
+  it('keeps a failed outgoing bubble visible and lets retry reuse its identity', () => {
+    const sending = { ...message('pending-send', 101), isOutgoing: true, sendingState: 'sending', isOptimistic: true };
+    const failed = markMessageFailed(page([sending]), sending.id, 'Нет сети');
+    const retried = upsertLiveMessage(failed, { ...sending, sendingState: 'sending' });
+
+    expect(failed?.messages).toHaveLength(1);
+    expect(failed?.messages[0]).toMatchObject({ id: 'pending-send', sendingState: 'failed:Нет сети', isOptimistic: true });
+    expect(retried.messages).toHaveLength(1);
+    expect(retried.messages[0]).toMatchObject({ id: 'pending-send', sendingState: 'sending' });
+  });
+
+  it('matches realtime reconciliation with the canonical message returned by history', () => {
+    const existing = [message('1', 0), message('2', 1)];
+    const temporary = { ...message('-3', 2), isOutgoing: true, sendingState: 'sending' };
+    const canonical = { ...message('3', 2), isOutgoing: true, sendingState: 'sent' };
+    const realtime = reconcileLiveMessage(page([...existing, temporary]), canonical, [temporary.id]);
+    const afterReload = mergeMessagePage(undefined, page([...existing, canonical]), 'replace');
+
+    expect(realtime.messages).toEqual(afterReload.messages);
+    expect(realtime.newestID).toBe(afterReload.newestID);
   });
 
   it('does not append newer live updates to a window that has been bounded away from the newest edge', () => {

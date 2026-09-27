@@ -66,6 +66,23 @@ export function upsertLiveMessage(page: MessagePage | undefined, message: Messag
   };
 }
 
+/** Replaces transient identities before upserting one canonical live message. */
+export function reconcileLiveMessage(page: MessagePage | undefined, message: Message, replacedIDs: Iterable<string> = []): MessagePage {
+  const ids = new Set([...replacedIDs].filter((id) => id !== message.id));
+  return upsertLiveMessage(removeMessages(page, ids), message);
+}
+
+/** Keeps a rejected local send visible so it can be retried in place. */
+export function markMessageFailed(page: MessagePage | undefined, messageID: string, reason: string): MessagePage | undefined {
+  const message = page?.messages.find((item) => item.id === messageID);
+  if (!page || !message) return page;
+  return reconcileLiveMessage(page, {
+    ...message,
+    sendingState: `failed:${reason}`,
+    isOptimistic: true,
+  });
+}
+
 export function removeMessages(page: MessagePage | undefined, ids: Set<string>): MessagePage | undefined {
   if (!page || ids.size === 0) return page;
   const messages = page.messages.filter((message) => !ids.has(message.id));

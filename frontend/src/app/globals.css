@@ -227,6 +227,7 @@ input, textarea, select { outline: none; }
 .edited-mark { color: #a8b0b9; font-size: 9px; font-style: italic; }
 .sent-icon { color: #4f8cf5; }
 .send-failed { display: inline-flex; align-items: center; gap: 3px; color: var(--danger); }
+.send-retry { padding: 0 2px; border: 0; color: var(--danger); background: transparent; font-size: inherit; text-decoration: underline; cursor: pointer; }
 .forward-origin { display: flex; align-items: center; gap: 4px; margin-bottom: 5px; color: #7e8b9c; font-size: 9px; font-style: italic; }
 .service-message { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 3px 0; color: #97a0ab; font-size: 10px; }
 .service-message span { padding: 3px 10px; border-radius: 11px; background: #f2f4f7; }
