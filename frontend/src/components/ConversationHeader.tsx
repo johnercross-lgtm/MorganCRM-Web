@@ -65,7 +65,7 @@ export function ConversationHeader({ chat, catalog, details, typing, actions }: 
         )}
         <button
           type="button"
-          className="icon-button"
+          className="icon-button conversation-menu-button"
           aria-label="Действия с чатом"
           onClick={(event) => menu.openBelow(event.currentTarget)}
         >

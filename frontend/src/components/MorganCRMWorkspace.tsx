@@ -2,21 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, Clock3, CircleHelp, Crosshair, Inbox, LoaderCircle, MessagesSquare,
+  Archive, Clock3, CircleHelp, Crosshair, Folder, House, Inbox, LoaderCircle, MessagesSquare, Moon, Settings, SlidersHorizontal, Sun,
 } from 'lucide-react';
 import { AuthScreen } from './AuthScreen';
 import { CRMInspector } from './CRMInspector';
 import { FocusDashboard } from './FocusDashboard';
 import { MessageTimeline } from './MessageTimeline';
-import { WorkspaceSidebar, type CatalogActions } from './WorkspaceSidebar';
+import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
+import { WorkspaceSettings } from './WorkspaceSettings';
 import type { ChatActions } from './ChatMenu';
 import { api, subscribeToEvents } from '@/lib/api';
 import { mergeMessagePage, removeMessages, upsertLiveMessage } from '@/lib/history';
 import { EMPTY_CATALOG, optimisticMessage, upsertChat } from '@/lib/crm';
 import type {
   Authorization, Chat, ChatContext, ChatDetails, CRMCatalog, CRMTask,
-  FocusData, MessagePage, ServerEvent,
+  FocusData, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent,
+  MeetingLinkSettings,
 } from '@/lib/types';
+
+type PendingSend = { draftID: string; text: string; replyTo?: string; messageID?: string };
 
 export function MorganCRMWorkspace() {
   const [authorization, setAuthorization] = useState<Authorization>();
@@ -28,8 +32,13 @@ export function MorganCRMWorkspace() {
   const [details, setDetails] = useState<Record<string, ChatDetails>>({});
   const [typing, setTyping] = useState<Record<string, string>>({});
   const [focus, setFocus] = useState<FocusData>();
+  const [googleCalendar, setGoogleCalendar] = useState<GoogleCalendarSnapshot>();
+  const [meetingLink, setMeetingLink] = useState<MeetingLinkSettings>();
   const [activeChatID, setActiveChatID] = useState<string>();
   const [lane, setLane] = useState('all');
+  const [sidebarAspect, setSidebarAspect] = useState<SidebarAspect>('chats');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [search, setSearch] = useState('');
   const [serverError, setServerError] = useState('');
 
@@ -38,12 +47,22 @@ export function MorganCRMWorkspace() {
   const focusRefreshTimer = useRef<number | undefined>(undefined);
   const typingTimers = useRef(new Map<string, number>());
   /** Bubbles waiting for the server, so an echo never draws a second copy. */
-  const pending = useRef(new Map<string, { id: string; text: string }[]>());
+  const pending = useRef(new Map<string, PendingSend[]>());
   const eventRef = useRef<(event: ServerEvent) => void>(() => undefined);
   const laneRef = useRef(lane);
   const searchRef = useRef(search);
   laneRef.current = lane;
   searchRef.current = search;
+
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem('morgancrm.theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem('morgancrm.theme', theme);
+  }, [theme]);
 
   const isReady = authorization?.state === 'ready';
 
@@ -63,6 +82,14 @@ export function MorganCRMWorkspace() {
 
   const reloadFocus = useCallback(() => {
     void api.focus().then(setFocus).catch(() => undefined);
+  }, []);
+
+  const reloadGoogleCalendar = useCallback(() => {
+    void api.googleCalendar().then(setGoogleCalendar).catch(() => undefined);
+  }, []);
+
+  const reloadMeetingLink = useCallback(() => {
+    void api.meetingLink().then(setMeetingLink).catch(() => undefined);
   }, []);
 
   /** Coalesces the bursts of chat updates TDLib sends while it syncs. */
@@ -100,8 +127,11 @@ export function MorganCRMWorkspace() {
   }, [authorization]);
 
   useEffect(() => {
-    if (isReady) reloadFocus();
-  }, [isReady, reloadFocus]);
+    if (!isReady) return;
+    reloadFocus();
+    reloadGoogleCalendar();
+    reloadMeetingLink();
+  }, [isReady, reloadFocus, reloadGoogleCalendar, reloadMeetingLink]);
 
   useEffect(() => {
     if (!isReady) return undefined;
@@ -154,14 +184,13 @@ export function MorganCRMWorkspace() {
     }
     if (event.type === 'message.created' && event.message) {
       const message = event.message;
-      dropMatchingPending(message.chatID, message.isOutgoing ? message.text : undefined);
-      setMessages((current) => ({ ...current, [message.chatID]: upsertLiveMessage(current[message.chatID], message) }));
+      applyLiveMessage(message, event);
       setChats((current) => current.map((chat) => (chat.id === message.chatID
         ? { ...chat, preview: message.text || message.media?.name || chat.preview, lastMessageAt: message.date }
         : chat)));
     } else if ((event.type === 'message.updated' || event.type === 'message.failed') && event.message) {
       const message = event.message;
-      setMessages((current) => ({ ...current, [message.chatID]: upsertLiveMessage(current[message.chatID], message) }));
+      applyLiveMessage(message, event);
     } else if (event.type === 'message.deleted' && event.chatID && event.messageID) {
       const chatID = event.chatID;
       setMessages((current) => ({
@@ -173,15 +202,50 @@ export function MorganCRMWorkspace() {
     }
   };
 
-  const dropMatchingPending = (chatID: string, text?: string) => {
-    if (!text) return;
-    const queue = pending.current.get(chatID);
-    const match = queue?.find((entry) => entry.text === text);
-    if (!match || !queue) return;
-    pending.current.set(chatID, queue.filter((entry) => entry.id !== match.id));
+  /**
+   * TDLib first gives an outgoing message a temporary negative id, then
+   * replaces it with its final id in updateMessageSendSucceeded. The browser
+   * needs the same replacement so the temporary spinner cannot outlive a
+   * successful send.
+   */
+  const applyLiveMessage = (message: Message, event: ServerEvent) => {
+    const queue = pending.current.get(message.chatID) ?? [];
+    const previousID = event.previousMessageID;
+    let matchIndex = previousID
+      ? queue.findIndex((entry) => entry.messageID === previousID || entry.draftID === previousID)
+      : -1;
+    if (matchIndex < 0 && message.isOutgoing) {
+      matchIndex = queue.findIndex((entry) => entry.messageID === message.id);
+      if (matchIndex < 0) {
+        const awaitingTemporaryMessage = event.type === 'message.created' && message.sendingState === 'sending';
+        matchIndex = queue.findIndex((entry) => entry.text === message.text
+          && entry.replyTo === message.replyToMessageID
+          && (!awaitingTemporaryMessage || !entry.messageID));
+      }
+    }
+
+    let removeIDs: string[] = previousID ? [previousID] : [];
+    if (matchIndex >= 0) {
+      const matched = queue[matchIndex];
+      const waitingForFinalID = event.type === 'message.created' && message.sendingState === 'sending';
+      removeIDs = [...removeIDs, matched.draftID, matched.messageID].filter((id): id is string => Boolean(id));
+      if (waitingForFinalID) {
+        const next = [...queue];
+        next[matchIndex] = { ...matched, messageID: message.id };
+        pending.current.set(message.chatID, next);
+        // The server has acknowledged the temporary Telegram message; keep its mapping
+        // until the final-ID event arrives, but replace the local draft immediately.
+        removeIDs = [matched.draftID];
+      } else {
+        pending.current.set(message.chatID, queue.filter((_, index) => index !== matchIndex));
+      }
+    }
     setMessages((current) => ({
       ...current,
-      [chatID]: removeMessages(current[chatID], new Set([match.id])) ?? current[chatID],
+      [message.chatID]: upsertLiveMessage(
+        removeIDs.length ? removeMessages(current[message.chatID], new Set(removeIDs)) : current[message.chatID],
+        message,
+      ),
     }));
   };
 
@@ -198,6 +262,7 @@ export function MorganCRMWorkspace() {
   }, []);
 
   const openChat = useCallback((chatID: string) => {
+    setSettingsOpen(false);
     setActiveChatID(chatID);
     setServerError('');
     void ensureOpen(chatID);
@@ -221,23 +286,51 @@ export function MorganCRMWorkspace() {
    * answer replaces it in place. Nothing waits for TDLib to draw something,
    * and the echo of our own message cannot become a second copy.
    */
-  const handleSend = useCallback(async (chatID: string, text: string, replyTo?: string) => {
+  const handleSend = useCallback(async (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => {
     const draft = optimisticMessage(chatID, text, replyTo);
-    pending.current.set(chatID, [...(pending.current.get(chatID) ?? []), { id: draft.id, text }]);
+    pending.current.set(chatID, [...(pending.current.get(chatID) ?? []), { draftID: draft.id, text, replyTo }]);
     setMessages((current) => ({ ...current, [chatID]: upsertLiveMessage(current[chatID], draft) }));
-    const forget = () => {
-      pending.current.set(chatID, (pending.current.get(chatID) ?? []).filter((entry) => entry.id !== draft.id));
+    try {
+      const message = await api.sendMessage(chatID, text, replyTo, scheduledFor);
+      const queue = pending.current.get(chatID) ?? [];
+      const match = queue.find((entry) => entry.draftID === draft.id);
+      // A WebSocket confirmation may win the race with the HTTP response. If
+      // that confirmation already finalized the message, don't reinsert an
+      // older temporary copy from this response.
+      if (!match) {
+        if (message.sendingState !== 'sending') {
+          setMessages((current) => ({ ...current, [chatID]: upsertLiveMessage(current[chatID], message) }));
+        }
+        return;
+      }
+      if (message.sendingState === 'sending') {
+        pending.current.set(chatID, queue.map((entry) => entry.draftID === draft.id ? { ...entry, messageID: message.id } : entry));
+        setMessages((current) => ({
+          ...current,
+          [chatID]: upsertLiveMessage(
+            removeMessages(current[chatID], new Set([draft.id, match.messageID].filter((id): id is string => Boolean(id)))),
+            message,
+          ),
+        }));
+      } else {
+        pending.current.set(chatID, queue.filter((entry) => entry.draftID !== draft.id));
+        setMessages((current) => ({
+          ...current,
+          [chatID]: upsertLiveMessage(
+            removeMessages(current[chatID], new Set([draft.id, match.messageID].filter((id): id is string => Boolean(id)))),
+            message,
+          ),
+        }));
+      }
+    } catch (error) {
+      const queue = pending.current.get(chatID) ?? [];
+      pending.current.set(chatID, queue.filter((entry) => entry.draftID !== draft.id));
+      // If TDLib already supplied a temporary message, removing only the
+      // browser draft leaves that acknowledged bubble visible for its update.
       setMessages((current) => ({
         ...current,
         [chatID]: removeMessages(current[chatID], new Set([draft.id])) ?? current[chatID],
       }));
-    };
-    try {
-      const message = await api.sendMessage(chatID, text, replyTo);
-      forget();
-      setMessages((current) => ({ ...current, [chatID]: upsertLiveMessage(current[chatID], message) }));
-    } catch (error) {
-      forget();
       throw error;
     }
   }, []);
@@ -322,9 +415,48 @@ export function MorganCRMWorkspace() {
     reloadFocus();
   }, [reloadFocus]);
 
+  const createFocusNote = useCallback(async (text: string) => {
+    await api.createFocusNote(text);
+    reloadFocus();
+  }, [reloadFocus]);
+
+  const updateFocusNote = useCallback(async (noteID: string, text: string) => {
+    await api.updateFocusNote(noteID, text);
+    reloadFocus();
+  }, [reloadFocus]);
+
+  const deleteFocusNote = useCallback(async (noteID: string) => {
+    await api.deleteFocusNote(noteID);
+    reloadFocus();
+  }, [reloadFocus]);
+
   const selectLane = useCallback((next: string) => {
+    setSettingsOpen(false);
     setLane(next);
-    if (next === 'focus') setActiveChatID(undefined);
+    if (next === 'focus') {
+      setSidebarAspect('focus');
+      setActiveChatID(undefined);
+    } else if (next.startsWith('folder:')) {
+      setSidebarAspect('projects');
+    } else if (/^(status|tag|label):/.test(next)) {
+      setSidebarAspect('statuses');
+    } else if (next === 'unsorted' || next === 'excluded') {
+      setSidebarAspect('triage');
+    } else {
+      setSidebarAspect('chats');
+    }
+  }, []);
+
+  const selectSidebarAspect = useCallback((next: SidebarAspect) => {
+    setSettingsOpen(false);
+    setSidebarAspect(next);
+    if (next === 'focus') {
+      setLane('focus');
+      setActiveChatID(undefined);
+      return;
+    }
+    if (next === 'chats') setLane('all');
+    if (next === 'projects' || next === 'statuses' || next === 'triage') setLane('all');
   }, []);
 
   const activeChat = contexts[activeChatID ?? '']?.chat ?? chats.find((chat) => chat.id === activeChatID);
@@ -342,20 +474,26 @@ export function MorganCRMWorkspace() {
   }
   if (!isReady) return <AuthScreen status={authorization} onStatus={setAuthorization} />;
 
-  const showFocus = lane === 'focus' && !activeChat;
+  const showFocus = lane === 'focus' && !activeChat && !settingsOpen;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${showFocus || settingsOpen ? 'focus-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация">
-        <button className="rail-logo" aria-label="MorganCRM"><span>M</span></button>
+        <button className="rail-logo" aria-label="Чаты" title="Чаты" onClick={() => selectSidebarAspect('chats')}><House size={18} /></button>
         <div className="rail-group">
-          <RailButton title="Фокус" active={lane === 'focus'} onClick={() => selectLane('focus')}><Crosshair size={19} /></RailButton>
-          <RailButton title="Все рабочие" active={lane === 'all'} onClick={() => selectLane('all')}><MessagesSquare size={19} /></RailButton>
-          <RailButton title="Ожидание" active={lane === 'waiting'} onClick={() => selectLane('waiting')}><Clock3 size={19} /></RailButton>
-          <RailButton title="Архив" active={lane === 'archive'} onClick={() => selectLane('archive')}><Archive size={19} /></RailButton>
-          <RailButton title="Не разобраны" active={lane === 'unsorted'} onClick={() => selectLane('unsorted')}><Inbox size={19} /></RailButton>
+          <RailButton title="Фокус" active={sidebarAspect === 'focus'} onClick={() => selectSidebarAspect('focus')}><Crosshair size={19} /></RailButton>
+          <RailButton title="Все рабочие" active={sidebarAspect === 'chats' && lane === 'all'} onClick={() => selectLane('all')}><MessagesSquare size={19} /></RailButton>
+          <RailButton title="Ожидание" active={sidebarAspect === 'chats' && lane === 'waiting'} onClick={() => selectLane('waiting')}><Clock3 size={19} /></RailButton>
+          <RailButton title="Архив" active={sidebarAspect === 'chats' && lane === 'archive'} onClick={() => selectLane('archive')}><Archive size={19} /></RailButton>
+          <RailButton title="Проекты" active={sidebarAspect === 'projects'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
+          <RailButton title="Статусы и метки" active={sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('statuses')}><SlidersHorizontal size={19} /></RailButton>
+          <RailButton title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
         </div>
         <div className="rail-bottom">
+          <RailButton title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'} active={false} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+          </RailButton>
+          <RailButton title="Настройки" active={settingsOpen} onClick={() => { setSettingsOpen(true); setActiveChatID(undefined); }}><Settings size={18} /></RailButton>
           <button className="rail-button" aria-label="Справка" title="Правый клик по чату, папке или сообщению открывает действия">
             <CircleHelp size={18} />
           </button>
@@ -370,6 +508,7 @@ export function MorganCRMWorkspace() {
         catalog={catalog}
         activeChatID={activeChatID}
         lane={lane}
+        aspect={sidebarAspect}
         search={search}
         connected={isReady}
         chatsLoading={chatsLoading}
@@ -377,15 +516,25 @@ export function MorganCRMWorkspace() {
         chatActions={chatActions}
         catalogActions={catalogActions}
         onLane={selectLane}
+        onAspect={selectSidebarAspect}
         onSearch={setSearch}
         onOpenChat={(chat) => openChat(chat.id)}
       />
 
       <div className="main-pane">
-        {activeChat ? (
+        {settingsOpen ? (
+          <WorkspaceSettings
+            authorization={authorization}
+            calendar={googleCalendar}
+            onReloadCalendar={reloadGoogleCalendar}
+            onSaveCalendar={async (settings) => { setGoogleCalendar(await api.configureGoogleCalendar(settings)); }}
+            onConnectCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
+          />
+        ) : activeChat ? (
           <MessageTimeline
             key={activeChat.id}
             chat={activeChat}
+            chatChoices={chats}
             catalog={catalog}
             details={details[activeChat.id]}
             typing={typing[activeChat.id]}
@@ -394,17 +543,25 @@ export function MorganCRMWorkspace() {
             onEnsureOpen={ensureOpen}
             onPage={(page, direction) => handlePage(activeChat.id, page, direction)}
             onSend={(text, replyTo) => handleSend(activeChat.id, text, replyTo)}
+            onSendToChat={handleSend}
             onSendMedia={(file, caption, replyTo) => handleSendMedia(activeChat.id, file, caption, replyTo)}
+            primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
+            onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
             onReaction={async (messageID, emoji, isChosen) => { await api.reaction(activeChat.id, messageID, emoji, isChosen); }}
             viewportMemory={viewportMemory.current}
           />
         ) : showFocus ? (
           <FocusDashboard
             data={focus}
+            calendar={googleCalendar}
             catalog={catalog}
             onOpenChat={openChat}
             onOpenFolder={(folderID) => selectLane(`folder:${folderID}`)}
             onToggleTask={(task) => void toggleTask(task)}
+            onCreateWorkspaceNote={createFocusNote}
+            onUpdateWorkspaceNote={updateFocusNote}
+            onDeleteWorkspaceNote={deleteFocusNote}
+            onConnectGoogleCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
           />
         ) : (
           <div className="welcome-state">
@@ -423,13 +580,17 @@ export function MorganCRMWorkspace() {
         )}
       </div>
 
-      <CRMInspector
+      {!showFocus && !settingsOpen && <CRMInspector
         context={activeContext}
         actions={chatActions}
         onAddTask={(title) => (activeChatID ? addTask(activeChatID, title) : Promise.resolve())}
         onToggleTask={toggleTask}
         onDeleteTask={deleteTask}
-      />
+        chatChoices={chats}
+        primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
+        onSendMeeting={(chatID, text, scheduledFor) => handleSend(chatID, text, undefined, scheduledFor)}
+        onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
+      />}
     </div>
   );
 }

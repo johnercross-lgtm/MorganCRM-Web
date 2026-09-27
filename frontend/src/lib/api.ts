@@ -1,6 +1,6 @@
 import type {
   Authorization, Chat, ChatContext, ChatDetails, CRMCatalog, CRMTask,
-  FocusData, Message, MessagePage, ServerEvent,
+  FocusData, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -37,8 +37,8 @@ export const api = {
   context: (chatID: string) => request<ChatContext>(`/chats/${id(chatID)}`),
   details: (chatID: string) => request<ChatDetails>(`/chats/${id(chatID)}/details`),
 
-  sendMessage: (chatID: string, text: string, replyToMessageID?: string) =>
-    request<Message>(`/chats/${id(chatID)}/messages`, { method: 'POST', body: JSON.stringify({ text, replyToMessageID }) }),
+  sendMessage: (chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string) =>
+    request<Message>(`/chats/${id(chatID)}/messages`, { method: 'POST', body: JSON.stringify({ text, replyToMessageID, scheduledFor }) }),
   sendMedia: (chatID: string, fileName: string, mimeType: string, dataBase64: string, caption: string, replyToMessageID?: string) =>
     request<Message>(`/chats/${id(chatID)}/media`, { method: 'POST', body: JSON.stringify({ fileName, mimeType, dataBase64, caption, replyToMessageID }) }),
 
@@ -53,6 +53,10 @@ export const api = {
     request<Message>(`/chats/${id(chatID)}/messages/${id(messageID)}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
   deleteMessage: (chatID: string, messageID: string, revoke: boolean) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}?revoke=${revoke}`, { method: 'DELETE' }),
+  pinMessage: (chatID: string, messageID: string) =>
+    request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}/pin`, { method: 'POST' }),
+  forwardMessages: (chatID: string, destinationChatID: string, messageIDs: string[]) =>
+    request<{ status: string }>(`/chats/${id(chatID)}/messages/forward`, { method: 'POST', body: JSON.stringify({ destinationChatID, messageIDs }) }),
   reaction: (chatID: string, messageID: string, emoji: string, isChosen: boolean) =>
     request(`/chats/${id(chatID)}/messages/${id(messageID)}/reactions`, { method: 'POST', body: JSON.stringify({ emoji, isChosen }) }),
 
@@ -89,6 +93,15 @@ export const api = {
   deleteTask: (taskID: string) => request<{ status: string }>(`/tasks/${id(taskID)}`, { method: 'DELETE' }),
 
   focus: () => request<FocusData>('/focus'),
+  googleCalendar: () => request<GoogleCalendarSnapshot>('/calendar/google'),
+  configureGoogleCalendar: (settings: import('./types').GoogleCalendarSettings) =>
+    request<GoogleCalendarSnapshot>('/settings/google-calendar', { method: 'PUT', body: JSON.stringify(settings) }),
+  meetingLink: () => request<import('./types').MeetingLinkSettings>('/settings/meeting-link'),
+  configureMeetingLink: (primaryMeetURL: string) =>
+    request<import('./types').MeetingLinkSettings>('/settings/meeting-link', { method: 'PUT', body: JSON.stringify({ primaryMeetURL }) }),
+  createFocusNote: (text: string) => request<import('./types').FocusNote>('/focus/notes', { method: 'POST', body: JSON.stringify({ text }) }),
+  updateFocusNote: (noteID: string, text: string) => request<import('./types').FocusNote>(`/focus/notes/${id(noteID)}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
+  deleteFocusNote: (noteID: string) => request<{ status: string }>(`/focus/notes/${id(noteID)}`, { method: 'DELETE' }),
   mediaURL: (fileID: string) => `/api/media/${id(fileID)}`,
 };
 

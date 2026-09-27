@@ -333,10 +333,33 @@ struct FocusPinDTO: Codable, Identifiable, Sendable {
 
 struct FocusNoteDTO: Codable, Identifiable, Sendable {
     let id: String
-    let chatID: String
-    let chatTitle: String
+    let kind: String
+    let chatID: String?
+    let chatTitle: String?
     let text: String
     let updatedAt: Date?
+
+    init(id: String, kind: String, chatID: String?, chatTitle: String?, text: String, updatedAt: Date?) {
+        self.id = id
+        self.kind = kind
+        self.chatID = chatID
+        self.chatTitle = chatTitle
+        self.text = text
+        self.updatedAt = updatedAt
+    }
+
+    init(_ note: CRMFocusWorkspaceNote) {
+        id = note.id
+        kind = "workspace"
+        chatID = nil
+        chatTitle = nil
+        text = note.text
+        updatedAt = note.updatedAt
+    }
+}
+
+struct FocusNoteInput: Decodable, Sendable {
+    let text: String
 }
 
 struct FocusDTO: Codable, Sendable {
@@ -348,6 +371,7 @@ struct FocusDTO: Codable, Sendable {
     let pins: [FocusPinDTO]
     let pinnedChats: [ChatDTO]
     let notes: [FocusNoteDTO]
+    let workspaceNotes: [FocusNoteDTO]
     let todayTasks: [TaskDTO]
     let openTasks: [TaskDTO]
 }
@@ -423,6 +447,7 @@ struct UpdateTaskInput: Decodable, Sendable {
 struct SendMessageInput: Decodable, Sendable {
     let text: String
     let replyToMessageID: String?
+    let scheduledFor: String?
 }
 
 struct SendMediaInput: Decodable, Sendable {
@@ -442,6 +467,11 @@ struct DeleteMessageInput: Decodable, Sendable {
     let revoke: Bool
 }
 
+struct ForwardMessagesInput: Decodable, Sendable {
+    let destinationChatID: String
+    let messageIDs: [String]
+}
+
 struct ReplyInput: Decodable, Sendable {
     let chatID: String
     let text: String
@@ -459,6 +489,7 @@ struct ServerEvent: Codable, Sendable {
     let chatID: String?
     let chat: ChatDTO?
     let message: MessageDTO?
+    let previousMessageID: String?
     let messageID: String?
     let unreadCount: Int?
     let details: ChatDetailsDTO?
@@ -466,12 +497,13 @@ struct ServerEvent: Codable, Sendable {
     let actor: String?
 
     init(type: String, chatID: String? = nil, chat: ChatDTO? = nil, message: MessageDTO? = nil,
-         messageID: String? = nil, unreadCount: Int? = nil, details: ChatDetailsDTO? = nil,
+         previousMessageID: String? = nil, messageID: String? = nil, unreadCount: Int? = nil, details: ChatDetailsDTO? = nil,
          actor: String? = nil) {
         self.type = type
         self.chatID = chatID
         self.chat = chat
         self.message = message
+        self.previousMessageID = previousMessageID
         self.messageID = messageID
         self.unreadCount = unreadCount
         self.details = details

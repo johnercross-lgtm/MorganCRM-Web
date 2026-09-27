@@ -35,30 +35,27 @@ function renderSidebar(overrides: Partial<Parameters<typeof WorkspaceSidebar>[0]
 }
 
 describe('CRM navigation', () => {
-  it('shows the working lanes with their counts', () => {
-    renderSidebar();
-    const nav = screen.getByRole('navigation', { name: 'Разделы MorganCRM' });
-    expect(within(nav).getByRole('button', { name: /^Все рабочие/ })).toHaveTextContent('12');
-    expect(within(nav).getByRole('button', { name: /^Исключённые/ })).toHaveTextContent('3');
-    // The triage lane carries the number of chats still waiting to be sorted.
-    expect(within(nav).getByRole('button', { name: /^Не разобраны/ })).toHaveTextContent('7');
+  it('shows the triage choices and their counts in the contextual panel', () => {
+    renderSidebar({ aspect: 'triage' });
+    expect(screen.getByRole('button', { name: /^Исключённые/ })).toHaveTextContent('3');
+    expect(screen.getByRole('button', { name: /^Не разобраны/ })).toHaveTextContent('7');
   });
 
   it('renders the folder tree with subfolders and counts', () => {
-    renderSidebar();
+    renderSidebar({ aspect: 'projects' });
     expect(screen.getByRole('button', { name: /^Договоры/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Клиенты/ })).toHaveTextContent('4');
   });
 
   it('selects a folder as its own destination', async () => {
     const lanes: string[] = [];
-    renderSidebar({ onLane: (lane) => lanes.push(lane) });
+    renderSidebar({ aspect: 'projects', onLane: (lane) => lanes.push(lane) });
     await userEvent.click(screen.getByRole('button', { name: /^Клиенты/ }));
     expect(lanes).toEqual(['folder:clients']);
   });
 
   it('creates a folder straight from the section heading', async () => {
-    const { catalogActions } = renderSidebar();
+    const { catalogActions } = renderSidebar({ aspect: 'projects' });
     await userEvent.click(screen.getByRole('button', { name: 'Новая папка' }));
     await userEvent.type(screen.getByLabelText('Название папки'), 'Новый клиент');
     await userEvent.click(screen.getByRole('button', { name: 'Создать' }));
@@ -66,7 +63,7 @@ describe('CRM navigation', () => {
   });
 
   it('offers rename, subfolder and delete on a folder', async () => {
-    const { catalogActions } = renderSidebar();
+    const { catalogActions } = renderSidebar({ aspect: 'projects' });
     await userEvent.click(screen.getByRole('button', { name: 'Действия с папкой Клиенты' }));
     const menu = screen.getByRole('menu');
     expect(within(menu).getByText('Переименовать')).toBeInTheDocument();
@@ -78,7 +75,7 @@ describe('CRM navigation', () => {
   });
 
   it('renames a folder in place without leaving the sidebar', async () => {
-    const { catalogActions } = renderSidebar();
+    const { catalogActions } = renderSidebar({ aspect: 'projects' });
     await userEvent.click(screen.getByRole('button', { name: 'Действия с папкой Клиенты' }));
     await userEvent.click(screen.getByText('Переименовать'));
     const field = screen.getByLabelText('Название папки');
@@ -90,7 +87,7 @@ describe('CRM navigation', () => {
 
   it('makes a status a destination and lets it be renamed', async () => {
     const lanes: string[] = [];
-    const { catalogActions } = renderSidebar({ onLane: (lane) => lanes.push(lane) });
+    const { catalogActions } = renderSidebar({ aspect: 'statuses', onLane: (lane) => lanes.push(lane) });
     await userEvent.click(screen.getByRole('button', { name: /^В работе/ }));
     expect(lanes).toEqual(['status:in-progress']);
 
@@ -109,6 +106,7 @@ describe('CRM navigation', () => {
         statuses: [makeStatus({ id: 'done', title: 'Выполнено', role: 'done', isSystem: true })],
         lanes: { working: 0, unread: 0, waiting: 0, archived: 0, unsorted: 0, excluded: 0, focusPinned: 0 },
       }),
+      aspect: 'statuses',
     });
     await userEvent.click(screen.getByRole('button', { name: 'Действия со статусом Выполнено' }));
     expect(screen.queryByText('Удалить статус')).not.toBeInTheDocument();
@@ -116,7 +114,7 @@ describe('CRM navigation', () => {
   });
 
   it('creates a tag from its own section', async () => {
-    const { catalogActions } = renderSidebar();
+    const { catalogActions } = renderSidebar({ aspect: 'statuses' });
     await userEvent.click(screen.getByRole('button', { name: 'Новая метка' }));
     await userEvent.type(screen.getByLabelText('Название метки'), 'Срочно');
     await userEvent.click(screen.getByRole('button', { name: 'Создать' }));

@@ -2,16 +2,17 @@
 
 import { useEffect, useState } from 'react';
 import {
-  Bookmark, CalendarDays, Check, CircleSlash, Flag, Folder, Hash, Pencil,
+  Bookmark, CalendarDays, CalendarClock, Check, ChevronDown, ChevronUp, CircleSlash, Flag, Folder, Hash, Pencil,
   Pin, PinOff, Plus, Trash2, Undo2, X,
 } from 'lucide-react';
 import { FloatingPanel, MenuHeading, MenuItem, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
+import { MeetingInviteDialog } from './MeetingInviteDialog';
 import {
   chatFolders, dateInputToSeconds, dateInputValue, folderTree, formatDueDate, initials,
   isOverdue, lookup, PRIORITY_TITLES, statusChoices, statusOf, VISIBILITY_TITLES,
 } from '@/lib/crm';
-import type { ChatContext, CRMPriority, CRMTask, CRMVocabulary } from '@/lib/types';
+import type { Chat, ChatContext, CRMPriority, CRMTask, CRMVocabulary } from '@/lib/types';
 
 type Props = {
   context?: ChatContext;
@@ -19,6 +20,10 @@ type Props = {
   onAddTask: (title: string) => Promise<void>;
   onToggleTask: (task: CRMTask) => Promise<void>;
   onDeleteTask: (task: CRMTask) => Promise<void>;
+  chatChoices: Chat[];
+  primaryMeetURL: string;
+  onSendMeeting: (chatID: string, text: string, scheduledFor?: string) => Promise<void>;
+  onSaveMeetingLink: (url: string) => Promise<void>;
 };
 
 /**
@@ -28,17 +33,25 @@ type Props = {
  * control appears where the value is, not in a mode the whole panel has to be
  * switched into.
  */
-export function CRMInspector({ context, actions, onAddTask, onToggleTask, onDeleteTask }: Props) {
+export function CRMInspector({
+  context, actions, onAddTask, onToggleTask, onDeleteTask,
+  chatChoices, primaryMeetURL, onSendMeeting, onSaveMeetingLink,
+}: Props) {
   const chat = context?.chat;
   const [note, setNote] = useState('');
   const [nextAction, setNextAction] = useState('');
   const [taskTitle, setTaskTitle] = useState('');
   const [saveState, setSaveState] = useState('');
+  const [editingDueDate, setEditingDueDate] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [meetingOpen, setMeetingOpen] = useState(false);
 
   useEffect(() => {
     setNote(chat?.note ?? '');
     setNextAction(chat?.nextAction ?? '');
     setTaskTitle('');
+    setEditingDueDate(false);
+    setExpanded(false);
   }, [chat?.id, chat?.note, chat?.nextAction]);
 
   if (!context || !chat) {
@@ -70,7 +83,7 @@ export function CRMInspector({ context, actions, onAddTask, onToggleTask, onDele
   const openTasks = tasks.filter((task) => !task.isCompleted);
 
   return (
-    <aside className="crm-inspector">
+    <aside className={`crm-inspector ${expanded ? 'expanded' : 'compact'}`}>
       <div className="inspector-topline">
         <span className={`chat-avatar avatar-2`}>{initials(chat.title)}</span>
         <div>
@@ -210,7 +223,7 @@ export function CRMInspector({ context, actions, onAddTask, onToggleTask, onDele
             />
           </Row>
 
-          <Row label="В Фокусе">
+          <Row label="В Фокусе" className="inspector-secondary-row">
             <button
               type="button"
               className={`toggle ${chat.isFocusPinned ? 'on' : ''}`}
@@ -220,7 +233,7 @@ export function CRMInspector({ context, actions, onAddTask, onToggleTask, onDele
             ><span /></button>
           </Row>
 
-          <Row label="Архив CRM">
+          <Row label="Архив CRM" className="inspector-secondary-row">
             <button
               type="button"
               className={`toggle ${chat.isArchived ? 'on' : ''}`}
@@ -231,33 +244,49 @@ export function CRMInspector({ context, actions, onAddTask, onToggleTask, onDele
           </Row>
         </Section>
 
+        <button type="button" className="meeting-invite-trigger" onClick={() => setMeetingOpen(true)}>
+          <CalendarClock size={15} /> Пригласить на встречу
+        </button>
+
+        <button
+          type="button"
+          className="inspector-expand"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+          {expanded ? 'Свернуть карточку' : 'Показать всё'}
+        </button>
+
         <Section title="Следующее действие">
-          <textarea
-            className="inspector-textarea"
+          <EditableText
             value={nextAction}
+            onChange={setNextAction}
+            onSave={(value) => value !== chat.nextAction && void save({ nextAction: value })}
+            placeholder="Добавить следующее действие"
             rows={2}
-            placeholder="Что нужно сделать дальше?"
-            onChange={(event) => setNextAction(event.target.value)}
-            onBlur={() => nextAction !== chat.nextAction && void save({ nextAction })}
           />
           <div className="due-row">
             <CalendarDays size={13} />
-            <input
+            {editingDueDate ? <input
+              autoFocus
               type="date"
               value={dateInputValue(chat.nextActionDueAt)}
               aria-label="Срок следующего действия"
+              onBlur={() => setEditingDueDate(false)}
               onChange={(event) => {
                 const seconds = dateInputToSeconds(event.target.value);
                 void save(seconds ? { nextActionDueAt: seconds } : { clearNextActionDueAt: true });
+                setEditingDueDate(false);
               }}
-            />
-            {chat.nextActionDueAt && (
-              <>
-                <span className={isOverdue(chat.nextActionDueAt) ? 'overdue' : ''}>{formatDueDate(chat.nextActionDueAt)}</span>
-                <button type="button" className="ghost-icon" aria-label="Убрать срок" onClick={() => void save({ clearNextActionDueAt: true })}>
-                  <X size={12} />
-                </button>
-              </>
+            /> : <button type="button" className="inspector-read-button due-date" onClick={() => setEditingDueDate(true)}>
+              {chat.nextActionDueAt ? <span className={isOverdue(chat.nextActionDueAt) ? 'overdue' : ''}>{formatDueDate(chat.nextActionDueAt)}</span> : 'Добавить срок'}
+              <Pencil size={10} />
+            </button>}
+            {chat.nextActionDueAt && !editingDueDate && (
+              <button type="button" className="ghost-icon" aria-label="Убрать срок" onClick={() => void save({ clearNextActionDueAt: true })}>
+                <X size={12} />
+              </button>
             )}
           </div>
         </Section>
@@ -277,24 +306,21 @@ export function CRMInspector({ context, actions, onAddTask, onToggleTask, onDele
             </button>
           }
         >
-          <textarea
-            className="inspector-textarea note"
+          <EditableText
             value={note}
+            onChange={setNote}
+            onSave={(value) => value !== chat.note && void save({ note: value })}
+            placeholder="Добавить заметку"
             rows={4}
-            placeholder="Важный контекст о клиенте…"
-            onChange={(event) => setNote(event.target.value)}
-            onBlur={() => note !== chat.note && void save({ note })}
+            note
           />
         </Section>
 
         <Section title="Тариф">
           <div className="tariff-grid">
-            <input defaultValue={chat.tariffName ?? ''} placeholder="Название" aria-label="Название тарифа"
-              onBlur={(event) => event.target.value !== (chat.tariffName ?? '') && void save({ tariffName: event.target.value })} />
-            <input defaultValue={chat.tariffPrice ?? ''} placeholder="Цена" aria-label="Цена"
-              onBlur={(event) => event.target.value !== (chat.tariffPrice ?? '') && void save({ tariffPrice: event.target.value })} />
-            <input defaultValue={chat.tariffPeriod ?? ''} placeholder="Период" aria-label="Период"
-              onBlur={(event) => event.target.value !== (chat.tariffPeriod ?? '') && void save({ tariffPeriod: event.target.value })} />
+            <EditableText value={chat.tariffName ?? ''} onSave={(value) => void save({ tariffName: value })} placeholder="Название" />
+            <EditableText value={chat.tariffPrice ?? ''} onSave={(value) => void save({ tariffPrice: value })} placeholder="Цена" />
+            <EditableText value={chat.tariffPeriod ?? ''} onSave={(value) => void save({ tariffPeriod: value })} placeholder="Период" />
           </div>
         </Section>
 
@@ -338,6 +364,16 @@ export function CRMInspector({ context, actions, onAddTask, onToggleTask, onDele
       </div>
 
       <div className="inspector-save-state" aria-live="polite">{saveState}</div>
+      {meetingOpen && (
+        <MeetingInviteDialog
+          initialChat={chat}
+          chatChoices={chatChoices}
+          primaryMeetURL={primaryMeetURL}
+          onClose={() => setMeetingOpen(false)}
+          onSend={onSendMeeting}
+          onSaveLink={onSaveMeetingLink}
+        />
+      )}
     </aside>
   );
 }
@@ -351,12 +387,78 @@ function Section({ title, action, children }: { title: string; action?: React.Re
   );
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+function Row({ label, children, className = '' }: { label: string; children: React.ReactNode; className?: string }) {
   return (
-    <div className="inspector-row">
+    <div className={`inspector-row ${className}`}>
       <span className="inspector-row-label">{label}</span>
       <div className="inspector-row-value">{children}</div>
     </div>
+  );
+}
+
+/** A CRM field stays quiet until the person decides to change it. */
+function EditableText({
+  value, onChange, onSave, placeholder, rows = 1, note = false,
+}: {
+  value: string;
+  onChange?: (value: string) => void;
+  onSave: (value: string) => void;
+  placeholder: string;
+  rows?: number;
+  note?: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    if (!editing) setDraft(value);
+  }, [editing, value]);
+
+  const finish = () => {
+    setEditing(false);
+    if (draft !== value) {
+      onChange?.(draft);
+      onSave(draft);
+    }
+  };
+
+  if (!editing) {
+    return (
+      <button type="button" className={`inspector-read-button ${note ? 'note' : ''}`} onClick={() => setEditing(true)}>
+        <span>{value || placeholder}</span>
+        <Pencil size={10} />
+      </button>
+    );
+  }
+
+  return rows > 1 ? (
+    <textarea
+      autoFocus
+      className={`inspector-textarea ${note ? 'note' : ''}`}
+      value={draft}
+      rows={rows}
+      placeholder={placeholder}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={finish}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') { setDraft(value); setEditing(false); }
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.blur();
+      }}
+    />
+  ) : (
+    <input
+      autoFocus
+      className="inspector-inline-input"
+      value={draft}
+      placeholder={placeholder}
+      aria-label={placeholder}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={finish}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+        if (event.key === 'Escape') { setDraft(value); setEditing(false); }
+      }}
+    />
   );
 }
 

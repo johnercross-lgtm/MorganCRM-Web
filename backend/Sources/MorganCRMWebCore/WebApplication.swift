@@ -13,6 +13,9 @@ extension CRMCatalogDTO: ResponseCodable {}
 extension TaskDTO: ResponseCodable {}
 extension EmojiListDTO: ResponseCodable {}
 extension FocusDTO: ResponseCodable {}
+extension FocusNoteDTO: ResponseCodable {}
+extension GoogleCalendarSnapshotDTO: ResponseCodable {}
+extension MeetingLinkSettingsDTO: ResponseCodable {}
 extension HealthDTO: ResponseCodable {}
 extension HistoryDiagnosticsDTO: ResponseCodable {}
 
@@ -22,9 +25,11 @@ public enum WebApplication {
         try await repository.initialize()
         let eventHub = EventHub()
         let telegram = TelegramEngine(repository: repository, eventHub: eventHub)
+        let googleCalendar = GoogleCalendarService()
+        let meetingLink = MeetingLinkService()
         await telegram.start()
 
-        let router = Router()
+        let router = Router(context: MorganRequestContext.self)
         router.get("/health") { _, _ -> HealthDTO in HealthDTO(status: "ok") }
         router.get("/api/status") { _, _ -> AuthorizationDTO in await telegram.status() }
         router.post("/api/telegram/credentials") { request, context async throws -> AuthorizationDTO in
@@ -140,7 +145,25 @@ public enum WebApplication {
         router.post("/api/chats/{chatID}/messages") { request, context async throws -> MessageDTO in
             let chatID = try requireChatID(context)
             let input = try await request.decode(as: SendMessageInput.self, context: context)
-            do { return try await telegram.sendText(chatID: chatID, text: input.text, replyTo: input.replyToMessageID.flatMap(Int64.init)) }
+            let scheduledFor: Date?
+            if let rawDate = input.scheduledFor {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                guard let date = formatter.date(from: rawDate) else {
+                    throw HTTPError(.badRequest, message: "Некорректное время отложенной отправки.")
+                }
+                scheduledFor = date
+            } else {
+                scheduledFor = nil
+            }
+            do {
+                return try await telegram.sendText(
+                    chatID: chatID,
+                    text: input.text,
+                    replyTo: input.replyToMessageID.flatMap(Int64.init),
+                    scheduledFor: scheduledFor
+                )
+            }
             catch { throw httpError(error) }
         }
         router.post("/api/chats/{chatID}/media") { request, context async throws -> MessageDTO in
@@ -186,6 +209,25 @@ public enum WebApplication {
             let messageID = try requireMessageID(context)
             let revoke = queryValue(request, named: "revoke") == "true"
             do { try await telegram.deleteMessage(chatID: chatID, messageID: messageID, revoke: revoke) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/chats/{chatID}/messages/{messageID}/pin") { _, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            do { try await telegram.pinMessage(chatID: chatID, messageID: messageID) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/chats/{chatID}/messages/forward") { request, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: ForwardMessagesInput.self, context: context)
+            let messageIDs = input.messageIDs.compactMap(Int64.init)
+            guard let destinationChatID = Int64(input.destinationChatID),
+                  messageIDs.count == input.messageIDs.count, !messageIDs.isEmpty else {
+                throw HTTPError(.badRequest, message: "Некорректные сообщения для пересылки.")
+            }
+            do { try await telegram.forwardMessages(chatID: chatID, destinationChatID: destinationChatID, messageIDs: messageIDs) }
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
@@ -241,6 +283,60 @@ public enum WebApplication {
             do { return try await telegram.focusSnapshot() }
             catch { throw httpError(error) }
         }
+        router.get("/api/calendar/google") { _, _ async -> GoogleCalendarSnapshotDTO in
+            await googleCalendar.snapshot()
+        }
+        router.put("/api/settings/google-calendar") { request, context async throws -> GoogleCalendarSnapshotDTO in
+            let input = try await request.decode(as: GoogleCalendarSettingsInput.self, context: context)
+            do { return try await googleCalendar.configure(input) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/settings/meeting-link") { _, _ async -> MeetingLinkSettingsDTO in
+            await meetingLink.snapshot()
+        }
+        router.put("/api/settings/meeting-link") { request, context async throws -> MeetingLinkSettingsDTO in
+            let input = try await request.decode(as: MeetingLinkSettingsInput.self, context: context)
+            do { return try await meetingLink.configure(input) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/calendar/google/connect") { _, _ async throws -> Response in
+            do { return .redirect(to: try await googleCalendar.authorizationURL(), type: .found) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/calendar/google/callback") { request, _ async throws -> Response in
+            guard let code = queryValue(request, named: "code"), let state = queryValue(request, named: "state") else {
+                throw HTTPError(.badRequest, message: "Google не вернул код авторизации.")
+            }
+            do {
+                try await googleCalendar.completeAuthorization(code: code, state: state)
+                return .redirect(to: "http://localhost:3000/?calendar=connected", type: .found)
+            } catch { throw httpError(error) }
+        }
+        router.post("/api/focus/notes") { request, context async throws -> FocusNoteDTO in
+            let input = try await request.decode(as: FocusNoteInput.self, context: context)
+            do {
+                let note = try await repository.createFocusWorkspaceNote(text: input.text)
+                await eventHub.publish(ServerEvent(type: "crm.updated"))
+                return FocusNoteDTO(note)
+            } catch { throw httpError(error) }
+        }
+        router.patch("/api/focus/notes/{id}") { request, context async throws -> FocusNoteDTO in
+            let id = try context.parameters.require("id")
+            let input = try await request.decode(as: FocusNoteInput.self, context: context)
+            do {
+                let note = try await repository.updateFocusWorkspaceNote(id: id, text: input.text)
+                await eventHub.publish(ServerEvent(type: "crm.updated"))
+                return FocusNoteDTO(note)
+            } catch { throw httpError(error) }
+        }
+        router.delete("/api/focus/notes/{id}") { _, context async throws -> HealthDTO in
+            let id = try context.parameters.require("id")
+            do {
+                try await repository.deleteFocusWorkspaceNote(id: id)
+                await eventHub.publish(ServerEvent(type: "crm.updated"))
+            } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
         router.get("/api/media/{fileID}") { _, context async throws -> Response in
             let rawFileID = try context.parameters.require("fileID")
             guard let fileID = Int64(rawFileID) else {
@@ -288,7 +384,7 @@ public enum WebApplication {
         await telegram.shutdown()
     }
 
-    private static func requireMessageID(_ context: BasicRequestContext) throws -> Int64 {
+    private static func requireMessageID(_ context: MorganRequestContext) throws -> Int64 {
         let raw = try context.parameters.require("messageID")
         guard let value = Int64(raw) else { throw HTTPError(.badRequest, message: "Некорректный идентификатор сообщения.") }
         return value
@@ -296,7 +392,7 @@ public enum WebApplication {
 
     /// Only the two editable vocabularies are routable; anything else is a
     /// bad request rather than a table name reaching the repository.
-    private static func requireVocabulary(_ context: BasicRequestContext) throws -> String {
+    private static func requireVocabulary(_ context: MorganRequestContext) throws -> String {
         let kind = try context.parameters.require("kind")
         guard kind == "tags" || kind == "labels" else {
             throw HTTPError(.notFound, message: "Неизвестный раздел каталога.")
@@ -304,7 +400,7 @@ public enum WebApplication {
         return kind
     }
 
-    private static func requireChatID(_ context: BasicRequestContext) throws -> Int64 {
+    private static func requireChatID(_ context: MorganRequestContext) throws -> Int64 {
         let raw = try context.parameters.require("chatID")
         guard let value = Int64(raw) else { throw HTTPError(.badRequest, message: "Некорректный идентификатор чата.") }
         return value

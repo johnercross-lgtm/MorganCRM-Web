@@ -189,7 +189,12 @@ export type FocusAttention = {
 };
 
 export type FocusPin = { id: string; kind: 'chat' | 'folder'; objectID: string; title: string };
-export type FocusNote = { id: string; chatID: string; chatTitle: string; text: string; updatedAt?: DateValue };
+export type FocusNote = { id: string; kind: 'chat' | 'workspace'; chatID?: string; chatTitle?: string; text: string; updatedAt?: DateValue };
+
+export type GoogleCalendarEvent = { id: string; title: string; startsAt: DateValue; endsAt: DateValue; isAllDay: boolean; htmlLink?: string };
+export type GoogleCalendarSnapshot = { configured: boolean; connected: boolean; events: GoogleCalendarEvent[]; error?: string };
+export type MeetingLinkSettings = { primaryMeetURL: string };
+export type GoogleCalendarSettings = { clientID: string; clientSecret: string; redirectURI?: string };
 
 export type FocusData = {
   unreadCount: number;
@@ -200,6 +205,7 @@ export type FocusData = {
   pins: FocusPin[];
   pinnedChats: Chat[];
   notes: FocusNote[];
+  workspaceNotes: FocusNote[];
   todayTasks: CRMTask[];
   openTasks: CRMTask[];
 };
@@ -209,6 +215,8 @@ export type ServerEvent = {
   chatID?: string;
   chat?: Chat;
   message?: Message;
+  /** Previous temporary Telegram message id, supplied when a send is finalized. */
+  previousMessageID?: string;
   messageID?: string;
   unreadCount?: number;
   details?: ChatDetails;

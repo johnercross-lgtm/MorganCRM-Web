@@ -530,6 +530,38 @@ actor CRMRepository {
         try allTasks().filter { $0.isCompleted == false }
     }
 
+    // MARK: - Заметки Фокуса
+
+    func focusWorkspaceNotes() throws -> [CRMFocusWorkspaceNote] {
+        try query("SELECT * FROM crm_focus_notes ORDER BY updated_at DESC, created_at DESC").map(makeFocusWorkspaceNote)
+    }
+
+    @discardableResult
+    func createFocusWorkspaceNote(text: String) throws -> CRMFocusWorkspaceNote {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty == false else { throw RepositoryError.emptyTask }
+        let id = UUID().uuidString.lowercased()
+        let now = Date()
+        try execute("INSERT INTO crm_focus_notes(id, text, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                    values: [.text(id), .text(trimmed), .real(now.timeIntervalSince1970), .real(now.timeIntervalSince1970)])
+        guard let note = try focusWorkspaceNotes().first(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+        return note
+    }
+
+    @discardableResult
+    func updateFocusWorkspaceNote(id: String, text: String) throws -> CRMFocusWorkspaceNote {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty == false else { throw RepositoryError.emptyTask }
+        try execute("UPDATE crm_focus_notes SET text = ?, updated_at = ? WHERE id = ?",
+                    values: [.text(trimmed), .real(Date().timeIntervalSince1970), .text(id)])
+        guard let note = try focusWorkspaceNotes().first(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+        return note
+    }
+
+    func deleteFocusWorkspaceNote(id: String) throws {
+        try execute("DELETE FROM crm_focus_notes WHERE id = ?", values: [.text(id)])
+    }
+
     // MARK: - Схема
 
     private func migrate() throws {
@@ -563,6 +595,7 @@ actor CRMRepository {
         try execute("CREATE TABLE IF NOT EXISTS crm_tags (id TEXT PRIMARY KEY, title TEXT NOT NULL UNIQUE, color TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0)")
         try execute("CREATE TABLE IF NOT EXISTS crm_labels (id TEXT PRIMARY KEY, title TEXT NOT NULL UNIQUE, color TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0)")
         try execute("CREATE TABLE IF NOT EXISTS crm_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, due_date REAL, is_completed INTEGER NOT NULL DEFAULT 0, telegram_chat_id TEXT, sort_order INTEGER NOT NULL DEFAULT 0)")
+        try execute("CREATE TABLE IF NOT EXISTS crm_focus_notes (id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
 
         try rebuildFoldersWithoutUniqueTitle()
         try addColumnIfMissing(table: "crm_folders", column: "focus_pinned_at", definition: "REAL")
@@ -572,6 +605,7 @@ actor CRMRepository {
 
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_chats_last_message ON crm_chats(last_message_at DESC)")
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_tasks_chat ON crm_tasks(telegram_chat_id, is_completed, due_date)")
+        try execute("CREATE INDEX IF NOT EXISTS idx_crm_focus_notes_updated ON crm_focus_notes(updated_at DESC)")
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_folders_parent ON crm_folders(parent_id, sort_order)")
     }
 
@@ -705,6 +739,15 @@ actor CRMRepository {
             isCompleted: int(row, "is_completed") != 0,
             telegramChatID: text(row, "telegram_chat_id").flatMap(Int64.init),
             sortOrder: Int(int(row, "sort_order"))
+        )
+    }
+
+    private func makeFocusWorkspaceNote(_ row: SQLiteRow) -> CRMFocusWorkspaceNote {
+        CRMFocusWorkspaceNote(
+            id: text(row, "id") ?? "",
+            text: text(row, "text") ?? "",
+            createdAt: real(row, "created_at").map(Date.init(timeIntervalSince1970:)) ?? Date(),
+            updatedAt: real(row, "updated_at").map(Date.init(timeIntervalSince1970:)) ?? Date()
         )
     }
 

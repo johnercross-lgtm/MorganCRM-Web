@@ -56,6 +56,15 @@ struct CRMTaskRecord: Sendable, Equatable {
     var sortOrder: Int
 }
 
+/// A free-standing workday note shown in Focus. It is separate from a client
+/// note, so writing down a plan never creates or alters a Telegram chat.
+struct CRMFocusWorkspaceNote: Sendable, Equatable {
+    var id: String
+    var text: String
+    var createdAt: Date
+    var updatedAt: Date
+}
+
 /// The colours a status, tag, label or folder may carry. Same set as native
 /// `CRMColor`, so a value copied from the native store still means something.
 enum CRMColorToken: String, CaseIterable, Sendable {

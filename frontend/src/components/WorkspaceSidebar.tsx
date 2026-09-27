@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, Bookmark, ChevronDown, ChevronRight, CircleSlash, Clock3, Crosshair,
-  Folder, FolderPlus, Hash, Inbox, MessagesSquare, MoreHorizontal, Palette,
-  Pencil, Pin, Plus, Search, SlidersHorizontal, Trash2,
+  Bell, Bookmark, ChevronDown, ChevronRight, CircleSlash, Crosshair,
+  Folder, FolderPlus, Hash, Inbox, MoreHorizontal, Palette,
+  Pencil, Pin, Plus, Search, SquarePen, SlidersHorizontal, Trash2,
 } from 'lucide-react';
 import { ChatRow } from './ChatRow';
 import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
@@ -24,11 +24,14 @@ export type CatalogActions = {
   deleteVocabulary: (kind: 'tags' | 'labels', entryID: string) => Promise<void>;
 };
 
+export type SidebarAspect = 'focus' | 'chats' | 'projects' | 'statuses' | 'triage';
+
 type Props = {
   chats: Chat[];
   catalog: CRMCatalog;
   activeChatID?: string;
   lane: string;
+  aspect?: SidebarAspect;
   search: string;
   connected: boolean;
   chatsLoading: boolean;
@@ -36,31 +39,24 @@ type Props = {
   chatActions: ChatActions;
   catalogActions: CatalogActions;
   onLane: (lane: string) => void;
+  onAspect?: (aspect: SidebarAspect) => void;
   onSearch: (value: string) => void;
   onOpenChat: (chat: Chat) => void;
 };
 
 const COLLAPSED_KEY = 'morgancrm.sidebar.collapsedFolders';
-const SECTIONS_KEY = 'morgancrm.sidebar.sections';
-
-type SectionKey = 'folders' | 'statuses' | 'tags' | 'labels' | 'triage';
 
 export function WorkspaceSidebar(props: Props) {
   const { chats, catalog, lane, search, connected, chatsLoading, onLane, onSearch } = props;
+  const aspect = props.aspect ?? 'chats';
   const searchInput = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [sections, setSections] = useState<Record<SectionKey, boolean>>({
-    folders: true, statuses: true, tags: true, labels: false, triage: true,
-  });
   const [creating, setCreating] = useState<{ kind: 'folder' | 'status' | 'tags' | 'labels'; parentID?: string }>();
 
-  // Collapsed rather than expanded is stored, so a folder created later starts open.
   useEffect(() => {
     try {
       const stored = window.localStorage.getItem(COLLAPSED_KEY);
       if (stored) setCollapsed(new Set(JSON.parse(stored) as string[]));
-      const storedSections = window.localStorage.getItem(SECTIONS_KEY);
-      if (storedSections) setSections((current) => ({ ...current, ...JSON.parse(storedSections) }));
     } catch { /* A blocked or cleared store just means default expansion. */ }
   }, []);
 
@@ -69,190 +65,208 @@ export function WorkspaceSidebar(props: Props) {
     try { window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next])); } catch { /* not essential */ }
   }, []);
 
-  const toggleSection = useCallback((key: SectionKey) => {
-    setSections((current) => {
-      const next = { ...current, [key]: !current[key] };
-      try { window.localStorage.setItem(SECTIONS_KEY, JSON.stringify(next)); } catch { /* not essential */ }
-      return next;
-    });
-  }, []);
-
   const tree = useMemo(() => folderTree(catalog.folders, collapsed), [catalog.folders, collapsed]);
   const visibleStatuses = useMemo(() => catalog.statuses.filter((status) => !status.isHidden), [catalog.statuses]);
   const lanes = catalog.lanes;
-
-  const laneTitle = laneHeading(lane, catalog);
+  const isScopedLane = /^(folder|status|tag|label):/.test(lane) || lane === 'unsorted' || lane === 'excluded';
+  const goToAspect = (next: SidebarAspect) => props.onAspect?.(next);
 
   return (
     <aside className="workspace-sidebar">
       <div className="brand-row">
         <div className="wordmark">MORGAN <span>CRM</span></div>
-        <button
-          className="icon-button muted"
-          aria-label="Создать папку"
-          title="Создать папку"
-          onClick={() => { setCreating({ kind: 'folder' }); setSections((c) => ({ ...c, folders: true })); }}
-        >
-          <FolderPlus size={16} />
-        </button>
+        <div className="brand-actions">
+          <button className="icon-button muted" aria-label="Уведомления" title="Уведомления"><Bell size={16} /></button>
+          <button
+            className="icon-button muted"
+            aria-label="Поиск по чатам"
+            title="Поиск по чатам"
+            onClick={() => searchInput.current?.focus()}
+          ><Search size={16} /></button>
+        </div>
       </div>
 
-      <nav className="crm-nav" aria-label="Разделы MorganCRM">
-        <div className="lane-list">
-          <LaneButton title="Фокус" icon={<Crosshair size={16} />} active={lane === 'focus'} count={lanes.focusPinned} onClick={() => onLane('focus')} />
-          <LaneButton title="Все рабочие" icon={<MessagesSquare size={16} />} active={lane === 'all'} count={lanes.working} badge={lanes.unread} onClick={() => onLane('all')} />
-          <LaneButton title="Ожидание" icon={<Clock3 size={16} />} active={lane === 'waiting'} count={lanes.waiting} onClick={() => onLane('waiting')} />
-          <LaneButton title="Архив" icon={<Archive size={16} />} active={lane === 'archive'} count={lanes.archived} onClick={() => onLane('archive')} />
-        </div>
-
-        <SectionHeader
-          title="Папки"
-          expanded={sections.folders}
-          onToggle={() => toggleSection('folders')}
-          onAdd={() => setCreating({ kind: 'folder' })}
-          addHint="Новая папка"
-        />
-        {sections.folders && (
-          <div className="tree">
-            {creating?.kind === 'folder' && !creating.parentID && (
-              <InlineTextForm
-                placeholder="Название папки"
-                submitLabel="Создать"
-                onSubmit={(value) => { void props.catalogActions.createFolder(value); setCreating(undefined); }}
-                onCancel={() => setCreating(undefined)}
-              />
-            )}
-            {tree.map((node) => (
-              <FolderRow
-                key={node.folder.id}
-                node={node}
-                lane={lane}
-                actions={props.catalogActions}
-                chatActions={props.chatActions}
-                onLane={onLane}
-                onToggleExpanded={() => {
-                  const next = new Set(collapsed);
-                  if (next.has(node.folder.id)) next.delete(node.folder.id); else next.add(node.folder.id);
-                  persistCollapsed(next);
-                }}
-                creatingChildOf={creating?.kind === 'folder' ? creating.parentID : undefined}
-                onCreateChild={(parentID) => setCreating({ kind: 'folder', parentID })}
-                onCancelCreate={() => setCreating(undefined)}
-              />
-            ))}
-            {tree.length === 0 && !creating && <div className="tree-empty">Папок пока нет</div>}
-          </div>
+      <div className="workspace-context">
+        {aspect === 'focus' && (
+          <section className="context-panel focus-context">
+            <div className="context-kicker"><Crosshair size={15} /> Фокус</div>
+            <h2>Ближайшие действия</h2>
+            <p>Фокус открыт в центральной области. Здесь остаются только быстрые ориентиры.</p>
+            <button type="button" className="context-link" onClick={() => onLane('focus')}>
+              Открыть Фокус <ChevronRight size={15} />
+            </button>
+            <div className="focus-context-stat"><Pin size={14} /> Закреплено: {lanes.focusPinned}</div>
+          </section>
         )}
 
-        <SectionHeader
-          title="Статусы"
-          expanded={sections.statuses}
-          onToggle={() => toggleSection('statuses')}
-          onAdd={() => setCreating({ kind: 'status' })}
-          addHint="Новый статус"
-        />
-        {sections.statuses && (
-          <div className="tree">
-            {creating?.kind === 'status' && (
-              <InlineTextForm
-                placeholder="Название статуса"
-                submitLabel="Создать"
-                onSubmit={(value) => { void props.catalogActions.createStatus(value); setCreating(undefined); }}
-                onCancel={() => setCreating(undefined)}
-              />
-            )}
-            {visibleStatuses.map((status) => (
-              <StatusRow key={status.id} status={status} lane={lane} actions={props.catalogActions} onLane={onLane} />
-            ))}
-          </div>
-        )}
-
-        <SectionHeader
-          title="Метки"
-          expanded={sections.tags}
-          onToggle={() => toggleSection('tags')}
-          onAdd={() => setCreating({ kind: 'tags' })}
-          addHint="Новая метка"
-        />
-        {sections.tags && (
-          <VocabularySection
-            kind="tags"
-            entries={catalog.tags}
-            lane={lane}
-            creating={creating?.kind === 'tags'}
-            actions={props.catalogActions}
-            onLane={onLane}
-            onCancelCreate={() => setCreating(undefined)}
+        {aspect === 'chats' && (
+          <ChatPane
+            {...props}
+            searchInput={searchInput}
+            title={laneHeading(lane, catalog)}
+            onNewChat={() => { onLane('all'); window.requestAnimationFrame(() => searchInput.current?.focus()); }}
           />
         )}
 
-        <SectionHeader
-          title="Ярлыки"
-          expanded={sections.labels}
-          onToggle={() => toggleSection('labels')}
-          onAdd={() => setCreating({ kind: 'labels' })}
-          addHint="Новый ярлык"
-        />
-        {sections.labels && (
-          <VocabularySection
-            kind="labels"
-            entries={catalog.labels}
-            lane={lane}
-            creating={creating?.kind === 'labels'}
-            actions={props.catalogActions}
-            onLane={onLane}
-            onCancelCreate={() => setCreating(undefined)}
+        {aspect === 'projects' && (lane.startsWith('folder:') ? (
+          <ChatPane
+            {...props}
+            searchInput={searchInput}
+            title={laneHeading(lane, catalog)}
+            backLabel="Проекты"
+            onBack={() => goToAspect('projects')}
           />
-        )}
-
-        <SectionHeader title="Разбор" expanded={sections.triage} onToggle={() => toggleSection('triage')} />
-        {sections.triage && (
-          <div className="lane-list">
-            <LaneButton title="Не разобраны" icon={<Inbox size={16} />} active={lane === 'unsorted'} count={lanes.unsorted} onClick={() => onLane('unsorted')} />
-            <LaneButton title="Исключённые" icon={<CircleSlash size={16} />} active={lane === 'excluded'} count={lanes.excluded} onClick={() => onLane('excluded')} />
-          </div>
-        )}
-      </nav>
-
-      <div className="chat-pane">
-        <div className="chat-pane-head">
-          <span className="chat-pane-title">{laneTitle}</span>
-          <label className="search-field">
-            <Search size={14} />
-            <input
-              ref={searchInput}
-              value={search}
-              onChange={(event) => onSearch(event.target.value)}
-              placeholder="Поиск"
-              aria-label="Поиск по чатам"
-            />
-          </label>
-        </div>
-        <div className="chat-list" role="list">
-          {chats.length === 0 ? (
-            <div className="sidebar-empty">
-              {chatsLoading ? 'Загрузка чатов…'
-                : search ? 'По этому запросу ничего не найдено.'
-                : connected ? emptyLaneCopy(lane)
-                : 'Подключите Telegram, чтобы увидеть диалоги.'}
+        ) : (
+          <section className="context-panel context-tree-panel">
+            <ContextHeading title="Проекты" icon={<Folder size={15} />} onAdd={() => setCreating({ kind: 'folder' })} addHint="Новая папка" />
+            <p className="context-description">Откройте папку, чтобы увидеть её диалоги.</p>
+            <div className="tree context-tree">
+              {creating?.kind === 'folder' && !creating.parentID && (
+                <InlineTextForm
+                  placeholder="Название папки"
+                  submitLabel="Создать"
+                  onSubmit={(value) => { void props.catalogActions.createFolder(value); setCreating(undefined); }}
+                  onCancel={() => setCreating(undefined)}
+                />
+              )}
+              {tree.map((node) => (
+                <FolderRow
+                  key={node.folder.id}
+                  node={node}
+                  lane={lane}
+                  actions={props.catalogActions}
+                  chatActions={props.chatActions}
+                  onLane={onLane}
+                  onToggleExpanded={() => {
+                    const next = new Set(collapsed);
+                    if (next.has(node.folder.id)) next.delete(node.folder.id); else next.add(node.folder.id);
+                    persistCollapsed(next);
+                  }}
+                  creatingChildOf={creating?.kind === 'folder' ? creating.parentID : undefined}
+                  onCreateChild={(parentID) => setCreating({ kind: 'folder', parentID })}
+                  onCancelCreate={() => setCreating(undefined)}
+                />
+              ))}
+              {tree.length === 0 && !creating && <div className="tree-empty">Папок пока нет</div>}
             </div>
-          ) : chats.map((chat) => (
-            <ChatRow
-              key={chat.id}
-              chat={chat}
-              catalog={catalog}
-              actions={props.chatActions}
-              active={chat.id === props.activeChatID}
-              onOpen={() => props.onOpenChat(chat)}
+          </section>
+        ))}
+
+        {aspect === 'statuses' && (isScopedLane && /^(status|tag|label):/.test(lane) ? (
+          <ChatPane
+            {...props}
+            searchInput={searchInput}
+            title={laneHeading(lane, catalog)}
+            backLabel="Статусы и метки"
+            onBack={() => goToAspect('statuses')}
+          />
+        ) : (
+          <section className="context-panel context-tree-panel">
+            <ContextHeading title="Статусы" icon={<CircleSlash size={15} />} onAdd={() => setCreating({ kind: 'status' })} addHint="Новый статус" />
+            <div className="tree context-tree">
+              {creating?.kind === 'status' && (
+                <InlineTextForm
+                  placeholder="Название статуса"
+                  submitLabel="Создать"
+                  onSubmit={(value) => { void props.catalogActions.createStatus(value); setCreating(undefined); }}
+                  onCancel={() => setCreating(undefined)}
+                />
+              )}
+              {visibleStatuses.map((status) => (
+                <StatusRow key={status.id} status={status} lane={lane} actions={props.catalogActions} onLane={onLane} />
+              ))}
+            </div>
+            <ContextHeading title="Метки" icon={<Hash size={14} />} onAdd={() => setCreating({ kind: 'tags' })} addHint="Новая метка" />
+            <VocabularySection
+              kind="tags"
+              entries={catalog.tags}
+              lane={lane}
+              creating={creating?.kind === 'tags'}
+              actions={props.catalogActions}
+              onLane={onLane}
+              onCancelCreate={() => setCreating(undefined)}
             />
-          ))}
-        </div>
-        <div className="connection-indicator">
-          <span className={connected ? 'status-dot green' : 'status-dot'} />
-          {connected ? (props.accountName ? `Telegram · ${props.accountName}` : 'Telegram подключён') : 'Нет подключения'}
-        </div>
+            <ContextHeading title="Ярлыки" icon={<Bookmark size={14} />} onAdd={() => setCreating({ kind: 'labels' })} addHint="Новый ярлык" />
+            <VocabularySection
+              kind="labels"
+              entries={catalog.labels}
+              lane={lane}
+              creating={creating?.kind === 'labels'}
+              actions={props.catalogActions}
+              onLane={onLane}
+              onCancelCreate={() => setCreating(undefined)}
+            />
+          </section>
+        ))}
+
+        {aspect === 'triage' && ((lane === 'unsorted' || lane === 'excluded') ? (
+          <ChatPane
+            {...props}
+            searchInput={searchInput}
+            title={laneHeading(lane, catalog)}
+            backLabel="Разбор"
+            onBack={() => goToAspect('triage')}
+          />
+        ) : (
+          <section className="context-panel triage-context">
+            <div className="context-kicker"><Inbox size={15} /> Разбор</div>
+            <h2>Разложите новые диалоги</h2>
+            <p>Здесь остаются только чаты, которым ещё нужен проект, статус или исключение.</p>
+            <div className="lane-list">
+              <LaneButton title="Не разобраны" icon={<Inbox size={16} />} active={false} count={lanes.unsorted} onClick={() => onLane('unsorted')} />
+              <LaneButton title="Исключённые" icon={<CircleSlash size={16} />} active={false} count={lanes.excluded} onClick={() => onLane('excluded')} />
+            </div>
+          </section>
+        ))}
       </div>
     </aside>
+  );
+}
+
+function ContextHeading({ title, icon, onAdd, addHint }: { title: string; icon: React.ReactNode; onAdd?: () => void; addHint?: string }) {
+  return (
+    <div className="context-heading">
+      <span>{icon}{title}</span>
+      {onAdd && <button type="button" className="section-add" onClick={onAdd} aria-label={addHint} title={addHint}><Plus size={14} /></button>}
+    </div>
+  );
+}
+
+function ChatPane({
+  chats, catalog, activeChatID, lane, search, connected, chatsLoading, accountName, chatActions,
+  onSearch, onOpenChat, searchInput, title, backLabel, onBack, onNewChat,
+}: Props & { searchInput: React.RefObject<HTMLInputElement | null>; title: string; backLabel?: string; onBack?: () => void; onNewChat?: () => void }) {
+  return (
+    <div className="chat-pane chat-pane-full">
+      <div className="chat-pane-head">
+        {backLabel ? (
+          <button type="button" className="context-back" onClick={onBack}><ChevronRight size={14} /> {backLabel}</button>
+        ) : onNewChat ? (
+          <button type="button" className="new-chat-button" onClick={onNewChat}><SquarePen size={16} /> Новый чат</button>
+        ) : null}
+        <span className="chat-pane-title">{title}</span>
+        <label className="search-field">
+          <Search size={14} />
+          <input ref={searchInput} value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Поиск" aria-label="Поиск по чатам" />
+        </label>
+      </div>
+      <div className="chat-list" role="list">
+        {chats.length === 0 ? (
+          <div className="sidebar-empty">
+            {chatsLoading ? 'Загрузка чатов…'
+              : search ? 'По этому запросу ничего не найдено.'
+              : connected ? emptyLaneCopy(lane)
+              : 'Подключите Telegram, чтобы увидеть диалоги.'}
+          </div>
+        ) : chats.map((chat) => (
+          <ChatRow key={chat.id} chat={chat} catalog={catalog} actions={chatActions} active={chat.id === activeChatID} onOpen={() => onOpenChat(chat)} />
+        ))}
+      </div>
+      <div className="connection-indicator">
+        <span className={connected ? 'status-dot green' : 'status-dot'} />
+        {connected ? (accountName ? `Telegram · ${accountName}` : 'Telegram подключён') : 'Нет подключения'}
+      </div>
+    </div>
   );
 }
 

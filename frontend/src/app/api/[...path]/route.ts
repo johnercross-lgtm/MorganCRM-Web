@@ -17,10 +17,11 @@ async function forward(request: NextRequest): Promise<Response> {
       headers,
       body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
       cache: 'no-store',
+      redirect: 'manual',
       signal: AbortSignal.timeout(120_000),
     });
     const responseHeaders = new Headers();
-    for (const name of ['content-type', 'cache-control', 'etag']) {
+    for (const name of ['content-type', 'cache-control', 'etag', 'location']) {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }

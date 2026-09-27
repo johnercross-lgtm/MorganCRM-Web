@@ -19,6 +19,18 @@ npm run dev
 
 Откройте `http://localhost:3000`. Backend доступен только на `127.0.0.1:8081`; при первом запуске введите Telegram API ID/hash, затем пройдите авторизацию Telegram. Секреты сохраняются в macOS Keychain backend-процессом.
 
+### Google Calendar для «Фокуса»
+
+План дня читает события из основного Google Calendar через OAuth 2.0. Создайте в Google Cloud OAuth client типа **Web application**, включите Google Calendar API и добавьте redirect URI `http://127.0.0.1:8081/api/calendar/google/callback`. Перед запуском backend задайте:
+
+```sh
+export MORGANCRM_GOOGLE_CLIENT_ID="…"
+export MORGANCRM_GOOGLE_CLIENT_SECRET="…"
+export MORGANCRM_GOOGLE_REDIRECT_URI="http://127.0.0.1:8081/api/calendar/google/callback"
+```
+
+После этого в Фокусе появится кнопка «Подключить». Доступ только на чтение; refresh token хранится в macOS Keychain, а не в репозитории или CRM SQLite.
+
 Web использует отдельные каталоги:
 
 - Telegram: `~/Library/Application Support/MorganCRMWeb/Telegram`

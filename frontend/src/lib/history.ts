@@ -5,6 +5,12 @@ const MAX_WINDOW = 500;
 function messageOrder(left: Message, right: Message): number {
   const byDate = timestamp(left.date) - timestamp(right.date);
   if (byDate !== 0) return byDate;
+  // Telegram's temporary outgoing ids are negative. At equal second
+  // timestamps they otherwise sort before existing messages, hiding the new
+  // bubble above the visible end of the conversation.
+  const leftPending = left.isOutgoing && left.sendingState === 'sending';
+  const rightPending = right.isOutgoing && right.sendingState === 'sending';
+  if (leftPending !== rightPending) return leftPending ? 1 : -1;
   return compareIDs(left.id, right.id);
 }
 
@@ -38,7 +44,10 @@ export function mergeMessagePage(current: MessagePage | undefined, incoming: Mes
 
 export function upsertLiveMessage(page: MessagePage | undefined, message: Message): MessagePage {
   const current = page ?? { chatID: message.chatID, messages: [], hasOlder: true, hasNewer: false };
-  if (current.hasNewer && current.newestID && Number(message.id) > Number(current.newestID)) return current;
+  const isBeyondLoadedWindow = current.hasNewer
+    && current.newestID !== undefined
+    && Number(message.id) > Number(current.newestID);
+  if (isBeyondLoadedWindow && !message.isOutgoing) return current;
   const byID = new Map(current.messages.map((item) => [item.id, item]));
   byID.set(message.id, message);
   const all = [...byID.values()].sort(messageOrder);
@@ -49,7 +58,11 @@ export function upsertLiveMessage(page: MessagePage | undefined, message: Messag
     messages,
     hasOlder: current.hasOlder || droppedOldest,
     oldestID: messages.find((item) => Number(item.id) > 0)?.id,
-    newestID: [...messages].reverse().find((item) => Number(item.id) > 0)?.id,
+    // A sent message can sit beyond this window while `hasNewer` is true.
+    // Keep the pagination cursor at the loaded boundary until that gap is fetched.
+    newestID: isBeyondLoadedWindow
+      ? current.newestID
+      : [...messages].reverse().find((item) => Number(item.id) > 0)?.id,
   };
 }
 

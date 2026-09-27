@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
-  ArrowDown, ArrowUp, Check, CheckCheck, Copy, CornerUpLeft, Forward, LoaderCircle,
-  MoreHorizontal, Pencil, Send, SmilePlus, Trash2, TriangleAlert, X,
+  ArrowDown, ArrowUp, CalendarClock, Check, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
+  MoreHorizontal, Pencil, Pin, Send, Share2, SmilePlus, Trash2, TriangleAlert, X,
 } from 'lucide-react';
 import { ConversationHeader } from './ConversationHeader';
+import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { FloatingPanel, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
 import { api } from '@/lib/api';
@@ -16,6 +17,7 @@ import type { Chat, ChatDetails, CRMCatalog, DateValue, Message, MessagePage } f
 
 type Props = {
   chat: Chat;
+  chatChoices?: Chat[];
   catalog: CRMCatalog;
   details?: ChatDetails;
   typing?: string;
@@ -23,9 +25,12 @@ type Props = {
   page?: MessagePage;
   onEnsureOpen: (chatID: string) => void;
   onPage: (page: MessagePage, direction: 'replace' | 'older' | 'newer') => void;
-  onSend: (text: string, replyTo?: string) => Promise<void>;
+  onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
+  onSendToChat?: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (file: File, caption: string, replyTo?: string) => Promise<void>;
   onReaction: (messageID: string, emoji: string, isChosen: boolean) => Promise<void>;
+  primaryMeetURL?: string;
+  onSaveMeetingLink?: (url: string) => Promise<void>;
   viewportMemory: Map<string, number>;
 };
 
@@ -55,6 +60,10 @@ export function MessageTimeline(props: Props) {
   const [quotedContext, setQuotedContext] = useState<{ target: string; page: MessagePage } | undefined>();
   const [capabilities, setCapabilities] = useState<Record<string, MessageCapabilities>>({});
   const [availableReactions, setAvailableReactions] = useState<string[]>([]);
+  const [selectedIDs, setSelectedIDs] = useState<Set<string>>(new Set());
+  const [preview, setPreview] = useState<{ url: string; name: string }>();
+  const [forwarding, setForwarding] = useState(false);
+  const [destinationChatID, setDestinationChatID] = useState('');
 
   ensureOpen.current = props.onEnsureOpen;
   onPage.current = props.onPage;
@@ -73,7 +82,35 @@ export function MessageTimeline(props: Props) {
 
   useEffect(() => {
     ensureOpen.current(chatID);
+    setSelectedIDs(new Set());
+    setPreview(undefined);
   }, [chatID]);
+
+  const toggleSelected = useCallback((messageID: string) => {
+    setSelectedIDs((current) => {
+      const next = new Set(current);
+      next.has(messageID) ? next.delete(messageID) : next.add(messageID);
+      return next;
+    });
+  }, []);
+
+  const copySelected = useCallback(async () => {
+    const text = messages.filter((message) => selectedIDs.has(message.id)).map((message) => message.text || message.media?.name || '').filter(Boolean).join('\n\n');
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); setComposerError('Скопировано в буфер обмена.'); }
+    catch { setComposerError('Браузер не дал доступ к буферу обмена.'); }
+  }, [messages, selectedIDs]);
+
+  const forwardSelected = useCallback(async () => {
+    if (!destinationChatID || selectedIDs.size === 0) return;
+    try {
+      await api.forwardMessages(chatID, destinationChatID, [...selectedIDs]);
+      setComposerError('Сообщения пересланы.');
+      setSelectedIDs(new Set());
+      setForwarding(false);
+      setDestinationChatID('');
+    } catch (error) { setComposerError(error instanceof Error ? error.message : 'Telegram не принял пересылку.'); }
+  }, [chatID, destinationChatID, selectedIDs]);
 
   useLayoutEffect(() => {
     if (!messages.length || !scrollRef.current) return;
@@ -115,10 +152,11 @@ export function MessageTimeline(props: Props) {
 
     const lastID = messages.at(-1)?.id;
     if (lastID && previousLastID.current && lastID !== previousLastID.current) {
-      if (nearBottomRef.current) {
+      const latestMessage = messages.at(-1);
+      if (nearBottomRef.current || latestMessage?.isOutgoing) {
         virtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
         setUnseenCount(0);
-      } else if (messages.at(-1)?.isOutgoing === false) {
+      } else if (latestMessage?.isOutgoing === false) {
         setUnseenCount((count) => count + 1);
       }
     }
@@ -232,10 +270,10 @@ export function MessageTimeline(props: Props) {
     } catch { /* Without an answer the picker says so instead of guessing. */ }
   }, [availableReactions.length, chatID]);
 
-  const handleSend = async (text: string, replyTo?: string) => {
+  const handleSend = async (text: string, replyTo?: string, scheduledFor?: string) => {
     setComposerError('');
     try {
-      await props.onSend(text, replyTo);
+      await props.onSend(text, replyTo, scheduledFor);
       setReply(undefined);
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : 'Не удалось отправить сообщение.');
@@ -279,6 +317,11 @@ export function MessageTimeline(props: Props) {
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : 'Telegram не принял удаление.');
     }
+  };
+
+  const pinMessage = async (message: Message) => {
+    try { await api.pinMessage(chatID, message.id); setComposerError('Сообщение закреплено.'); }
+    catch (error) { setComposerError(error instanceof Error ? error.message : 'Telegram не принял закрепление.'); }
   };
 
   return (
@@ -330,6 +373,7 @@ export function MessageTimeline(props: Props) {
                       isGroupChat={chat.kind === 'basicGroup' || chat.kind === 'supergroup'}
                       capabilities={capabilities[message.id]}
                       availableReactions={availableReactions}
+                      isSelected={selectedIDs.has(message.id)}
                       isEditing={editing?.id === message.id}
                       onReply={() => setReply(message)}
                       onOpenQuoted={() => void openQuoted(message.replyToMessageID)}
@@ -340,6 +384,9 @@ export function MessageTimeline(props: Props) {
                       onCancelEdit={() => setEditing(undefined)}
                       onSubmitEdit={(text) => void submitEdit(message, text)}
                       onDelete={() => void confirmDelete(message)}
+                      onPin={() => void pinMessage(message)}
+                      onToggleSelect={() => toggleSelected(message.id)}
+                      onPreview={(url, name) => setPreview({ url, name })}
                       resolveQuoted={(id) => messages.find((item) => item.id === id)}
                     />
                   </div>
@@ -360,9 +407,18 @@ export function MessageTimeline(props: Props) {
             </div>
           )}
         </div>
-        {unseenCount > 0 && (
-          <button className="jump-bottom" onClick={() => { virtualizer.scrollToIndex(messages.length - 1, { align: 'end' }); setUnseenCount(0); }}>
-            <ArrowDown size={15} /> Новые сообщения <span>{unseenCount}</span>
+        {selectedIDs.size > 0 && (
+          <div className="message-selection-bar" role="status">
+            <CheckSquare size={15} /><span>Выбрано: {selectedIDs.size}</span>
+            <button type="button" onClick={() => void copySelected()}><Copy size={14} />Копировать</button>
+            <button type="button" onClick={() => setForwarding((current) => !current)}><Forward size={14} />Переслать</button>
+            <button type="button" onClick={() => setSelectedIDs(new Set())}>Снять выделение</button>
+            {forwarding && <span className="forward-selector"><select value={destinationChatID} onChange={(event) => setDestinationChatID(event.target.value)} aria-label="Диалог для пересылки"><option value="">Выберите диалог</option>{(props.chatChoices ?? []).filter((item) => item.id !== chatID).map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select><button type="button" disabled={!destinationChatID} onClick={() => void forwardSelected()}>Отправить</button></span>}
+          </div>
+        )}
+        {messages.length > 0 && (
+          <button className="jump-bottom" aria-label="Перейти в конец диалога" title="Перейти в конец диалога" onClick={() => { virtualizer.scrollToIndex(messages.length - 1, { align: 'end' }); setUnseenCount(0); }}>
+            <ArrowDown size={15} /> {unseenCount > 0 ? 'Новые сообщения' : 'Вниз'} {unseenCount > 0 && <span>{unseenCount}</span>}
           </button>
         )}
         {quotedContext && (
@@ -372,14 +428,29 @@ export function MessageTimeline(props: Props) {
             onClose={() => setQuotedContext(undefined)}
           />
         )}
+        {preview && <MediaPreview url={preview.url} name={preview.name} onClose={() => setPreview(undefined)} />}
       </div>
 
       <MessageComposer
+        chat={chat}
+        chatChoices={props.chatChoices ?? []}
+        primaryMeetURL={props.primaryMeetURL ?? ''}
         reply={reply}
         canSend={props.details?.canSendMessages !== false}
         onCancelReply={() => setReply(undefined)}
         onSend={handleSend}
+        onSendToChat={(targetChatID, text, replyTo, scheduledFor) => (
+          props.onSendToChat
+            ? props.onSendToChat(targetChatID, text, replyTo, scheduledFor)
+            : targetChatID === chatID
+              ? props.onSend(text, replyTo, scheduledFor)
+              : Promise.reject(new Error('Откройте рабочий список чатов, чтобы отправить приглашение в другой диалог.'))
+        )}
         onSendMedia={handleSendMedia}
+        onSaveMeetingLink={async (url) => {
+          if (props.onSaveMeetingLink) await props.onSaveMeetingLink(url);
+          else await api.configureMeetingLink(url);
+        }}
       />
       {composerError && <div className="composer-error" role="alert">{composerError}</div>}
     </section>
@@ -393,6 +464,7 @@ function MessageRow(props: {
   capabilities?: MessageCapabilities;
   availableReactions: string[];
   isEditing: boolean;
+  isSelected: boolean;
   onReply: () => void;
   onOpenQuoted: () => void;
   onReaction: (emoji: string, isChosen: boolean) => void;
@@ -402,6 +474,9 @@ function MessageRow(props: {
   onCancelEdit: () => void;
   onSubmitEdit: (text: string) => void;
   onDelete: () => void;
+  onPin: () => void;
+  onToggleSelect: () => void;
+  onPreview: (url: string, name: string) => void;
   resolveQuoted: (id: string) => Message | undefined;
 }) {
   const { message, previous } = props;
@@ -436,7 +511,7 @@ function MessageRow(props: {
   return (
     <article
       data-message-id={message.id}
-      className={`message-row ${message.isOutgoing ? 'outgoing' : ''} ${failed ? 'failed' : ''} ${continues ? 'continues' : ''}`}
+      className={`message-row ${message.isOutgoing ? 'outgoing' : ''} ${failed ? 'failed' : ''} ${continues ? 'continues' : ''} ${props.isSelected ? 'selected' : ''}`}
       onContextMenu={openMenu}
     >
       {!message.isOutgoing && (
@@ -459,7 +534,7 @@ function MessageRow(props: {
               <strong>{message.replyQuote || (quoted ? messagePreview(quoted) : 'Показать')}</strong>
             </button>
           )}
-          {message.media && <MessageMedia message={message} />}
+          {message.media && <MessageMedia message={message} onPreview={props.onPreview} />}
           {props.isEditing ? (
             <form
               className="message-edit"
@@ -500,9 +575,9 @@ function MessageRow(props: {
 
         {message.reactions.length > 0 && (
           <div className="reaction-list">
-            {message.reactions.map((reaction) => (
+            {message.reactions.map((reaction, index) => (
               <button
-                key={reaction.key}
+                key={`${reaction.key}-${index}`}
                 className={`reaction-chip ${reaction.isChosen ? 'chosen' : ''}`}
                 onClick={() => props.onReaction(reaction.key, reaction.isChosen)}
               >
@@ -537,11 +612,11 @@ function MessageRow(props: {
           <div className="reaction-picker">
             {props.availableReactions.length === 0 ? (
               <span className="menu-empty">Telegram не предложил реакции для этого чата</span>
-            ) : props.availableReactions.slice(0, 16).map((emoji) => {
+            ) : props.availableReactions.slice(0, 16).map((emoji, index) => {
               const chosen = message.reactions.some((reaction) => reaction.key === emoji && reaction.isChosen);
               return (
                 <button
-                  key={emoji}
+                  key={`${emoji}-${index}`}
                   className={chosen ? 'chosen' : ''}
                   onClick={() => { props.onReaction(emoji, chosen); picker.close(); }}
                 >
@@ -557,6 +632,9 @@ function MessageRow(props: {
         <FloatingPanel at={menu.at} onClose={menu.close}>
           <div className="menu-panel">
             <MenuItem label="Ответить" icon={<CornerUpLeft size={13} />} onClick={() => { props.onReply(); menu.close(); }} />
+            <MenuItem label="Закрепить" icon={<Pin size={13} />} onClick={() => { props.onPin(); menu.close(); }} />
+            <MenuItem label="Переслать" icon={<Forward size={13} />} onClick={() => { props.onToggleSelect(); menu.close(); }} hint="Выберите сообщение, затем укажите диалог для пересылки." />
+            <MenuItem label={props.isSelected ? 'Снять выделение' : 'Выделить'} icon={<CheckSquare size={13} />} onClick={() => { props.onToggleSelect(); menu.close(); }} />
             {message.text && (
               <MenuItem
                 label="Скопировать текст"
@@ -620,16 +698,16 @@ function QuotedContextPanel({ target, page, onClose }: { target: string; page: M
   );
 }
 
-function MessageMedia({ message }: { message: Message }) {
+function MessageMedia({ message, onPreview }: { message: Message; onPreview: (url: string, name: string) => void }) {
   const media = message.media;
   if (!media?.fileID) return <div className="media-placeholder">{media?.name || 'Вложение'}</div>;
   const url = api.mediaURL(media.fileID);
   if (media.kind === 'photo') {
     return (
-      <a className="photo-frame" href={url} target="_blank" rel="noreferrer"
+      <button type="button" className="photo-frame" onClick={() => onPreview(url, media.name || 'Фото')}
         style={{ aspectRatio: media.width && media.height ? `${media.width}/${media.height}` : '4/3' }}>
         <img src={url} alt="Фото из переписки" loading="lazy" />
-      </a>
+      </button>
     );
   }
   if (media.kind === 'video' || media.kind === 'videoNote') {
@@ -645,35 +723,84 @@ function MessageMedia({ message }: { message: Message }) {
   );
 }
 
+function MediaPreview({ url, name, onClose }: { url: string; name: string; onClose: () => void }) {
+  const save = () => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+  };
+  const copy = async () => {
+    try {
+      const blob = await fetch(url).then((response) => response.blob());
+      await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/jpeg']: blob })]);
+    } catch { /* Browser support and clipboard permissions differ. */ }
+  };
+  const share = async () => {
+    if (navigator.share) await navigator.share({ title: name, url });
+    else await navigator.clipboard.writeText(url);
+  };
+  return <div className="media-preview-backdrop" role="dialog" aria-modal="true" aria-label={name} onClick={onClose}>
+    <div className="media-preview" onClick={(event) => event.stopPropagation()}>
+      <div className="media-preview-actions"><strong>{name}</strong><span><button type="button" onClick={() => void copy()}><Copy size={15} />Копировать</button><button type="button" onClick={save}><Download size={15} />Сохранить</button><button type="button" onClick={() => void share()}><Share2 size={15} />Поделиться</button><button type="button" aria-label="Закрыть" onClick={onClose}><X size={17} /></button></span></div>
+      <img src={url} alt={name} />
+    </div>
+  </div>;
+}
+
 function secondsOf(value: DateValue): number {
   return typeof value === 'number' ? value : Math.floor(new Date(value).valueOf() / 1000);
 }
 
-function MessageComposer({ reply, canSend, onCancelReply, onSend, onSendMedia }: {
+function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, onCancelReply, onSend, onSendToChat, onSendMedia, onSaveMeetingLink }: {
+  chat: Chat;
+  chatChoices: Chat[];
+  primaryMeetURL: string;
   reply?: Message;
   canSend: boolean;
   onCancelReply: () => void;
-  onSend: (text: string, replyTo?: string) => Promise<void>;
+  onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
+  onSendToChat: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (file: File, caption: string, replyTo?: string) => Promise<void>;
+  onSaveMeetingLink: (url: string) => Promise<void>;
 }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [meetingOpen, setMeetingOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduledFor, setScheduledFor] = useState('');
+  const [scheduleError, setScheduleError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const canSubmit = text.trim().length > 0 && canSend;
 
-  const submit = async () => {
+  const submit = async (scheduledISO?: string) => {
     if (!canSubmit) return;
     const value = text;
     // Cleared straight away: the bubble is already on screen optimistically,
     // so leaving the text in the box would read as a failed send.
     setText('');
     if (textarea.current) textarea.current.style.height = 'auto';
+    setBusy(true);
     try {
-      await onSend(value, reply?.id);
+      await onSend(value, reply?.id, scheduledISO);
+      setScheduledFor('');
+      setScheduleOpen(false);
     } catch {
       setText(value);
+    } finally {
+      setBusy(false);
     }
+  };
+
+  const scheduleText = () => {
+    const date = new Date(scheduledFor);
+    if (!scheduledFor || Number.isNaN(date.valueOf()) || date <= new Date()) {
+      setScheduleError('Выберите будущее время отправки.');
+      return;
+    }
+    setScheduleError('');
+    void submit(date.toISOString());
   };
 
   const sendFile = async (file?: File) => {
@@ -689,6 +816,9 @@ function MessageComposer({ reply, canSend, onCancelReply, onSend, onSendMedia }:
       setText('');
       onCancelReply();
       if (textarea.current) textarea.current.style.height = 'auto';
+    } catch {
+      // The timeline owns the visible error. Keeping the draft lets the user
+      // retry after correcting the file or connection.
     } finally {
       setBusy(false);
       if (fileInput.current) fileInput.current.value = '';
@@ -716,6 +846,12 @@ function MessageComposer({ reply, canSend, onCancelReply, onSend, onSendMedia }:
         <button className="composer-action attach-button" onClick={() => fileInput.current?.click()} title="Прикрепить фото или файл" disabled={busy}>
           <span>+</span>
         </button>
+        <button className="composer-action meeting-composer-button" onClick={() => setMeetingOpen(true)} title="Пригласить на встречу" disabled={busy} aria-label="Пригласить на встречу">
+          <CalendarClock size={16} />
+        </button>
+        <button className="composer-action" onClick={() => setScheduleOpen((current) => !current)} title="Отправить позже" disabled={busy} aria-label="Отправить позже">
+          <Clock3 size={16} />
+        </button>
         <textarea
           ref={textarea}
           value={text}
@@ -741,7 +877,25 @@ function MessageComposer({ reply, canSend, onCancelReply, onSend, onSendMedia }:
           {busy ? <LoaderCircle size={17} className="spin" /> : <Send size={16} />}
         </button>
       </div>
+      {scheduleOpen && (
+        <div className="composer-schedule" role="dialog" aria-label="Отложенное сообщение">
+          <Clock3 size={14} />
+          <input type="datetime-local" value={scheduledFor} onChange={(event) => setScheduledFor(event.target.value)} />
+          <button type="button" onClick={scheduleText} disabled={!canSubmit || busy}>Отправить по времени</button>
+          <button type="button" className="composer-schedule-close" onClick={() => { setScheduleOpen(false); setScheduleError(''); }} aria-label="Закрыть"><X size={14} /></button>
+          {scheduleError && <span role="status">{scheduleError}</span>}
+        </div>
+      )}
+      {meetingOpen && (
+        <MeetingInviteDialog
+          initialChat={chat}
+          chatChoices={chatChoices}
+          primaryMeetURL={primaryMeetURL}
+          onClose={() => setMeetingOpen(false)}
+          onSend={(targetChatID, inviteText, scheduledFor) => onSendToChat(targetChatID, inviteText, undefined, scheduledFor)}
+          onSaveLink={onSaveMeetingLink}
+        />
+      )}
     </div>
   );
 }
-

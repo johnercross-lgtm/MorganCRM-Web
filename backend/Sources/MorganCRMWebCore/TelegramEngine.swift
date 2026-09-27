@@ -159,7 +159,7 @@ actor TelegramEngine {
         return diagnostics.dto(history: history)
     }
 
-    func sendText(chatID: Int64, text: String, replyTo: Int64?) async throws -> MessageDTO {
+    func sendText(chatID: Int64, text: String, replyTo: Int64?, scheduledFor: Date? = nil) async throws -> MessageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw EngineError.emptyMessage }
@@ -175,6 +175,21 @@ actor TelegramEngine {
         ]
         if let replyTo {
             requestBody["reply_to"] = ["@type": "inputMessageReplyToMessage", "message_id": replyTo]
+        }
+        if let scheduledFor {
+            let sendDate = Int(scheduledFor.timeIntervalSince1970)
+            guard sendDate > Int(Date().timeIntervalSince1970) else { throw EngineError.invalidScheduledDate }
+            requestBody["options"] = [
+                "@type": "messageSendOptions",
+                "disable_notification": false,
+                "from_background": false,
+                "protect_content": false,
+                "scheduling_state": [
+                    "@type": "messageSchedulingStateSendAtDate",
+                    "send_date": sendDate,
+                    "repeat_period": 0
+                ]
+            ]
         }
         let response = await request(requestBody)
         guard let message = TelegramMessage.fromSendResponse(response) else { throw EngineError.invalidTelegramResponse }
@@ -316,6 +331,7 @@ actor TelegramEngine {
         let records = try await repository.allChats()
         let folders = try await repository.folders()
         let tasks = try await repository.allTasks()
+        let workspaceNotes = try await repository.focusWorkspaceNotes()
         let snapshot = CRMFocusPlanner.build(chats: records, folders: folders, tasks: tasks)
         let openTaskChatIDs = Set(tasks.filter { $0.isCompleted == false }.compactMap(\.telegramChatID))
         let titles = Dictionary(records.map { ($0.telegramID, $0.title) }, uniquingKeysWith: { first, _ in first })
@@ -341,8 +357,11 @@ actor TelegramEngine {
             },
             pinnedChats: records.filter { pinnedChatIDs.contains(String($0.telegramID)) }.map(dto),
             notes: snapshot.notes.map {
-                FocusNoteDTO(id: "note-\($0.chatID)", chatID: String($0.chatID), chatTitle: $0.chatTitle,
+                FocusNoteDTO(id: "note-\($0.chatID)", kind: "chat", chatID: String($0.chatID), chatTitle: $0.chatTitle,
                              text: $0.text, updatedAt: $0.updatedAt)
+            },
+            workspaceNotes: workspaceNotes.map {
+                FocusNoteDTO(id: $0.id, kind: "workspace", chatID: nil, chatTitle: nil, text: $0.text, updatedAt: $0.updatedAt)
             },
             todayTasks: snapshot.todayTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) },
             openTasks: snapshot.openTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) }
@@ -393,12 +412,18 @@ actor TelegramEngine {
         case "updateMessageSendSucceeded":
             guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw) else { return }
             let chatID = message.chatID
-            if let oldID = update.int64(forKey: "old_message_id") {
+            let oldID = update.int64(forKey: "old_message_id")
+            if let oldID {
                 var history = histories[chatID] ?? ChatHistory()
                 _ = history.replace(id: oldID, with: message)
                 histories[chatID] = history
             } else { upsert(message) }
-            await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
+            await eventHub.publish(ServerEvent(
+                type: "message.updated",
+                chatID: String(chatID),
+                message: await messageDTO(message),
+                previousMessageID: oldID.map { String($0) }
+            ))
         case "updateMessageSendFailed":
             guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw) else { return }
             upsert(message)
@@ -1179,6 +1204,28 @@ actor TelegramEngine {
         return await messageDTO(message)
     }
 
+    func pinMessage(chatID: Int64, messageID: Int64) async throws {
+        _ = try await requestThrowing([
+            "@type": "pinChatMessage",
+            "chat_id": chatID,
+            "message_id": messageID,
+            "disable_notification": false,
+            "only_for_self": false,
+        ])
+    }
+
+    func forwardMessages(chatID: Int64, destinationChatID: Int64, messageIDs: [Int64]) async throws {
+        _ = try await requestThrowing([
+            "@type": "forwardMessages",
+            "chat_id": destinationChatID,
+            "from_chat_id": chatID,
+            "message_ids": messageIDs,
+            "send_copy": false,
+            "remove_caption": false,
+            "only_preview": false,
+        ])
+    }
+
     /// Only the official TDLib edit. The rendered message is not patched from
     /// the reply: `updateMessageContent` stays the single source of what is on
     /// screen, exactly as the native app does it.
@@ -1245,6 +1292,7 @@ actor TelegramEngine {
         case authorizationNotWaiting
         case telegramNotReady
         case emptyMessage
+        case invalidScheduledDate
         case invalidMedia
         case mediaUnavailable
         case mediaTooLarge
@@ -1259,6 +1307,7 @@ actor TelegramEngine {
             case .authorizationNotWaiting: "Telegram сейчас не ожидает данные авторизации."
             case .telegramNotReady: "Сначала завершите вход в Telegram."
             case .emptyMessage: "Введите текст сообщения."
+            case .invalidScheduledDate: "Выберите время в будущем для отложенного сообщения."
             case .invalidMedia: "Файл пустой, повреждён или больше 64 МБ."
             case .mediaUnavailable: "Файл Telegram пока недоступен."
             case .mediaTooLarge: "Файл больше допустимого размера для просмотра в браузере."
