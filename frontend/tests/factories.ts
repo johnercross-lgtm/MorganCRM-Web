@@ -36,7 +36,7 @@ export function makeChat(partial: Partial<Chat> & { id: string }): Chat {
     statusID: 'in-progress', additionalProjectIDs: [], priority: 'none', isArchived: false,
     note: '', nextAction: '', tagIDs: [], labelIDs: [], tagNames: [], labelNames: [],
     isFocusPinned: false, isNoteFocusPinned: false, hasNote: false, hasNextAction: false,
-    hasOpenTask: false, lastMessageAt: 1_800_000_000, ...partial,
+    hasOpenTask: false, hasScheduledMessages: false, lastMessageAt: 1_800_000_000, ...partial,
   };
 }
 

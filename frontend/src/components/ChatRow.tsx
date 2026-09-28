@@ -4,7 +4,8 @@ import { memo } from 'react';
 import { ArrowUpRight, CheckSquare, Flag, Folder, MoreHorizontal, NotebookPen, Pin } from 'lucide-react';
 import { ChatMenu, type ChatActions } from './ChatMenu';
 import { FloatingPanel, useAnchoredMenu } from './ui/Menu';
-import { avatarTone, chatFolders, formatListTime, initials, lookup, previewText, statusOf } from '@/lib/crm';
+import { ChatAvatar } from './ChatAvatar';
+import { chatFolders, formatListTime, lookup, previewText, statusOf, vocabularyTitle } from '@/lib/crm';
 import type { Chat, CRMCatalog } from '@/lib/types';
 
 /**
@@ -30,7 +31,8 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
   // «Без статуса» is the absence of one, so it is not worth a badge.
   const showStatus = status !== undefined && status.role !== 'none';
   const hasMeta = showStatus || folders.length > 0 || tags.length > 0 || labels.length > 0
-    || chat.priority !== 'none' || chat.hasNote || chat.hasNextAction || chat.hasOpenTask || chat.isFocusPinned;
+    || chat.priority !== 'none' || chat.hasNote || chat.hasNextAction || chat.hasOpenTask
+    || chat.hasScheduledMessages || chat.isFocusPinned;
 
   return (
     <div
@@ -44,12 +46,12 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
       onContextMenu={menu.openFromEvent}
     >
       <button type="button" className="chat-row-hit" onClick={onOpen} title={chat.title}>
-        <span
-          className={`chat-avatar avatar-${avatarTone(chat.id)}`}
+        <ChatAvatar
+          id={chat.id}
+          title={chat.title}
+          fileID={chat.avatarFileID}
           style={folders[0] ? { boxShadow: `0 0 0 2px var(--tone-${folders[0].color})` } : undefined}
-        >
-          {initials(chat.title)}
-        </span>
+        />
         <span className="chat-row-copy">
           <span className="chat-row-top">
             <span className="chat-title">{chat.title}</span>
@@ -75,8 +77,17 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
                 <span key={label.id} className={`row-chip tone-${label.color}`}>{label.title}</span>
               ))}
               {tags.slice(0, 2).map((tag) => (
-                <span key={tag.id} className={`row-chip tone-${tag.color}`}>#{tag.title}</span>
+                <span key={tag.id} className={`row-chip tone-${tag.color}`}>#{vocabularyTitle(tag.title)}</span>
               ))}
+              {chat.hasScheduledMessages && (
+                <span
+                  className="meta-icon scheduled"
+                  title="Есть отложенное сообщение"
+                  aria-label="Есть отложенное сообщение"
+                >
+                  ✈
+                </span>
+              )}
               {chat.hasOpenTask && <CheckSquare size={10} className="meta-icon task" aria-label="Есть задача" />}
               {chat.hasNextAction && <ArrowUpRight size={10} className="meta-icon next" aria-label="Задано следующее действие" />}
               {chat.hasNote && <NotebookPen size={10} className="meta-icon note" aria-label="Есть заметка" />}

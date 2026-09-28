@@ -21,9 +21,9 @@
 | `Telegram/TelegramService.swift` (`TelegramMessageCapabilities`) | `can_be_edited` / `can_be_deleted_*` | `backend/.../Domain/TelegramMessageCapabilities.swift` | Повторно использовано; разбор добавлен в web-копию `TelegramMessage` вместе с `edit_date` |
 | `Telegram/KeychainStore.swift` | Хранение ключей native app | `backend/.../KeychainStore.swift` | Адаптировать с другими Keychain service/account names |
 | `Store/AppPaths.swift`, `MorganCRMApp.swift` | Canonical path и lifecycle native приложения | `backend/.../AppPaths.swift`, `main.swift` | Отдельные web paths и graceful TDLib shutdown; native пути не используются |
-| `Telegram/TelegramMediaRecorder.swift` | Voice/video recording | planned web media capture | Переписывать через browser MediaRecorder после базовых file/photo/video flows |
+| `Telegram/TelegramMediaRecorder.swift` | Voice/video recording | `MediaRecorderDialog.tsx` + existing media send API | Переписано через browser MediaRecorder с permission/error/track cleanup; audio уходит как TDLib voice note |
 | `Views/ScheduleMessageView.swift`, `MessageScheduling.swift` | Scheduled message workflow | planned | Не смешивать с обычным send path; переносить отдельным этапом |
 | EventKit Focus calendar | Calendar permissions and event planning | planned backend macOS integration | Веб-клиент не имеет доступа к нативному EventKit workflow без серверного bridge |
-| AI Usage, Meet launcher, Credentials vault, Useful Links | Supporting app modules | planned CRM modules | Вне первого Telegram+CRM interaction slice, отметить gaps до реализации |
+| AI Usage, Meet launcher, Credentials vault, Useful Links | Supporting app modules | `MeetingInviteDialog.tsx` + planned CRM modules | Meet launcher использует сохранённую backend-ссылку; AI Usage, credentials vault и useful links остаются gaps |
 
 В web project сохраняются адаптированные Foundation-only domain-копии: `TelegramMessage`, `TelegramModels`, `TelegramMediaModels`, `TelegramUserInfo`, `ChatHistory`, `CRMVisibility` и правило `MyChatBotRule`. Native checkout не редактируется. TDLib binary в web target — независимая копия arm64 dylib той же версии `1.8.67`.

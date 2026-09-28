@@ -9,8 +9,12 @@ extension MessageDTO: ResponseCodable {}
 extension MessagePageDTO: ResponseCodable {}
 extension ChatContextDTO: ResponseCodable {}
 extension ChatDetailsDTO: ResponseCodable {}
+extension ChatParticipantDTO: ResponseCodable {}
 extension CRMCatalogDTO: ResponseCodable {}
 extension TaskDTO: ResponseCodable {}
+extension ClientAccessDTO: ResponseCodable {}
+extension UsefulLinkDTO: ResponseCodable {}
+extension SecretValueDTO: ResponseCodable {}
 extension EmojiListDTO: ResponseCodable {}
 extension FocusDTO: ResponseCodable {}
 extension FocusNoteDTO: ResponseCodable {}
@@ -130,6 +134,11 @@ public enum WebApplication {
             do { return try await telegram.openChat(chatID) }
             catch { throw httpError(error) }
         }
+        router.post("/api/chats/{chatID}/close") { _, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            await telegram.closeChat(chatID)
+            return HealthDTO(status: "ok")
+        }
         router.get("/api/chats/{chatID}/messages") { request, context async throws -> MessagePageDTO in
             let chatID = try requireChatID(context)
             let before = queryValue(request, named: "before").flatMap(Int64.init)
@@ -141,6 +150,11 @@ public enum WebApplication {
         router.get("/api/chats/{chatID}/history-diagnostics") { _, context async throws -> HistoryDiagnosticsDTO in
             let chatID = try requireChatID(context)
             return await telegram.historyDiagnostics(chatID: chatID)
+        }
+
+        router.get("/api/chats/{chatID}/scheduled-messages") { _, context async throws -> [ScheduledMessageDTO] in
+            let chatID = try requireChatID(context)
+            return await telegram.scheduledMessages(chatID: chatID)
         }
         router.post("/api/chats/{chatID}/messages") { request, context async throws -> MessageDTO in
             let chatID = try requireChatID(context)
@@ -179,6 +193,11 @@ public enum WebApplication {
             }
             return details
         }
+        router.get("/api/chats/{chatID}/participants") { _, context async throws -> [ChatParticipantDTO] in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.participants(chatID: chatID) }
+            catch { throw httpError(error) }
+        }
         router.get("/api/chats/{chatID}/messages/{messageID}/actions") { _, context async throws -> MessageDTO in
             let chatID = try requireChatID(context)
             let messageID = try requireMessageID(context)
@@ -204,6 +223,31 @@ public enum WebApplication {
             do { return try await telegram.editMessage(chatID: chatID, messageID: messageID, text: input.text) }
             catch { throw httpError(error) }
         }
+        router.patch("/api/chats/{chatID}/scheduled-messages/{messageID}") { request, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            let input = try await request.decode(as: EditScheduledMessageInput.self, context: context)
+
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+            guard let scheduledFor = formatter.date(from: input.scheduledFor) else {
+                throw HTTPError(.badRequest, message: "Некорректное время отложенной отправки.")
+            }
+
+            do {
+                try await telegram.editScheduledMessageTime(
+                    chatID: chatID,
+                    messageID: messageID,
+                    scheduledFor: scheduledFor
+                )
+            } catch {
+                throw httpError(error)
+            }
+
+            return HealthDTO(status: "ok")
+        }
+
         router.delete("/api/chats/{chatID}/messages/{messageID}") { request, context async throws -> HealthDTO in
             let chatID = try requireChatID(context)
             let messageID = try requireMessageID(context)
@@ -276,6 +320,57 @@ public enum WebApplication {
         router.delete("/api/tasks/{taskID}") { _, context async throws -> HealthDTO in
             let taskID = try context.parameters.require("taskID")
             do { try await telegram.deleteTask(id: taskID) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.get("/api/chats/{chatID}/accesses") { _, context async throws -> [ClientAccessDTO] in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.clientAccesses(chatID: chatID) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/accesses") { request, context async throws -> ClientAccessDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: ClientAccessInput.self, context: context)
+            do { return try await telegram.createClientAccess(chatID: chatID, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/accesses/{id}") { request, context async throws -> ClientAccessDTO in
+            let id = try context.parameters.require("id")
+            let input = try await request.decode(as: ClientAccessInput.self, context: context)
+            do { return try await telegram.updateClientAccess(id: id, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/accesses/{id}/password") { _, context async throws -> SecretValueDTO in
+            let id = try context.parameters.require("id")
+            do { return try await telegram.clientAccessPassword(id: id) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/accesses/{id}") { _, context async throws -> HealthDTO in
+            let id = try context.parameters.require("id")
+            do { try await telegram.deleteClientAccess(id: id) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.get("/api/chats/{chatID}/links") { _, context async throws -> [UsefulLinkDTO] in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.usefulLinks(chatID: chatID) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/links") { request, context async throws -> UsefulLinkDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: UsefulLinkInput.self, context: context)
+            do { return try await telegram.createUsefulLink(chatID: chatID, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.patch("/api/links/{id}") { request, context async throws -> UsefulLinkDTO in
+            let id = try context.parameters.require("id")
+            let input = try await request.decode(as: UsefulLinkInput.self, context: context)
+            do { return try await telegram.updateUsefulLink(id: id, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/links/{id}") { _, context async throws -> HealthDTO in
+            let id = try context.parameters.require("id")
+            do { try await telegram.deleteUsefulLink(id: id) }
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }

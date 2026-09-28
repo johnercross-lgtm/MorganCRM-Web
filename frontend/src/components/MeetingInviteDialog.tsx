@@ -15,6 +15,12 @@ type Props = {
 };
 
 type RecipientMode = 'chat' | 'project';
+type InviteLanguage = 'uk' | 'ru';
+
+const INVITE_COPY: Record<InviteLanguage, string> = {
+  uk: 'Вітаю! Приєднуйтеся, будь ласка, до онлайн-зустрічі.',
+  ru: 'Здравствуйте! Подключайтесь, пожалуйста, к онлайн-встрече.',
+};
 
 /** One explicit, reviewable invitation flow shared by the CRM card and composer. */
 export function MeetingInviteDialog({ initialChat, chatChoices, primaryMeetURL, onClose, onSend, onSaveLink }: Props) {
@@ -23,7 +29,8 @@ export function MeetingInviteDialog({ initialChat, chatChoices, primaryMeetURL, 
   const [chatID, setChatID] = useState(initialChat?.id ?? chatChoices[0]?.id ?? '');
   const [projectID, setProjectID] = useState(initialChat?.projectID ?? '');
   const [meetURL, setMeetURL] = useState(primaryMeetURL);
-  const [text, setText] = useState('Здравствуйте! Подключайтесь, пожалуйста, к онлайн-встрече.');
+  const [language, setLanguage] = useState<InviteLanguage>('uk');
+  const [text, setText] = useState(INVITE_COPY.uk);
   const [scheduledFor, setScheduledFor] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -104,6 +111,7 @@ export function MeetingInviteDialog({ initialChat, chatChoices, primaryMeetURL, 
           <label>Проект<select value={projectID} onChange={(event) => setProjectID(event.target.value)}><option value="">Выберите проект</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}</select><small>Получат: {selectedTargets.length}</small></label>
         )}
 
+        <label>Мова запрошення<select value={language} onChange={(event) => { const next = event.target.value as InviteLanguage; setLanguage(next); setText(INVITE_COPY[next]); }}><option value="uk">Українська</option><option value="ru">Русский</option></select></label>
         <label>Постоянная ссылка Meet<div className="meeting-link-field"><Link2 size={14} /><input value={meetURL} onChange={(event) => setMeetURL(event.target.value)} inputMode="url" /></div></label>
         <label>Сопроводительный текст<textarea value={text} onChange={(event) => setText(event.target.value)} rows={3} /></label>
         <label>Отправить позже <span className="meeting-optional">необязательно</span><div className="meeting-schedule-field"><CalendarClock size={14} /><input type="datetime-local" value={scheduledFor} onChange={(event) => setScheduledFor(event.target.value)} /></div></label>

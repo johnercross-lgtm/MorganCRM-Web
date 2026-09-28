@@ -5,18 +5,22 @@ import {
   Bookmark, CalendarDays, CalendarClock, Check, ChevronDown, ChevronUp, CircleSlash, Flag, Folder, Hash, Pencil,
   Pin, PinOff, Plus, Trash2, Undo2, X,
 } from 'lucide-react';
-import { FloatingPanel, MenuHeading, MenuItem, useAnchoredMenu } from './ui/Menu';
+import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
+import type { CatalogActions } from './WorkspaceSidebar';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
+import { ClientResources } from './ClientResources';
+import { ChatAvatar } from './ChatAvatar';
 import {
-  chatFolders, dateInputToSeconds, dateInputValue, folderTree, formatDueDate, initials,
-  isOverdue, lookup, PRIORITY_TITLES, statusChoices, statusOf, VISIBILITY_TITLES,
+  chatFolders, dateInputToSeconds, dateInputValue, folderTree, formatDueDate,
+  isOverdue, lookup, PRIORITY_TITLES, statusChoices, statusOf, vocabularyTitle, VISIBILITY_TITLES,
 } from '@/lib/crm';
 import type { Chat, ChatContext, CRMPriority, CRMTask, CRMVocabulary } from '@/lib/types';
 
 type Props = {
   context?: ChatContext;
   actions: ChatActions;
+  catalogActions: CatalogActions;
   onAddTask: (title: string) => Promise<void>;
   onToggleTask: (task: CRMTask) => Promise<void>;
   onDeleteTask: (task: CRMTask) => Promise<void>;
@@ -34,7 +38,7 @@ type Props = {
  * switched into.
  */
 export function CRMInspector({
-  context, actions, onAddTask, onToggleTask, onDeleteTask,
+  context, actions, catalogActions, onAddTask, onToggleTask, onDeleteTask,
   chatChoices, primaryMeetURL, onSendMeeting, onSaveMeetingLink,
 }: Props) {
   const chat = context?.chat;
@@ -85,7 +89,7 @@ export function CRMInspector({
   return (
     <aside className={`crm-inspector ${expanded ? 'expanded' : 'compact'}`}>
       <div className="inspector-topline">
-        <span className={`chat-avatar avatar-2`}>{initials(chat.title)}</span>
+        <ChatAvatar id={chat.id} title={chat.title} fileID={chat.avatarFileID} />
         <div>
           <small>КАРТОЧКА КЛИЕНТА</small>
           <strong>{chat.title}</strong>
@@ -124,6 +128,24 @@ export function CRMInspector({
                       onClick={() => { void save({ statusID: option.id }); close(); }}
                     />
                   ))}
+                  <MenuSeparator />
+                  {status && <InlineTextForm
+                    initialValue={status.title}
+                    placeholder="Переименовать статус"
+                    submitLabel="Сохранить"
+                    autoFocus={false}
+                    onSubmit={(title) => { void catalogActions.updateStatus(status.id, { title }); close(); }}
+                  />}
+                  <InlineTextForm
+                    placeholder="Новый статус"
+                    submitLabel="Создать"
+                    autoFocus={false}
+                    onSubmit={(title) => void catalogActions.createStatus(title).then((next) => {
+                      const created = next.statuses.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                      if (created) void save({ statusID: created.id });
+                      close();
+                    })}
+                  />
                 </div>
               )}
             />
@@ -167,6 +189,24 @@ export function CRMInspector({
                         onClick={() => { void save({ projectID: folder.id }); close(); }}
                       />
                     ))}
+                    <MenuSeparator />
+                    {folders[0] && <InlineTextForm
+                      initialValue={folders[0].title}
+                      placeholder="Переименовать папку"
+                      submitLabel="Сохранить"
+                      autoFocus={false}
+                      onSubmit={(title) => { void catalogActions.updateFolder(folders[0]!.id, { title }); close(); }}
+                    />}
+                    <InlineTextForm
+                      placeholder="Новая папка"
+                      submitLabel="Создать"
+                      autoFocus={false}
+                      onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
+                        const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                        if (created) void save({ projectID: created.id });
+                        close();
+                      })}
+                    />
                   </div>
                 )}
               />
@@ -196,6 +236,17 @@ export function CRMInspector({
                           onClick={() => { void save({ additionalProjectIDs: [...chat.additionalProjectIDs, folder.id] }); close(); }}
                         />
                       ))}
+                    <MenuSeparator />
+                    <InlineTextForm
+                      placeholder="Новая папка"
+                      submitLabel="Создать"
+                      autoFocus={false}
+                      onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
+                        const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                        if (created) void save({ additionalProjectIDs: [...chat.additionalProjectIDs, created.id] });
+                        close();
+                      })}
+                    />
                   </div>
                 )}
               />
@@ -209,6 +260,8 @@ export function CRMInspector({
               all={catalog.labels}
               onChange={(ids) => void save({ labelIDs: ids })}
               emptyHint="Добавить ярлык"
+              onCreate={(title) => catalogActions.createVocabulary('labels', title)}
+              onRename={(id, title) => catalogActions.updateVocabulary('labels', id, { title })}
             />
           </Row>
 
@@ -220,6 +273,8 @@ export function CRMInspector({
               onChange={(ids) => void save({ tagIDs: ids })}
               emptyHint="Добавить метку"
               prefix="#"
+              onCreate={(title) => catalogActions.createVocabulary('tags', title)}
+              onRename={(id, title) => catalogActions.updateVocabulary('tags', id, { title })}
             />
           </Row>
 
@@ -356,6 +411,8 @@ export function CRMInspector({
           </form>
         </Section>
 
+        {expanded && <ClientResources chatID={chat.id} />}
+
         {chat.detectedProjectName && (
           <p className="inspector-footnote">
             Рабочий чат MyChatBot · проект «{chat.detectedProjectName}»
@@ -490,20 +547,22 @@ function PickerButton({ label, tone, icon, hint, compact = false, render }: {
   );
 }
 
-function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '' }: {
+function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '', onCreate, onRename }: {
   assigned: CRMVocabulary[];
   all: CRMVocabulary[];
   onChange: (ids: string[]) => void;
   emptyHint: string;
   icon: React.ReactNode;
   prefix?: string;
+  onCreate: (title: string) => Promise<import('@/lib/types').CRMCatalog>;
+  onRename: (id: string, title: string) => Promise<import('@/lib/types').CRMCatalog>;
 }) {
   const assignedIDs = assigned.map((entry) => entry.id);
   return (
     <div className="chip-line">
       {assigned.map((entry) => (
         <span key={entry.id} className={`chip tone-${entry.color}`}>
-          {icon}{prefix}{entry.title}
+          {icon}{prefix}{vocabularyTitle(entry.title)}
           <button type="button" aria-label={`Убрать «${entry.title}»`} onClick={() => onChange(assignedIDs.filter((id) => id !== entry.id))}>
             <X size={9} />
           </button>
@@ -527,6 +586,25 @@ function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '' 
                 onClick={() => { onChange([...assignedIDs, entry.id]); close(); }}
               />
             ))}
+            <MenuSeparator />
+            {assigned[0] && <InlineTextForm
+              initialValue={vocabularyTitle(assigned[0].title)}
+              placeholder="Переименовать"
+              submitLabel="Сохранить"
+              autoFocus={false}
+              onSubmit={(title) => { void onRename(assigned[0]!.id, title); close(); }}
+            />}
+            <InlineTextForm
+              placeholder={prefix ? 'Новая метка' : 'Новый ярлык'}
+              submitLabel="Создать"
+              autoFocus={false}
+              onSubmit={(title) => void onCreate(title).then((next) => {
+                const entries = prefix ? next.tags : next.labels;
+                const created = entries.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                if (created) onChange([...assignedIDs, created.id]);
+                close();
+              })}
+            />
           </div>
         )}
       />

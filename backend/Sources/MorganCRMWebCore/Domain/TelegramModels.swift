@@ -4,6 +4,8 @@ struct TelegramChat: Identifiable, Equatable {
     let id: Int64
     var title: String
     var username: String?
+    /// Telegram's small chat photo, served through the existing authenticated media route.
+    var avatarFileID: Int?
     var lastMessagePreview: String
     var lastMessageAt: Date?
     var unreadCount: Int
@@ -41,6 +43,7 @@ struct TelegramChat: Identifiable, Equatable {
             title: object.string(forKey: "title") ?? "Чат Telegram",
             username: object.dictionary(forKey: "usernames")?.string(forKey: "editable_username")
                 ?? object.string(forKey: "username"),
+            avatarFileID: object.dictionary(forKey: "photo")?.dictionary(forKey: "small")?.int(forKey: "id"),
             lastMessagePreview: lastMessage?.messagePreview ?? "",
             lastMessageAt: lastMessage?.messageDate,
             unreadCount: object.int(forKey: "unread_count") ?? 0,

@@ -1,25 +1,23 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  AlarmClock, ArrowUpRight, CalendarClock, Check, Flag, Folder, GripVertical, Hash,
+  AlarmClock, ArrowUpRight, CalendarClock, Check, Flag, Folder, Hash,
   MessageCircle, NotebookPen, Pin, Plus, Tag, Trash2, TriangleAlert,
 } from 'lucide-react';
 import {
   avatarTone, chatFolders, formatDueDate, formatListTime, initials, isOverdue, lookup,
-  previewText, statusOf,
+  previewText, statusOf, vocabularyTitle,
 } from '@/lib/crm';
 import type { Chat, CRMCatalog, CRMTask, FocusData, FocusNote, GoogleCalendarSnapshot } from '@/lib/types';
 
-type WidgetID = 'attention' | 'pins' | 'plan' | 'today' | 'notes';
-const DEFAULT_WIDGET_ORDER: WidgetID[] = ['attention', 'pins', 'plan', 'today', 'notes'];
-const WIDGET_ORDER_KEY = 'morgancrm.focus.widget-order.v1';
 
 type Props = {
   data?: FocusData;
   calendar?: GoogleCalendarSnapshot;
   catalog: CRMCatalog;
   onOpenChat: (chatID: string) => void;
+  onOpenQuickChat: (chatID: string) => void;
   onOpenFolder: (folderID: string) => void;
   onToggleTask: (task: CRMTask) => void;
   onCreateWorkspaceNote: (text: string) => Promise<void>;
@@ -33,7 +31,7 @@ type Props = {
  * persisted locally, while notes and all client classifications stay in CRM.
  */
 export function FocusDashboard({
-  data, calendar, catalog, onOpenChat, onOpenFolder, onToggleTask,
+  data, calendar, catalog, onOpenChat, onOpenQuickChat, onOpenFolder, onToggleTask,
   onCreateWorkspaceNote, onUpdateWorkspaceNote, onDeleteWorkspaceNote, onConnectGoogleCalendar,
 }: Props) {
   const attention = data?.attention ?? [];
@@ -43,159 +41,533 @@ export function FocusDashboard({
   const todayChats = data?.todayChats ?? [];
   const todayTasks = data?.todayTasks ?? [];
   const openTasks = data?.openTasks ?? [];
-  const [widgetOrder, setWidgetOrder] = useState<WidgetID[]>(DEFAULT_WIDGET_ORDER);
-  const [dragging, setDragging] = useState<WidgetID>();
+  const scheduledMessages = data?.scheduledMessages ?? [];
+
   const chatByID = useMemo(
     () => new Map((data?.pinnedChats ?? []).concat(todayChats).map((chat) => [chat.id, chat])),
     [data?.pinnedChats, todayChats],
   );
-  const overdue = attention.filter((entry) => entry.kinds.some((kind) => kind.startsWith('overdue')));
 
-  useEffect(() => {
-    try {
-      const stored = JSON.parse(window.localStorage.getItem(WIDGET_ORDER_KEY) ?? '[]') as string[];
-      const valid = stored.filter((item): item is WidgetID => DEFAULT_WIDGET_ORDER.includes(item as WidgetID));
-      setWidgetOrder([...valid, ...DEFAULT_WIDGET_ORDER.filter((item) => !valid.includes(item))]);
-    } catch { /* A cleared store restores the considered default order. */ }
-  }, []);
+  const overdue = attention.filter((entry) =>
+    entry.kinds.some((kind) => kind.startsWith('overdue'))
+  );
 
-  const moveWidget = (target: WidgetID) => {
-    if (!dragging || dragging === target) return;
-    setWidgetOrder((current) => {
-      const next = current.filter((item) => item !== dragging);
-      next.splice(next.indexOf(target), 0, dragging);
-      try { window.localStorage.setItem(WIDGET_ORDER_KEY, JSON.stringify(next)); } catch { /* persistence is optional */ }
-      return next;
-    });
-    setDragging(undefined);
-  };
+  const todayTaskIDs = new Set(todayTasks.map((task) => task.id));
+  const laterTasks = openTasks.filter((task) => !todayTaskIDs.has(task.id));
 
-  const widgets: Record<WidgetID, React.ReactNode> = {
-    attention: (
-      <>
-        <SectionHeading title="Требуют внимания" subtitle="Просроченное, срочное и назначенное на сегодня" count={attention.length} />
-        {attention.length ? (
-          <div className="attention-list">
-            {attention.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className={`attention-row ${entry.kinds.some((kind) => kind.startsWith('overdue')) ? 'overdue' : ''}`}
-                onClick={() => entry.chatID && onOpenChat(entry.chatID)}
-                disabled={!entry.chatID}
-              >
-                <span className="attention-marks">{entry.kindTitles.map((title) => <em key={title}>{title}</em>)}</span>
-                <span className="attention-main"><strong>{entry.title}</strong>{entry.detail && <small>{entry.detail}</small>}</span>
-                {entry.chatID && <ArrowUpRight size={14} />}
-              </button>
-            ))}
-          </div>
-        ) : <EmptyState title="Ничего не просрочено" copy="Срок следующего действия и приоритет задаются в карточке клиента." />}
-      </>
-    ),
-    pins: (
-      <>
-        <SectionHeading title="В фокусе" subtitle="Закреплённые чаты и папки" count={pins.length} />
-        {pins.length ? (
-          <div className="pin-grid">
-            {pins.map((pin) => {
-              const chat = pin.kind === 'chat' ? chatByID.get(pin.objectID) : undefined;
-              return (
-                <button key={pin.id} type="button" className="pin-card" onClick={() => (pin.kind === 'chat' ? onOpenChat(pin.objectID) : onOpenFolder(pin.objectID))}>
-                  <span className="pin-card-top">
-                    {pin.kind === 'chat' ? <span className={`chat-avatar avatar-${avatarTone(pin.objectID)}`}>{initials(pin.title)}</span> : <span className="pin-folder-icon"><Folder size={15} /></span>}
-                    <Pin size={12} className="pin-mark" />
-                  </span>
-                  <strong>{pin.title}</strong>
-                  {chat ? <><span className="pin-card-preview">{previewText(chat)}</span><ChatRelationships chat={chat} catalog={catalog} compact /></> : <span className="pin-card-preview">Папка MorganCRM</span>}
-                </button>
-              );
-            })}
-          </div>
-        ) : <EmptyState title="Пока ничего не закреплено" copy="Закрепите чат или папку — они всегда будут здесь." />}
-      </>
-    ),
-    plan: (
-      <>
-        <SectionHeading title="План дня" subtitle="Задачи со сроком на сегодня" count={todayTasks.length} />
-        <CalendarPanel calendar={calendar} onConnect={onConnectGoogleCalendar} />
-        {todayTasks.length || openTasks.length ? (
-          <div className="task-board">
-            {(todayTasks.length ? todayTasks : openTasks.slice(0, 8)).map((task) => (
-              <div key={task.id} className={`focus-task ${task.isCompleted ? 'complete' : ''}`}>
-                <button type="button" className="task-check" aria-label="Выполнено" onClick={() => onToggleTask(task)}>{task.isCompleted && <Check size={12} />}</button>
-                <button type="button" className="task-main" onClick={() => task.chatID && onOpenChat(task.chatID)} disabled={!task.chatID}>
-                  <span>{task.title}</span>
-                  <small>{task.chatTitle ? `${task.chatTitle} · ` : ''}<em className={isOverdue(task.dueDate) && !task.isCompleted ? 'overdue' : ''}>{formatDueDate(task.dueDate)}</em></small>
-                </button>
-              </div>
-            ))}
-          </div>
-        ) : <EmptyState title="Задач на сегодня нет" copy="Добавляйте задачи прямо в карточке клиента." />}
-      </>
-    ),
-    today: (
-      <>
-        <SectionHeading title="Сегодня писали" subtitle="Рабочие диалоги с сегодняшней активностью" count={todayChats.length} />
-        {todayChats.length ? (
-          <div className="recent-chat-list">
-            {todayChats.slice(0, 10).map((chat) => (
-              <button key={chat.id} type="button" className="recent-chat" onClick={() => onOpenChat(chat.id)}>
-                <span className={`chat-avatar avatar-${avatarTone(chat.id)}`}>{initials(chat.title)}</span>
-                <span className="recent-chat-copy"><b>{chat.title}</b><small>{previewText(chat)}</small><ChatRelationships chat={chat} catalog={catalog} /></span>
-                <span className="recent-chat-side">{chat.priority !== 'none' && <Flag size={11} className={`priority-${chat.priority}`} />}{chat.unreadCount > 0 && <span className="unread-count">{chat.unreadCount}</span>}<time>{formatListTime(chat.lastMessageAt)}</time></span>
-              </button>
-            ))}
-          </div>
-        ) : <EmptyState title="Сегодня тихо" copy="Здесь появятся рабочие чаты с сегодняшними сообщениями." />}
-      </>
-    ),
-    notes: (
-      <>
-        <SectionHeading title="Заметки" subtitle="Мысли и договорённости на сегодня" count={workspaceNotes.length + clientNotes.length} />
-        <WorkspaceNoteComposer onCreate={onCreateWorkspaceNote} />
-        {(workspaceNotes.length || clientNotes.length) ? (
-          <div className="note-list">
-            {workspaceNotes.map((note) => <WorkspaceNote key={note.id} note={note} onSave={onUpdateWorkspaceNote} onDelete={onDeleteWorkspaceNote} />)}
-            {clientNotes.map((note) => <ClientNote key={note.id} note={note} onOpenChat={onOpenChat} />)}
-          </div>
-        ) : <EmptyState title="Заметок пока нет" copy="Добавьте мысль, чтобы она осталась в вашем Фокусе." />}
-      </>
-    ),
-  };
+  const taskPreview = todayTasks.length
+    ? todayTasks.slice(0, 5)
+    : openTasks.slice(0, 5);
+
+  const noteCount = workspaceNotes.length + clientNotes.length;
 
   return (
-    <main className="focus-dashboard">
-      <div className="focus-heading">
+    <main className="focus-dashboard focus-bento-dashboard">
+      <header className="focus-bento-heading">
         <div>
           <p className="eyebrow">MORGAN CRM</p>
           <h1>Фокус</h1>
-          <p className="focus-subtitle">{overdue.length > 0 ? `${overdue.length} просроченных — начните с них.` : attention.length > 0 ? 'Вот что просит внимания сегодня.' : 'Ничего не горит. Хороший день.'}</p>
+          <p>
+            {overdue.length > 0
+              ? `${overdue.length} просроченных — начните с них.`
+              : attention.length > 0
+                ? 'Вот что просит внимания сегодня.'
+                : 'Ничего не горит. Хороший день.'}
+          </p>
         </div>
-        <div className="focus-date"><CalendarClock size={15} />{new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())}</div>
-      </div>
 
-      <div className="focus-metrics">
-        <Metric icon={<TriangleAlert size={15} />} label="Требуют внимания" value={attention.length} accent={attention.length > 0} />
-        <Metric icon={<MessageCircle size={15} />} label="Непрочитано" value={data?.unreadCount ?? 0} />
-        <Metric icon={<AlarmClock size={15} />} label="Задачи на сегодня" value={todayTasks.length} />
-        <Metric icon={<Folder size={15} />} label="Рабочих чатов" value={data?.workingChats ?? 0} />
-      </div>
+        <div className="focus-bento-date">
+          <CalendarClock size={15} />
+          {new Intl.DateTimeFormat('ru-RU', {
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long',
+          }).format(new Date())}
+        </div>
+      </header>
 
-      <div className="focus-widget-grid">
-        {widgetOrder.map((id) => (
-          <section
-            key={id}
-            className={`focus-widget focus-widget-${id} ${dragging === id ? 'dragging' : ''}`}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={() => moveWidget(id)}
-          >
-            <button type="button" className="focus-widget-handle" draggable aria-label="Переместить блок" title="Перетащите блок" onDragStart={() => setDragging(id)} onDragEnd={() => setDragging(undefined)}><GripVertical size={15} /></button>
-            {widgets[id]}
-          </section>
-        ))}
+      <div className="focus-bento-grid">
+
+        <section className="focus-bento-card focus-bento-calendar">
+          <BentoHeader
+            title="Календарь"
+            subtitle="MyChatBot · Google Calendar"
+          />
+
+          <MiniMonthCalendar />
+
+          <div className="bento-calendar-agenda">
+            <CalendarPanel
+              calendar={calendar}
+              onConnect={onConnectGoogleCalendar}
+            />
+          </div>
+        </section>
+
+        <section className="focus-bento-card focus-bento-today">
+          <BentoHeader
+            title="Сегодня писали"
+            subtitle="Активные рабочие диалоги"
+            count={todayChats.length}
+          />
+
+          {todayChats.length ? (
+            <div className="recent-chat-list bento-chat-list">
+              {todayChats.slice(0, 8).map((chat) => (
+                <button
+                  key={chat.id}
+                  type="button"
+                  className="recent-chat"
+                  onClick={() => onOpenQuickChat(chat.id)}
+                >
+                  <span className={`chat-avatar avatar-${avatarTone(chat.id)}`}>
+                    {initials(chat.title)}
+                  </span>
+
+                  <span className="recent-chat-copy">
+                    <b>{chat.title}</b>
+                    <small>{previewText(chat)}</small>
+                    <ChatRelationships
+                      chat={chat}
+                      catalog={catalog}
+                    />
+                  </span>
+
+                  <span className="recent-chat-side">
+                    {chat.hasScheduledMessages && (
+                      <span
+                        className="meta-icon scheduled"
+                        title="Есть отложенное сообщение"
+                        aria-label="Есть отложенное сообщение"
+                      >
+                        ✈
+                      </span>
+                    )}
+
+                    {chat.priority !== 'none' && (
+                      <Flag
+                        size={11}
+                        className={`priority-${chat.priority}`}
+                      />
+                    )}
+
+                    {chat.unreadCount > 0 && (
+                      <span className="unread-count">
+                        {chat.unreadCount}
+                      </span>
+                    )}
+
+                    <time>
+                      {formatListTime(chat.lastMessageAt)}
+                    </time>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              title="Сегодня тихо"
+              copy="Здесь появятся рабочие чаты с сегодняшними сообщениями."
+            />
+          )}
+        </section>
+
+        <section className="focus-bento-card focus-bento-notes">
+          <BentoHeader
+            title="Заметки"
+            subtitle="Быстрая мысль"
+            count={noteCount}
+          />
+
+          <WorkspaceNoteComposer
+            onCreate={onCreateWorkspaceNote}
+          />
+
+          <div className="bento-note-preview">
+            {workspaceNotes.slice(0, 1).map((note) => (
+              <WorkspaceNote
+                key={note.id}
+                note={note}
+                onSave={onUpdateWorkspaceNote}
+                onDelete={onDeleteWorkspaceNote}
+              />
+            ))}
+
+            {!workspaceNotes.length &&
+              clientNotes.slice(0, 1).map((note) => (
+                <ClientNote
+                  key={note.id}
+                  note={note}
+                  onOpenChat={onOpenChat}
+                />
+              ))}
+
+            {!noteCount && (
+              <div className="bento-soft-empty">
+                Пока без заметок
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="focus-bento-card focus-bento-priority">
+          <BentoHeader
+            title="Приоритет"
+            subtitle="Что требует внимания"
+            count={attention.length}
+          />
+
+          {attention.length ? (
+            <div className="attention-list bento-attention-list">
+              {attention.slice(0, 4).map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className={`attention-row ${
+                    entry.kinds.some((kind) =>
+                      kind.startsWith('overdue')
+                    )
+                      ? 'overdue'
+                      : ''
+                  }`}
+                  onClick={() =>
+                    entry.chatID && onOpenChat(entry.chatID)
+                  }
+                  disabled={!entry.chatID}
+                >
+                  <span className="attention-main">
+                    <strong>{entry.title}</strong>
+                    {entry.detail && (
+                      <small>{entry.detail}</small>
+                    )}
+                  </span>
+
+                  {entry.chatID && (
+                    <ArrowUpRight size={13} />
+                  )}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="bento-soft-empty">
+              Всё спокойно
+            </div>
+          )}
+        </section>
+
+        <aside className="focus-bento-metrics">
+          <Metric
+            icon={<TriangleAlert size={17} />}
+            label="Внимание"
+            value={attention.length}
+            accent={attention.length > 0}
+          />
+
+          <Metric
+            icon={<MessageCircle size={17} />}
+            label="Непрочитано"
+            value={data?.unreadCount ?? 0}
+          />
+
+          <Metric
+            icon={<AlarmClock size={17} />}
+            label="Задачи сегодня"
+            value={todayTasks.length}
+          />
+
+          <Metric
+            icon={<Folder size={17} />}
+            label="Рабочих чатов"
+            value={data?.workingChats ?? 0}
+          />
+        </aside>
+
+        <section className="focus-bento-card focus-bento-tasks">
+          <BentoHeader
+            title="Задачи"
+            subtitle="План на сегодня"
+            count={todayTasks.length}
+          />
+
+          {taskPreview.length ? (
+            <div className="task-board bento-task-list">
+              {taskPreview.map((task) => (
+                <div
+                  key={task.id}
+                  className={`focus-task ${
+                    task.isCompleted ? 'complete' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    className="task-check"
+                    aria-label="Выполнено"
+                    onClick={() => onToggleTask(task)}
+                  >
+                    {task.isCompleted && <Check size={12} />}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="task-main"
+                    onClick={() =>
+                      task.chatID && onOpenChat(task.chatID)
+                    }
+                    disabled={!task.chatID}
+                  >
+                    <span>{task.title}</span>
+
+                    <small>
+                      {task.chatTitle
+                        ? `${task.chatTitle} · `
+                        : ''}
+
+                      <em
+                        className={
+                          isOverdue(task.dueDate) &&
+                          !task.isCompleted
+                            ? 'overdue'
+                            : ''
+                        }
+                      >
+                        {formatDueDate(task.dueDate)}
+                      </em>
+                    </small>
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="bento-soft-empty">
+              Задач на сегодня нет
+            </div>
+          )}
+        </section>
+
+        <section className="focus-bento-card focus-bento-pins">
+          <BentoHeader
+            title="В фокусе"
+            subtitle="Закреплённые клиенты и папки"
+            count={pins.length}
+          />
+
+          {pins.length ? (
+            <div className="pin-grid bento-pin-grid">
+              {pins.slice(0, 4).map((pin) => {
+                const chat =
+                  pin.kind === 'chat'
+                    ? chatByID.get(pin.objectID)
+                    : undefined;
+
+                return (
+                  <button
+                    key={pin.id}
+                    type="button"
+                    className="pin-card"
+                    onClick={() =>
+                      pin.kind === 'chat'
+                        ? onOpenChat(pin.objectID)
+                        : onOpenFolder(pin.objectID)
+                    }
+                  >
+                    <span className="pin-card-top">
+                      {pin.kind === 'chat' ? (
+                        <span
+                          className={`chat-avatar avatar-${avatarTone(
+                            pin.objectID,
+                          )}`}
+                        >
+                          {initials(pin.title)}
+                        </span>
+                      ) : (
+                        <span className="pin-folder-icon">
+                          <Folder size={15} />
+                        </span>
+                      )}
+
+                      <Pin
+                        size={11}
+                        className="pin-mark"
+                      />
+                    </span>
+
+                    <strong>{pin.title}</strong>
+
+                    <span className="pin-card-preview">
+                      {chat
+                        ? previewText(chat)
+                        : 'Папка MorganCRM'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="bento-soft-empty">
+              Ничего не закреплено
+            </div>
+          )}
+        </section>
+
+        <section className="focus-bento-card focus-bento-open">
+          <BentoHeader
+            title="Отложенные сообщения"
+            subtitle="Запланированные сообщения Telegram"
+            count={scheduledMessages.length}
+          />
+
+          {scheduledMessages.length ? (
+            <div className="focus-scheduled-list">
+              {scheduledMessages.slice(0, 8).map((item) => (
+                <button
+                  key={`${item.chatID}-${item.id}`}
+                  type="button"
+                  className="focus-scheduled-row"
+                  onClick={() => onOpenQuickChat(item.chatID)}
+                >
+                  <span className="focus-scheduled-plane">✈</span>
+
+                  <span className="focus-scheduled-copy">
+                    <strong>{item.chatTitle}</strong>
+                    <small>{item.text}</small>
+                  </span>
+
+                  <time>
+                    {new Intl.DateTimeFormat('ru-RU', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }).format(new Date(item.scheduledFor))}
+                  </time>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="bento-soft-empty">
+              Отложенных сообщений нет
+            </div>
+          )}
+        </section>
+
       </div>
     </main>
+  );
+}
+
+function BentoHeader({
+  title,
+  subtitle,
+  count,
+}: {
+  title: string;
+  subtitle?: string;
+  count?: number;
+}) {
+  return (
+    <div className="bento-card-header">
+      <div>
+        <h2>{title}</h2>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+
+      {typeof count === 'number' && (
+        <span className="bento-count">
+          {count}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function MiniMonthCalendar() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+
+  const firstDay = new Date(year, month, 1);
+  const offset = (firstDay.getDay() + 6) % 7;
+
+  const daysInMonth = new Date(
+    year,
+    month + 1,
+    0,
+  ).getDate();
+
+  const daysInPreviousMonth = new Date(
+    year,
+    month,
+    0,
+  ).getDate();
+
+  const monthTitleRaw =
+    new Intl.DateTimeFormat('ru-RU', {
+      month: 'long',
+    }).format(now);
+
+  const monthTitle =
+    monthTitleRaw.charAt(0).toUpperCase() +
+    monthTitleRaw.slice(1);
+
+  const cells = Array.from({ length: 42 }, (_, index) => {
+    const relativeDay = index - offset + 1;
+
+    if (relativeDay < 1) {
+      return {
+        day: daysInPreviousMonth + relativeDay,
+        outside: true,
+        today: false,
+      };
+    }
+
+    if (relativeDay > daysInMonth) {
+      return {
+        day: relativeDay - daysInMonth,
+        outside: true,
+        today: false,
+      };
+    }
+
+    return {
+      day: relativeDay,
+      outside: false,
+      today: relativeDay === now.getDate(),
+    };
+  });
+
+  return (
+    <div className="mini-month">
+      <div className="mini-month-title">
+        <strong>{monthTitle}</strong>
+        <span>{year}</span>
+      </div>
+
+      <div className="mini-month-weekdays">
+        {['П', 'В', 'С', 'Ч', 'П', 'С', 'В'].map(
+          (weekday, index) => (
+            <span key={`${weekday}-${index}`}>
+              {weekday}
+            </span>
+          ),
+        )}
+      </div>
+
+      <div className="mini-month-grid">
+        {cells.map((cell, index) => (
+          <span
+            key={`${cell.day}-${index}`}
+            className={[
+              cell.outside ? 'outside' : '',
+              cell.today ? 'today' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          >
+            {cell.day}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -209,7 +581,7 @@ function ChatRelationships({ chat, catalog, compact = false }: { chat: Chat; cat
     <span className={`chat-relationships ${compact ? 'compact' : ''}`}>
       {status && status.role !== 'none' && <em className={`status-badge tone-${status.color}`}><i className="dot" />{status.title}</em>}
       {folders.slice(0, compact ? 1 : 2).map((folder) => <em key={folder.id} className={`relationship-folder tone-${folder.color}`}><Folder size={10} />{folder.title}</em>)}
-      {tags.slice(0, compact ? 1 : 2).map((tag) => <em key={tag.id} className={`relationship-tag tone-${tag.color}`}><Hash size={10} />{tag.title}</em>)}
+      {tags.slice(0, compact ? 1 : 2).map((tag) => <em key={tag.id} className={`relationship-tag tone-${tag.color}`}><Hash size={10} />{vocabularyTitle(tag.title)}</em>)}
       {labels.slice(0, compact ? 1 : 2).map((label) => <em key={label.id} className={`relationship-label tone-${label.color}`}><Tag size={10} />{label.title}</em>)}
     </span>
   );
@@ -217,12 +589,76 @@ function ChatRelationships({ chat, catalog, compact = false }: { chat: Chat; cat
 
 function CalendarPanel({ calendar, onConnect }: { calendar?: GoogleCalendarSnapshot; onConnect: () => void }) {
   if (!calendar?.configured) {
-    return <div className="calendar-callout"><CalendarClock size={15} /><span><b>Google Calendar</b><small>Для подключения нужны OAuth-настройки Google в локальном backend.</small></span></div>;
+    return (
+      <div className="calendar-callout">
+        <CalendarClock size={15} />
+        <span>
+          <b>Google Calendar</b>
+          <small>Для подключения нужны OAuth-настройки Google.</small>
+        </span>
+      </div>
+    );
   }
+
   if (!calendar.connected) {
-    return <div className="calendar-callout"><CalendarClock size={15} /><span><b>Google Calendar</b><small>Подключите календарь, чтобы увидеть план дня.</small></span><button type="button" onClick={onConnect}>Подключить</button></div>;
+    return (
+      <div className="calendar-callout">
+        <CalendarClock size={15} />
+        <span>
+          <b>Google Calendar</b>
+          <small>Подключите календарь MyChatBot, чтобы увидеть план дня.</small>
+        </span>
+        <button type="button" onClick={onConnect}>Подключить</button>
+      </div>
+    );
   }
-  return <div className="calendar-events"><div className="calendar-events-title"><CalendarClock size={14} /><span>Google Calendar</span><small>{calendar.error ?? `${calendar.events.length} на сегодня`}</small></div>{calendar.events.length ? calendar.events.map((event) => <a key={event.id} href={event.htmlLink} target="_blank" rel="noreferrer" className="calendar-event"><time>{event.isAllDay ? 'Весь день' : new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' }).format(new Date(event.startsAt))}</time><span>{event.title}</span></a>) : <p>На сегодня событий нет.</p>}</div>;
+
+  return (
+    <div className="calendar-events calendar-events-compact">
+      <div className="calendar-events-title calendar-events-header">
+        <div className="calendar-events-heading">
+          <CalendarClock size={16} />
+          <div>
+            <span>Google Calendar</span>
+            <small>MyChatBot</small>
+          </div>
+        </div>
+      </div>
+
+      {calendar.error ? (
+        <div className="calendar-state calendar-state-error">
+          <b>Не удалось загрузить календарь</b>
+          <small>{calendar.error}</small>
+        </div>
+      ) : calendar.events.length === 0 ? (
+        <div className="calendar-state">
+          <span>На сегодня событий нет</span>
+        </div>
+      ) : (
+        <div className="calendar-events-list">
+          {calendar.events.map((event) => (
+            <a
+              key={event.id}
+              href={event.htmlLink ?? undefined}
+              target="_blank"
+              rel="noreferrer"
+              className="calendar-event"
+            >
+              <time>
+                {event.isAllDay
+                  ? 'Весь день'
+                  : new Intl.DateTimeFormat('ru-RU', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }).format(new Date(event.startsAt))}
+              </time>
+              <span>{event.title}</span>
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function WorkspaceNoteComposer({ onCreate }: { onCreate: (text: string) => Promise<void> }) {

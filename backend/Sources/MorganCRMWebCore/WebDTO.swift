@@ -30,6 +30,7 @@ struct ChatDTO: Codable, Identifiable, Sendable {
     let id: String
     let title: String
     let username: String?
+    let avatarFileID: String?
     let preview: String
     let lastMessageAt: Date?
     let unreadCount: Int
@@ -62,11 +63,13 @@ struct ChatDTO: Codable, Identifiable, Sendable {
     let hasNote: Bool
     let hasNextAction: Bool
     let hasOpenTask: Bool
+    let hasScheduledMessages: Bool
 
     init(telegram: TelegramChat?, crm: CRMChatRecord, hasOpenTask: Bool = false) {
         id = String(crm.telegramID)
         title = telegram?.title ?? crm.title
         username = telegram?.username ?? crm.username
+        avatarFileID = telegram?.avatarFileID.map(String.init)
         preview = telegram?.lastMessagePreview.isEmpty == false ? telegram!.lastMessagePreview : crm.preview
         lastMessageAt = telegram?.lastMessageAt ?? crm.lastMessageAt
         unreadCount = telegram?.unreadCount ?? crm.unreadCount
@@ -98,6 +101,7 @@ struct ChatDTO: Codable, Identifiable, Sendable {
         hasNextAction = crm.nextAction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             || crm.nextActionDueAt != nil
         self.hasOpenTask = hasOpenTask
+        hasScheduledMessages = telegram?.hasScheduledMessages ?? false
     }
 }
 
@@ -117,6 +121,14 @@ struct ChatDetailsDTO: Codable, Sendable {
     let canSendMessages: Bool
     let canReactToMessages: Bool?
     let availableReactions: [String]
+}
+
+struct ChatParticipantDTO: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let username: String?
+    let avatarFileID: String?
+    let isBot: Bool
 }
 
 // MARK: - Сообщения
@@ -312,6 +324,40 @@ struct TaskDTO: Codable, Identifiable, Sendable {
     }
 }
 
+struct ClientAccessDTO: Codable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let login: String
+    let url: String
+    let note: String
+    let hasPassword: Bool
+
+    init(_ record: CRMClientAccessRecord, hasPassword: Bool) {
+        id = record.id
+        title = record.title
+        login = record.login
+        url = record.url
+        note = record.note
+        self.hasPassword = hasPassword
+    }
+}
+
+struct UsefulLinkDTO: Codable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let url: String
+
+    init(_ record: CRMUsefulLinkRecord) {
+        id = record.id
+        title = record.title
+        url = record.url
+    }
+}
+
+struct SecretValueDTO: Codable, Sendable {
+    let value: String
+}
+
 // MARK: - Фокус
 
 struct FocusAttentionDTO: Codable, Identifiable, Sendable {
@@ -362,6 +408,28 @@ struct FocusNoteInput: Decodable, Sendable {
     let text: String
 }
 
+struct ClientAccessInput: Decodable, Sendable {
+    var title: String?
+    var login: String?
+    var password: String?
+    var clearPassword: Bool?
+    var url: String?
+    var note: String?
+}
+
+struct UsefulLinkInput: Decodable, Sendable {
+    var title: String?
+    var url: String?
+}
+
+struct ScheduledMessageDTO: Codable, Identifiable, Sendable {
+    let id: String
+    let chatID: String
+    let chatTitle: String
+    let text: String
+    let scheduledFor: Date
+}
+
 struct FocusDTO: Codable, Sendable {
     let unreadCount: Int
     let workingChats: Int
@@ -374,6 +442,7 @@ struct FocusDTO: Codable, Sendable {
     let workspaceNotes: [FocusNoteDTO]
     let todayTasks: [TaskDTO]
     let openTasks: [TaskDTO]
+    let scheduledMessages: [ScheduledMessageDTO]
 }
 
 // MARK: - Входные данные
@@ -460,6 +529,10 @@ struct SendMediaInput: Decodable, Sendable {
 
 struct EditMessageInput: Decodable, Sendable {
     let text: String
+}
+
+struct EditScheduledMessageInput: Decodable, Sendable {
+    let scheduledFor: String
 }
 
 struct DeleteMessageInput: Decodable, Sendable {

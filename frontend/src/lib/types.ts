@@ -71,6 +71,7 @@ export type Chat = {
   id: string;
   title: string;
   username?: string;
+  avatarFileID?: string;
   preview: string;
   lastMessageAt?: DateValue;
   unreadCount: number;
@@ -101,6 +102,7 @@ export type Chat = {
   hasNote: boolean;
   hasNextAction: boolean;
   hasOpenTask: boolean;
+  hasScheduledMessages: boolean;
 };
 
 export type ChatDetails = {
@@ -114,6 +116,14 @@ export type ChatDetails = {
   canSendMessages: boolean;
   canReactToMessages?: boolean;
   availableReactions: string[];
+};
+
+export type ChatParticipant = {
+  id: string;
+  name: string;
+  username?: string;
+  avatarFileID?: string;
+  isBot: boolean;
 };
 
 export type Media = {
@@ -172,6 +182,27 @@ export type CRMTask = {
   chatTitle?: string;
 };
 
+export type ClientAccess = {
+  id: string;
+  title: string;
+  login: string;
+  url: string;
+  note: string;
+  hasPassword: boolean;
+};
+
+export type ClientAccessInput = {
+  title?: string;
+  login?: string;
+  password?: string;
+  clearPassword?: boolean;
+  url?: string;
+  note?: string;
+};
+
+export type UsefulLink = { id: string; title: string; url: string };
+export type UsefulLinkInput = { title?: string; url?: string };
+
 export type ChatContext = {
   chat: Chat;
   catalog: CRMCatalog;
@@ -196,6 +227,14 @@ export type GoogleCalendarSnapshot = { configured: boolean; connected: boolean; 
 export type MeetingLinkSettings = { primaryMeetURL: string };
 export type GoogleCalendarSettings = { clientID: string; clientSecret: string; redirectURI?: string };
 
+export type FocusScheduledMessage = {
+  id: string;
+  chatID: string;
+  chatTitle: string;
+  text: string;
+  scheduledFor: DateValue;
+};
+
 export type FocusData = {
   unreadCount: number;
   workingChats: number;
@@ -208,6 +247,7 @@ export type FocusData = {
   workspaceNotes: FocusNote[];
   todayTasks: CRMTask[];
   openTasks: CRMTask[];
+  scheduledMessages: FocusScheduledMessage[];
 };
 
 export type ServerEvent = {

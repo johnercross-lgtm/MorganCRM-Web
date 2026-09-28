@@ -6,7 +6,7 @@ import {
   Folder, FolderPlus, Hash, Pin, PinOff, Plus, SlidersHorizontal, Undo2,
 } from 'lucide-react';
 import { MenuHeading, MenuItem, MenuSeparator } from './ui/Menu';
-import { PRIORITY_TITLES, statusChoices, folderTree } from '@/lib/crm';
+import { PRIORITY_TITLES, statusChoices, folderTree, vocabularyTitle } from '@/lib/crm';
 import type { Chat, CRMCatalog, CRMPriority, CRMVisibility } from '@/lib/types';
 
 export type ChatActions = {
@@ -190,7 +190,7 @@ function VocabularyPicker({ kind, chat, catalog, onToggle }: {
         return (
           <MenuItem
             key={entry.id}
-            label={entry.title}
+            label={kind === 'tags' ? vocabularyTitle(entry.title) : entry.title}
             icon={<span className={`dot tone-${entry.color} ${chosen ? 'chosen' : ''}`} />}
             onClick={() => onToggle(chosen ? assigned.filter((id) => id !== entry.id) : [...assigned, entry.id])}
           />

@@ -42,6 +42,18 @@ enum KeychainStore {
         }
     }
 
+    static func delete(_ account: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.operationFailed(status)
+        }
+    }
+
     static func databaseKey() throws -> String {
         if let existing = try read("tdlib.database-key") { return existing }
         var generator = SystemRandomNumberGenerator()

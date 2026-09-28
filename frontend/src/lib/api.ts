@@ -1,6 +1,6 @@
 import type {
-  Authorization, Chat, ChatContext, ChatDetails, CRMCatalog, CRMTask,
-  FocusData, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent,
+  Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask,
+  FocusData, FocusScheduledMessage, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -32,10 +32,19 @@ export const api = {
   catalog: () => request<CRMCatalog>('/catalog'),
 
   openChat: (chatID: string) => request<MessagePage>(`/chats/${id(chatID)}/open`, { method: 'POST' }),
+  closeChat: (chatID: string) => request<{ status: string }>(`/chats/${id(chatID)}/close`, { method: 'POST' }),
   history: (chatID: string, cursor: string, direction: 'older' | 'newer') =>
     request<MessagePage>(`/chats/${id(chatID)}/messages?${direction === 'older' ? 'before' : 'after'}=${id(cursor)}`),
   context: (chatID: string) => request<ChatContext>(`/chats/${id(chatID)}`),
   details: (chatID: string) => request<ChatDetails>(`/chats/${id(chatID)}/details`),
+  participants: (chatID: string) => request<ChatParticipant[]>(`/chats/${id(chatID)}/participants`),
+  scheduledMessages: (chatID: string) =>
+    request<FocusScheduledMessage[]>(`/chats/${id(chatID)}/scheduled-messages`),
+  editScheduledMessageTime: (chatID: string, messageID: string, scheduledFor: string) =>
+    request<{ status: string }>(
+      `/chats/${id(chatID)}/scheduled-messages/${id(messageID)}`,
+      { method: 'PATCH', body: JSON.stringify({ scheduledFor }) }
+    ),
 
   sendMessage: (chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string) =>
     request<Message>(`/chats/${id(chatID)}/messages`, { method: 'POST', body: JSON.stringify({ text, replyToMessageID, scheduledFor }) }),
@@ -91,6 +100,21 @@ export const api = {
   updateTask: (taskID: string, body: Record<string, unknown> = { toggle: true }) =>
     request<CRMTask>(`/tasks/${id(taskID)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteTask: (taskID: string) => request<{ status: string }>(`/tasks/${id(taskID)}`, { method: 'DELETE' }),
+
+  clientAccesses: (chatID: string) => request<ClientAccess[]>(`/chats/${id(chatID)}/accesses`),
+  createClientAccess: (chatID: string, input: ClientAccessInput) =>
+    request<ClientAccess>(`/chats/${id(chatID)}/accesses`, { method: 'POST', body: JSON.stringify(input) }),
+  updateClientAccess: (accessID: string, input: ClientAccessInput) =>
+    request<ClientAccess>(`/accesses/${id(accessID)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  clientAccessPassword: (accessID: string) => request<{ value: string }>(`/accesses/${id(accessID)}/password`),
+  deleteClientAccess: (accessID: string) => request<{ status: string }>(`/accesses/${id(accessID)}`, { method: 'DELETE' }),
+
+  usefulLinks: (chatID: string) => request<UsefulLink[]>(`/chats/${id(chatID)}/links`),
+  createUsefulLink: (chatID: string, input: UsefulLinkInput) =>
+    request<UsefulLink>(`/chats/${id(chatID)}/links`, { method: 'POST', body: JSON.stringify(input) }),
+  updateUsefulLink: (linkID: string, input: UsefulLinkInput) =>
+    request<UsefulLink>(`/links/${id(linkID)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteUsefulLink: (linkID: string) => request<{ status: string }>(`/links/${id(linkID)}`, { method: 'DELETE' }),
 
   focus: () => request<FocusData>('/focus'),
   googleCalendar: () => request<GoogleCalendarSnapshot>('/calendar/google'),

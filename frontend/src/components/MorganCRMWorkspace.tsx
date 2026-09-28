@@ -2,14 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, Clock3, CircleHelp, Crosshair, Folder, House, Inbox, LoaderCircle, MessagesSquare, Moon, Settings, SlidersHorizontal, Sun,
+  Archive, Clock3, CircleHelp, Crosshair, Folder, House, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, Settings, SlidersHorizontal, Sun,
 } from 'lucide-react';
 import { AuthScreen } from './AuthScreen';
 import { CRMInspector } from './CRMInspector';
 import { FocusDashboard } from './FocusDashboard';
+import { InstagramFormatter } from './InstagramFormatter';
 import { MessageTimeline } from './MessageTimeline';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
+import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
 import type { ChatActions } from './ChatMenu';
 import { api, subscribeToEvents } from '@/lib/api';
 import { markMessageFailed, mergeMessagePage, reconcileLiveMessage, removeMessages, upsertLiveMessage } from '@/lib/history';
@@ -26,6 +28,7 @@ export function MorganCRMWorkspace() {
   const [authorization, setAuthorization] = useState<Authorization>();
   const [catalog, setCatalog] = useState<CRMCatalog>(EMPTY_CATALOG);
   const [chats, setChats] = useState<Chat[]>([]);
+  const [allChats, setAllChats] = useState<Chat[]>([]);
   const [chatsLoading, setChatsLoading] = useState(false);
   const [messages, setMessages] = useState<Record<string, MessagePage>>({});
   const [contexts, setContexts] = useState<Record<string, ChatContext>>({});
@@ -35,9 +38,13 @@ export function MorganCRMWorkspace() {
   const [googleCalendar, setGoogleCalendar] = useState<GoogleCalendarSnapshot>();
   const [meetingLink, setMeetingLink] = useState<MeetingLinkSettings>();
   const [activeChatID, setActiveChatID] = useState<string>();
+  const [quickChatID, setQuickChatID] = useState<string>();
   const [lane, setLane] = useState('all');
   const [sidebarAspect, setSidebarAspect] = useState<SidebarAspect>('chats');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [instagramOpen, setInstagramOpen] = useState(false);
+  const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
+  const [targetMessageID, setTargetMessageID] = useState<string>();
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [search, setSearch] = useState('');
   const [serverError, setServerError] = useState('');
@@ -71,8 +78,13 @@ export function MorganCRMWorkspace() {
   const reloadChats = useCallback(async (nextLane: string, query: string) => {
     setChatsLoading(true);
     try {
-      const [nextChats, nextCatalog] = await Promise.all([api.chats(nextLane, query), api.catalog()]);
+      const [nextChats, workspaceChats, nextCatalog] = await Promise.all([
+        api.chats(nextLane, query),
+        query ? Promise.resolve(undefined) : api.chats('crm'),
+        api.catalog(),
+      ]);
       setChats(nextChats);
+      if (workspaceChats) setAllChats(workspaceChats);
       setCatalog(nextCatalog);
       setServerError('');
     } catch (error) {
@@ -141,6 +153,19 @@ export function MorganCRMWorkspace() {
     return () => window.clearTimeout(timer);
   }, [isReady, lane, search, reloadChats]);
 
+  useEffect(() => {
+    if (!activeChatID) return undefined;
+    const chatID = activeChatID;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') void api.closeChat(chatID).catch(() => undefined);
+      else void api.openChat(chatID).then((page) => {
+        setMessages((current) => ({ ...current, [chatID]: mergeMessagePage(current[chatID], page, 'replace') }));
+      }).catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [activeChatID]);
+
   eventRef.current = (event) => {
     if (event.type === 'authorization.updated') {
       void api.status().then((status) => {
@@ -178,6 +203,7 @@ export function MorganCRMWorkspace() {
         // A chat this destination does not hold must not appear in it just
         // because Telegram sent an update about it.
         : current));
+      setAllChats((current) => (current.some((chat) => chat.id === incoming.id) ? upsertChat(current, incoming) : current));
       setContexts((current) => {
         const existing = current[incoming.id];
         return existing ? { ...current, [incoming.id]: { ...existing, chat: incoming } } : current;
@@ -188,6 +214,9 @@ export function MorganCRMWorkspace() {
       const message = event.message;
       applyLiveMessage(message, event);
       setChats((current) => current.map((chat) => (chat.id === message.chatID
+        ? { ...chat, preview: message.text || message.media?.name || chat.preview, lastMessageAt: message.date }
+        : chat)));
+      setAllChats((current) => current.map((chat) => (chat.id === message.chatID
         ? { ...chat, preview: message.text || message.media?.name || chat.preview, lastMessageAt: message.date }
         : chat)));
     } else if ((event.type === 'message.updated' || event.type === 'message.failed') && event.message) {
@@ -201,6 +230,7 @@ export function MorganCRMWorkspace() {
       }));
     } else if (event.type === 'unread.updated' && event.chatID && typeof event.unreadCount === 'number') {
       setChats((current) => current.map((chat) => (chat.id === event.chatID ? { ...chat, unreadCount: event.unreadCount! } : chat)));
+      setAllChats((current) => current.map((chat) => (chat.id === event.chatID ? { ...chat, unreadCount: event.unreadCount! } : chat)));
     }
   };
 
@@ -260,8 +290,11 @@ export function MorganCRMWorkspace() {
     return promise;
   }, []);
 
-  const openChat = useCallback((chatID: string) => {
+  const openChat = useCallback((chatID: string, messageID?: string) => {
+    setCommandMode(undefined);
+    setInstagramOpen(false);
     setSettingsOpen(false);
+    setTargetMessageID(messageID);
     setActiveChatID(chatID);
     setServerError('');
     void ensureOpen(chatID);
@@ -273,6 +306,64 @@ export function MorganCRMWorkspace() {
       setServerError(error instanceof Error ? error.message : 'Не удалось загрузить карточку клиента.');
     });
   }, [ensureOpen]);
+
+  const openQuickChat = useCallback((chatID: string) => {
+    setQuickChatID((current) => {
+      if (current && current !== chatID) {
+        void api.closeChat(current).catch(() => undefined);
+      }
+      return chatID;
+    });
+
+    setServerError('');
+    void ensureOpen(chatID);
+
+    void api.context(chatID).then((context) => {
+      setContexts((current) => ({
+        ...current,
+        [chatID]: context,
+      }));
+
+      setCatalog(context.catalog);
+
+      if (context.details) {
+        setDetails((current) => ({
+          ...current,
+          [chatID]: context.details!,
+        }));
+      }
+    }).catch((error) => {
+      setServerError(
+        error instanceof Error
+          ? error.message
+          : 'Не удалось загрузить диалог.',
+      );
+    });
+  }, [ensureOpen]);
+
+  const closeQuickChat = useCallback(() => {
+    setQuickChatID((current) => {
+      if (current) {
+        void api.closeChat(current).catch(() => undefined);
+      }
+      return undefined;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!quickChatID) return undefined;
+
+    const handleQuickChatKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeQuickChat();
+    };
+
+    window.addEventListener('keydown', handleQuickChatKeyDown);
+
+    return () => {
+      window.removeEventListener('keydown', handleQuickChatKeyDown);
+    };
+  }, [quickChatID, closeQuickChat]);
+
 
   const handlePage = useCallback((chatID: string, page: MessagePage, direction: 'replace' | 'older' | 'newer') => {
     setMessages((current) => ({ ...current, [chatID]: mergeMessagePage(current[chatID], page, direction) }));
@@ -359,6 +450,7 @@ export function MorganCRMWorkspace() {
       setContexts((current) => ({ ...current, [chatID]: updated }));
       setCatalog(updated.catalog);
       setChats((current) => (current.some((chat) => chat.id === chatID) ? upsertChat(current, updated.chat) : current));
+      setAllChats((current) => (current.some((chat) => chat.id === chatID) ? upsertChat(current, updated.chat) : current));
       scheduleWorkspaceRefresh();
     },
     setVisibility: async (chatIDs, visibility) => {
@@ -374,11 +466,14 @@ export function MorganCRMWorkspace() {
   const catalogActions: CatalogActions = useMemo(() => {
     const apply = async (work: Promise<CRMCatalog>) => {
       try {
-        setCatalog(await work);
+        const nextCatalog = await work;
+        setCatalog(nextCatalog);
         await reloadChats(laneRef.current, searchRef.current);
         reloadFocus();
+        return nextCatalog;
       } catch (error) {
         setServerError(error instanceof Error ? error.message : 'Не удалось сохранить изменение каталога.');
+        throw error;
       }
     };
     return {
@@ -443,11 +538,14 @@ export function MorganCRMWorkspace() {
   }, [reloadFocus]);
 
   const selectLane = useCallback((next: string) => {
+    if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
+    setInstagramOpen(false);
     setSettingsOpen(false);
+    setActiveChatID(undefined);
+    setTargetMessageID(undefined);
     setLane(next);
     if (next === 'focus') {
       setSidebarAspect('focus');
-      setActiveChatID(undefined);
     } else if (next.startsWith('folder:')) {
       setSidebarAspect('projects');
     } else if (/^(status|tag|label):/.test(next)) {
@@ -457,22 +555,30 @@ export function MorganCRMWorkspace() {
     } else {
       setSidebarAspect('chats');
     }
-  }, []);
+  }, [activeChatID]);
 
   const selectSidebarAspect = useCallback((next: SidebarAspect) => {
+    if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
+    setInstagramOpen(false);
     setSettingsOpen(false);
+    setActiveChatID(undefined);
+    setTargetMessageID(undefined);
     setSidebarAspect(next);
     if (next === 'focus') {
       setLane('focus');
-      setActiveChatID(undefined);
       return;
     }
     if (next === 'chats') setLane('all');
     if (next === 'projects' || next === 'statuses' || next === 'triage') setLane('all');
-  }, []);
+  }, [activeChatID]);
 
   const activeChat = contexts[activeChatID ?? '']?.chat ?? chats.find((chat) => chat.id === activeChatID);
   const activeContext = contexts[activeChatID ?? ''];
+
+  const quickChat =
+    contexts[quickChatID ?? '']?.chat
+    ?? allChats.find((chat) => chat.id === quickChatID)
+    ?? focus?.todayChats.find((chat) => chat.id === quickChatID);
 
   if (!authorization) {
     return (
@@ -486,10 +592,10 @@ export function MorganCRMWorkspace() {
   }
   if (!isReady) return <AuthScreen status={authorization} onStatus={setAuthorization} />;
 
-  const showFocus = lane === 'focus' && !activeChat && !settingsOpen;
+  const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen;
 
   return (
-    <div className={`app-shell ${showFocus || settingsOpen ? 'focus-workspace' : ''}`}>
+    <div className={`app-shell ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация">
         <button className="rail-logo" aria-label="Чаты" title="Чаты" onClick={() => selectSidebarAspect('chats')}><House size={18} /></button>
         <div className="rail-group">
@@ -500,12 +606,13 @@ export function MorganCRMWorkspace() {
           <RailButton title="Проекты" active={sidebarAspect === 'projects'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
           <RailButton title="Статусы и метки" active={sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('statuses')}><SlidersHorizontal size={19} /></RailButton>
           <RailButton title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
+          <RailButton title="Instagram Formatter" active={instagramOpen} onClick={() => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); }}><ImagePlus size={19} /></RailButton>
         </div>
         <div className="rail-bottom">
           <RailButton title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'} active={false} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </RailButton>
-          <RailButton title="Настройки" active={settingsOpen} onClick={() => { setSettingsOpen(true); setActiveChatID(undefined); }}><Settings size={18} /></RailButton>
+          <RailButton title="Настройки" active={settingsOpen} onClick={() => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setSettingsOpen(true); setActiveChatID(undefined); }}><Settings size={18} /></RailButton>
           <button className="rail-button" aria-label="Справка" title="Правый клик по чату, папке или сообщению открывает действия">
             <CircleHelp size={18} />
           </button>
@@ -517,6 +624,7 @@ export function MorganCRMWorkspace() {
 
       <WorkspaceSidebar
         chats={chats}
+        allChats={allChats}
         catalog={catalog}
         activeChatID={activeChatID}
         lane={lane}
@@ -531,6 +639,8 @@ export function MorganCRMWorkspace() {
         onAspect={selectSidebarAspect}
         onSearch={setSearch}
         onOpenChat={(chat) => openChat(chat.id)}
+        onOpenGlobalSearch={() => setCommandMode('search')}
+        onNewChat={() => setCommandMode('new-chat')}
       />
 
       <div className="main-pane">
@@ -542,19 +652,24 @@ export function MorganCRMWorkspace() {
             onSaveCalendar={async (settings) => { setGoogleCalendar(await api.configureGoogleCalendar(settings)); }}
             onConnectCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
           />
+        ) : instagramOpen ? (
+          <InstagramFormatter />
         ) : activeChat ? (
           <MessageTimeline
             key={activeChat.id}
             chat={activeChat}
-            chatChoices={chats}
+            chatChoices={allChats}
             catalog={catalog}
             details={details[activeChat.id]}
             typing={typing[activeChat.id]}
             chatActions={chatActions}
             page={messages[activeChat.id]}
+            initialTargetMessageID={targetMessageID}
             onEnsureOpen={ensureOpen}
             onPage={(page, direction) => handlePage(activeChat.id, page, direction)}
-            onSend={(text, replyTo) => handleSend(activeChat.id, text, replyTo)}
+            onSend={(text, replyTo, scheduledFor) =>
+              handleSend(activeChat.id, text, replyTo, scheduledFor)
+            }
             onRetry={(messageID) => retryMessage(activeChat.id, messageID)}
             onSendToChat={handleSend}
             onSendMedia={(file, caption, replyTo) => handleSendMedia(activeChat.id, file, caption, replyTo)}
@@ -569,6 +684,7 @@ export function MorganCRMWorkspace() {
             calendar={googleCalendar}
             catalog={catalog}
             onOpenChat={openChat}
+            onOpenQuickChat={openQuickChat}
             onOpenFolder={(folderID) => selectLane(`folder:${folderID}`)}
             onToggleTask={(task) => void toggleTask(task)}
             onCreateWorkspaceNote={createFocusNote}
@@ -593,17 +709,107 @@ export function MorganCRMWorkspace() {
         )}
       </div>
 
-      {!showFocus && !settingsOpen && <CRMInspector
+      {quickChatID && quickChat && (
+        <div
+          className="quick-chat-backdrop"
+          role="presentation"
+          onMouseDown={closeQuickChat}
+        >
+          <section
+            className="quick-chat-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Диалог с ${quickChat.title}`}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="quick-chat-toolbar">
+              <span>Быстрый чат</span>
+
+              <button
+                type="button"
+                aria-label="Закрыть быстрый чат"
+                title="Закрыть"
+                onClick={closeQuickChat}
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="quick-chat-content">
+              <MessageTimeline
+                key={`quick-${quickChat.id}`}
+                chat={quickChat}
+                chatChoices={allChats}
+                catalog={catalog}
+                details={details[quickChat.id]}
+                typing={typing[quickChat.id]}
+                chatActions={chatActions}
+                page={messages[quickChat.id]}
+                onEnsureOpen={ensureOpen}
+                onPage={(page, direction) =>
+                  handlePage(quickChat.id, page, direction)
+                }
+                onSend={(text, replyTo, scheduledFor) =>
+                  handleSend(quickChat.id, text, replyTo, scheduledFor)
+                }
+                onRetry={(messageID) =>
+                  retryMessage(quickChat.id, messageID)
+                }
+                onSendToChat={handleSend}
+                onSendMedia={(file, caption, replyTo) =>
+                  handleSendMedia(
+                    quickChat.id,
+                    file,
+                    caption,
+                    replyTo,
+                  )
+                }
+                primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
+                onSaveMeetingLink={async (url) => {
+                  setMeetingLink(
+                    await api.configureMeetingLink(url),
+                  );
+                }}
+                onReaction={async (
+                  messageID,
+                  emoji,
+                  isChosen,
+                ) => {
+                  await api.reaction(
+                    quickChat.id,
+                    messageID,
+                    emoji,
+                    isChosen,
+                  );
+                }}
+                viewportMemory={viewportMemory.current}
+              />
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && <CRMInspector
         context={activeContext}
         actions={chatActions}
+        catalogActions={catalogActions}
         onAddTask={(title) => (activeChatID ? addTask(activeChatID, title) : Promise.resolve())}
         onToggleTask={toggleTask}
         onDeleteTask={deleteTask}
-        chatChoices={chats}
+        chatChoices={allChats}
         primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
         onSendMeeting={(chatID, text, scheduledFor) => handleSend(chatID, text, undefined, scheduledFor)}
         onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
       />}
+      {commandMode && (
+        <WorkspaceCommandOverlay
+          mode={commandMode}
+          chats={allChats}
+          pages={messages}
+          onClose={() => setCommandMode(undefined)}
+          onOpenChat={openChat}
+        />
+      )}
     </div>
   );
 }

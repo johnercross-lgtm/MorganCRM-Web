@@ -9,25 +9,26 @@ import {
 import { ChatRow } from './ChatRow';
 import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
-import { COLOR_TOKENS, folderTree } from '@/lib/crm';
+import { COLOR_TOKENS, folderTree, vocabularyTitle } from '@/lib/crm';
 import type { Chat, ColorToken, CRMCatalog, CRMFolder, CRMStatus, CRMVocabulary } from '@/lib/types';
 
 export type CatalogActions = {
-  createFolder: (title: string, parentID?: string) => Promise<void>;
-  updateFolder: (folderID: string, body: Record<string, unknown>) => Promise<void>;
-  deleteFolder: (folderID: string) => Promise<void>;
-  createStatus: (title: string) => Promise<void>;
-  updateStatus: (statusID: string, body: Record<string, unknown>) => Promise<void>;
-  deleteStatus: (statusID: string) => Promise<void>;
-  createVocabulary: (kind: 'tags' | 'labels', title: string) => Promise<void>;
-  updateVocabulary: (kind: 'tags' | 'labels', entryID: string, body: Record<string, unknown>) => Promise<void>;
-  deleteVocabulary: (kind: 'tags' | 'labels', entryID: string) => Promise<void>;
+  createFolder: (title: string, parentID?: string) => Promise<CRMCatalog>;
+  updateFolder: (folderID: string, body: Record<string, unknown>) => Promise<CRMCatalog>;
+  deleteFolder: (folderID: string) => Promise<CRMCatalog>;
+  createStatus: (title: string) => Promise<CRMCatalog>;
+  updateStatus: (statusID: string, body: Record<string, unknown>) => Promise<CRMCatalog>;
+  deleteStatus: (statusID: string) => Promise<CRMCatalog>;
+  createVocabulary: (kind: 'tags' | 'labels', title: string) => Promise<CRMCatalog>;
+  updateVocabulary: (kind: 'tags' | 'labels', entryID: string, body: Record<string, unknown>) => Promise<CRMCatalog>;
+  deleteVocabulary: (kind: 'tags' | 'labels', entryID: string) => Promise<CRMCatalog>;
 };
 
 export type SidebarAspect = 'focus' | 'chats' | 'projects' | 'statuses' | 'triage';
 
 type Props = {
   chats: Chat[];
+  allChats?: Chat[];
   catalog: CRMCatalog;
   activeChatID?: string;
   lane: string;
@@ -42,6 +43,8 @@ type Props = {
   onAspect?: (aspect: SidebarAspect) => void;
   onSearch: (value: string) => void;
   onOpenChat: (chat: Chat) => void;
+  onOpenGlobalSearch?: () => void;
+  onNewChat?: () => void;
 };
 
 const COLLAPSED_KEY = 'morgancrm.sidebar.collapsedFolders';
@@ -50,6 +53,7 @@ export function WorkspaceSidebar(props: Props) {
   const { chats, catalog, lane, search, connected, chatsLoading, onLane, onSearch } = props;
   const aspect = props.aspect ?? 'chats';
   const searchInput = useRef<HTMLInputElement>(null);
+  const notifications = useAnchoredMenu();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState<{ kind: 'folder' | 'status' | 'tags' | 'labels'; parentID?: string }>();
 
@@ -68,6 +72,8 @@ export function WorkspaceSidebar(props: Props) {
   const tree = useMemo(() => folderTree(catalog.folders, collapsed), [catalog.folders, collapsed]);
   const visibleStatuses = useMemo(() => catalog.statuses.filter((status) => !status.isHidden), [catalog.statuses]);
   const lanes = catalog.lanes;
+  const unreadChats = useMemo(() => (props.allChats ?? chats).filter((chat) => chat.unreadCount > 0), [props.allChats, chats]);
+  const unreadTotal = unreadChats.reduce((total, chat) => total + chat.unreadCount, 0);
   const isScopedLane = /^(folder|status|tag|label):/.test(lane) || lane === 'unsorted' || lane === 'excluded';
   const goToAspect = (next: SidebarAspect) => props.onAspect?.(next);
 
@@ -76,14 +82,35 @@ export function WorkspaceSidebar(props: Props) {
       <div className="brand-row">
         <div className="wordmark">MORGAN <span>CRM</span></div>
         <div className="brand-actions">
-          <button className="icon-button muted" aria-label="Уведомления" title="Уведомления"><Bell size={16} /></button>
+          <button
+            className="icon-button muted notification-button"
+            aria-label={`Уведомления${unreadTotal ? `: ${unreadTotal}` : ''}`}
+            title="Непрочитанные сообщения"
+            onClick={(event) => notifications.openBelow(event.currentTarget)}
+          ><Bell size={16} />{unreadTotal > 0 && <span>{unreadTotal > 99 ? '99+' : unreadTotal}</span>}</button>
           <button
             className="icon-button muted"
-            aria-label="Поиск по чатам"
-            title="Поиск по чатам"
-            onClick={() => searchInput.current?.focus()}
+            aria-label="Глобальный поиск"
+            title="Глобальный поиск"
+            onClick={() => props.onOpenGlobalSearch?.()}
           ><Search size={16} /></button>
         </div>
+        {notifications.at && (
+          <FloatingPanel at={notifications.at} onClose={notifications.close} align="end" className="notifications-panel">
+            <div className="menu-panel">
+              <MenuHeading>{unreadTotal ? `Непрочитанные · ${unreadTotal}` : 'Уведомления'}</MenuHeading>
+              {unreadChats.length === 0 ? <div className="menu-empty">Новых сообщений нет</div> : unreadChats.slice(0, 12).map((chat) => (
+                <MenuItem
+                  key={chat.id}
+                  label={`${chat.title} · ${chat.unreadCount}`}
+                  icon={<span className="notification-dot" />}
+                  hint={chat.preview}
+                  onClick={() => { props.onOpenChat(chat); notifications.close(); }}
+                />
+              ))}
+            </div>
+          </FloatingPanel>
+        )}
       </div>
 
       <div className="workspace-context">
@@ -104,7 +131,7 @@ export function WorkspaceSidebar(props: Props) {
             {...props}
             searchInput={searchInput}
             title={laneHeading(lane, catalog)}
-            onNewChat={() => { onLane('all'); window.requestAnimationFrame(() => searchInput.current?.focus()); }}
+            onNewChat={props.onNewChat}
           />
         )}
 
@@ -571,7 +598,7 @@ function VocabularyRow({ kind, entry, lane, actions, onLane }: {
     return (
       <div className="tree-row-editing">
         <InlineTextForm
-          initialValue={entry.title}
+          initialValue={kind === 'tags' ? vocabularyTitle(entry.title) : entry.title}
           placeholder="Название"
           submitLabel="Сохранить"
           onSubmit={(value) => { void actions.updateVocabulary(kind, entry.id, { title: value }); setRenaming(false); }}
@@ -587,7 +614,7 @@ function VocabularyRow({ kind, entry, lane, actions, onLane }: {
         <span className="tree-twisty" />
         <button type="button" className="tree-main" onClick={() => onLane(laneID)} onContextMenu={menu.openFromEvent}>
           {kind === 'tags' ? <Hash size={13} className={`tone-text-${entry.color}`} /> : <Bookmark size={13} className={`tone-text-${entry.color}`} />}
-          <span className="tree-title">{entry.title}</span>
+          <span className="tree-title">{kind === 'tags' ? vocabularyTitle(entry.title) : entry.title}</span>
           {entry.chatCount > 0 && <small>{entry.chatCount}</small>}
         </button>
         <button type="button" className="tree-more" aria-label={`Действия: ${entry.title}`}
@@ -598,7 +625,7 @@ function VocabularyRow({ kind, entry, lane, actions, onLane }: {
       {menu.at && (
         <FloatingPanel at={menu.at} onClose={menu.close}>
           <div className="menu-panel">
-            <MenuHeading>{entry.title}</MenuHeading>
+            <MenuHeading>{kind === 'tags' ? vocabularyTitle(entry.title) : entry.title}</MenuHeading>
             <MenuItem label="Переименовать" icon={<Pencil size={13} />} onClick={() => { setRenaming(true); menu.close(); }} />
             <MenuSeparator />
             <ColorRow current={entry.color} onPick={(color) => { void actions.updateVocabulary(kind, entry.id, { color }); menu.close(); }} />

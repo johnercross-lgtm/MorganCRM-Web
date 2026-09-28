@@ -24,6 +24,16 @@ struct GoogleCalendarSettingsInput: Decodable, Sendable {
     let redirectURI: String?
 }
 
+
+private struct CalendarListResponse: Decodable {
+    let items: [CalendarListItem]
+}
+
+private struct CalendarListItem: Decodable {
+    let id: String
+    let summary: String?
+}
+
 /// Read-only Google Calendar bridge for the daily Focus plan. OAuth secrets and
 /// refresh tokens never enter the browser or CRM SQLite database.
 actor GoogleCalendarService {
@@ -181,11 +191,40 @@ actor GoogleCalendarService {
         return Tokens(accessToken: token.access_token, refreshToken: token.refresh_token ?? previousRefreshToken, expiresAt: Date().addingTimeInterval(token.expires_in))
     }
 
+    private func calendarID(named name: String, accessToken: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "https://www.googleapis.com/calendar/v3/users/me/calendarList")!)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw CalendarError.calendarUnavailable
+        }
+
+        let payload = try JSONDecoder().decode(CalendarListResponse.self, from: data)
+
+        guard let calendar = payload.items.first(where: {
+            ($0.summary ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(name) == .orderedSame
+        }) else {
+            throw CalendarError.calendarUnavailable
+        }
+
+        return calendar.id
+    }
+
     private func todayEvents(accessToken: String) async throws -> [GoogleCalendarEventDTO] {
         let calendar = Calendar.current
         let start = calendar.startOfDay(for: Date())
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        var components = URLComponents(string: "https://www.googleapis.com/calendar/v3/calendars/primary/events")!
+        let calendarID = try await calendarID(named: "MyChatBot", accessToken: accessToken)
+
+        let allowedCalendarIDCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~@"))
+
+        let encodedCalendarID = calendarID.addingPercentEncoding(withAllowedCharacters: allowedCalendarIDCharacters) ?? calendarID
+
+        var components = URLComponents(string: "https://www.googleapis.com/calendar/v3/calendars/\(encodedCalendarID)/events")!
         components.queryItems = [
             URLQueryItem(name: "timeMin", value: ISO8601DateFormatter().string(from: start)),
             URLQueryItem(name: "timeMax", value: ISO8601DateFormatter().string(from: end)),
@@ -225,7 +264,7 @@ actor GoogleCalendarService {
     private func secureState() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        return Data(bytes).base64EncodedString()
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     enum CalendarError: LocalizedError {

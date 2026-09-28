@@ -142,6 +142,12 @@ actor TelegramEngine {
         return await page(chatID)
     }
 
+    func closeChat(_ chatID: Int64) async {
+        guard openChatID == chatID else { return }
+        _ = await request(["@type": "closeChat", "chat_id": chatID])
+        openChatID = nil
+    }
+
     func history(chatID: Int64, cursor: Int64?, direction: String) async throws -> MessagePageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         if histories[chatID]?.didLoadInitialPage != true {
@@ -227,6 +233,11 @@ actor TelegramEngine {
                        "added_sticker_file_ids": [], "duration": 0, "width": 0, "height": 0,
                        "supports_streaming": false],
                        "caption": ["@type": "formattedText", "text": caption, "entities": []]]
+        } else if input.mimeType.lowercased().hasPrefix("audio/") {
+            content = ["@type": "inputMessageVoiceNote", "voice_note": [
+                "@type": "inputVoiceNote", "voice_note": file, "duration": 0, "waveform": ""
+            ], "caption": ["@type": "formattedText", "text": caption, "entities": []],
+            "self_destruct_type": NSNull()]
         } else {
             content = ["@type": "inputMessageDocument", "document": ["@type": "inputDocument", "document": file,
                        "thumbnail": NSNull(), "disable_content_type_detection": false,
@@ -315,10 +326,121 @@ actor TelegramEngine {
         return TaskDTO(task, chatTitle: task.telegramChatID.flatMap { chats[$0]?.title })
     }
 
+    // MARK: - Доступы и полезные ссылки клиента
+
+    func clientAccesses(chatID: Int64) async throws -> [ClientAccessDTO] {
+        try await repository.clientAccesses(telegramID: chatID).map { record in
+            let password = try KeychainStore.read(Self.accessPasswordAccount(record.id))
+            return ClientAccessDTO(record, hasPassword: password?.isEmpty == false)
+        }
+    }
+
+    func createClientAccess(chatID: Int64, input: ClientAccessInput) async throws -> ClientAccessDTO {
+        guard let title = input.title else { throw EngineError.invalidInput }
+        let url = try Self.validWebURL(input.url ?? "", allowEmpty: true)
+        let record = try await repository.createClientAccess(
+            telegramID: chatID, title: title, login: input.login ?? "", url: url, note: input.note ?? ""
+        )
+        do {
+            if let password = input.password, password.isEmpty == false {
+                try KeychainStore.save(password, account: Self.accessPasswordAccount(record.id))
+            }
+        } catch {
+            try? await repository.deleteClientAccess(id: record.id)
+            throw error
+        }
+        return ClientAccessDTO(record, hasPassword: input.password?.isEmpty == false)
+    }
+
+    func updateClientAccess(id: String, input: ClientAccessInput) async throws -> ClientAccessDTO {
+        guard try await repository.clientAccess(id: id) != nil else { throw EngineError.chatNotFound }
+        if input.clearPassword == true {
+            try KeychainStore.delete(Self.accessPasswordAccount(id))
+        } else if let password = input.password, password.isEmpty == false {
+            try KeychainStore.save(password, account: Self.accessPasswordAccount(id))
+        }
+        let url = try input.url.map { try Self.validWebURL($0, allowEmpty: true) }
+        let record = try await repository.updateClientAccess(
+            id: id, title: input.title, login: input.login, url: url, note: input.note
+        )
+        let password = try KeychainStore.read(Self.accessPasswordAccount(id))
+        return ClientAccessDTO(record, hasPassword: password?.isEmpty == false)
+    }
+
+    func clientAccessPassword(id: String) async throws -> SecretValueDTO {
+        guard try await repository.clientAccess(id: id) != nil else { throw EngineError.chatNotFound }
+        return SecretValueDTO(value: try KeychainStore.read(Self.accessPasswordAccount(id)) ?? "")
+    }
+
+    func deleteClientAccess(id: String) async throws {
+        try await repository.deleteClientAccess(id: id)
+        try KeychainStore.delete(Self.accessPasswordAccount(id))
+    }
+
+    func usefulLinks(chatID: Int64) async throws -> [UsefulLinkDTO] {
+        try await repository.usefulLinks(telegramID: chatID).map(UsefulLinkDTO.init)
+    }
+
+    func createUsefulLink(chatID: Int64, input: UsefulLinkInput) async throws -> UsefulLinkDTO {
+        guard let title = input.title, let rawURL = input.url else { throw EngineError.invalidInput }
+        let record = try await repository.createUsefulLink(
+            telegramID: chatID, title: title, url: Self.validWebURL(rawURL, allowEmpty: false)
+        )
+        return UsefulLinkDTO(record)
+    }
+
+    func updateUsefulLink(id: String, input: UsefulLinkInput) async throws -> UsefulLinkDTO {
+        let url = try input.url.map { try Self.validWebURL($0, allowEmpty: false) }
+        return UsefulLinkDTO(try await repository.updateUsefulLink(id: id, title: input.title, url: url))
+    }
+
+    func deleteUsefulLink(id: String) async throws {
+        try await repository.deleteUsefulLink(id: id)
+    }
+
     func deleteTask(id: String) async throws {
         let task = try await repository.task(id: id)
         try await repository.deleteTask(id: id)
         await eventHub.publish(ServerEvent(type: "crm.updated", chatID: task?.telegramChatID.map(String.init)))
+    }
+
+    func scheduledMessages(chatID: Int64, fallbackTitle: String? = nil) async -> [ScheduledMessageDTO] {
+        let response = await request([
+            "@type": "getChatScheduledMessages",
+            "chat_id": chatID
+        ])
+
+        guard response.string(forKey: "@type") == "messages" else {
+            return []
+        }
+
+        let now = Date()
+        let rawMessages = (response.array(forKey: "messages") ?? [])
+            .compactMap { $0 as? [String: Any] }
+
+        let items = rawMessages.compactMap { raw -> ScheduledMessageDTO? in
+            guard let message = TelegramMessage.fromMessageObject(raw),
+                  let scheduledFor = message.scheduledSendDate,
+                  scheduledFor > now
+            else {
+                return nil
+            }
+
+            let trimmedText = message.text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            return ScheduledMessageDTO(
+                id: String(message.id),
+                chatID: String(chatID),
+                chatTitle: chats[chatID]?.title ?? fallbackTitle ?? "Telegram",
+                text: trimmedText.isEmpty ? "Медиа-сообщение" : trimmedText,
+                scheduledFor: scheduledFor
+            )
+        }
+
+        return items.sorted {
+            $0.scheduledFor < $1.scheduledFor
+        }
     }
 
     /// Focus as the native workspace defines it: today's working chats, what
@@ -340,6 +462,29 @@ actor TelegramEngine {
             ChatDTO(telegram: chats[record.telegramID], crm: record,
                     hasOpenTask: openTaskChatIDs.contains(record.telegramID))
         }
+        // Telegram/TDLib remains the single source of truth for scheduled messages.
+        var focusScheduledMessages: [ScheduledMessageDTO] = []
+
+        for record in records {
+            guard record.visibility == "included",
+                  record.isArchived == false,
+                  chats[record.telegramID]?.hasScheduledMessages == true
+            else {
+                continue
+            }
+
+            focusScheduledMessages.append(
+                contentsOf: await scheduledMessages(
+                    chatID: record.telegramID,
+                    fallbackTitle: record.title
+                )
+            )
+        }
+
+        focusScheduledMessages.sort {
+            $0.scheduledFor < $1.scheduledFor
+        }
+
         let pinnedChatIDs = Set(snapshot.pins.filter { $0.kind == .chat }.map(\.objectID))
 
         return FocusDTO(
@@ -364,7 +509,8 @@ actor TelegramEngine {
                 FocusNoteDTO(id: $0.id, kind: "workspace", chatID: nil, chatTitle: nil, text: $0.text, updatedAt: $0.updatedAt)
             },
             todayTasks: snapshot.todayTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) },
-            openTasks: snapshot.openTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) }
+            openTasks: snapshot.openTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) },
+            scheduledMessages: focusScheduledMessages
         )
     }
 
@@ -409,6 +555,13 @@ actor TelegramEngine {
             let didInsert = upsert(message)
             await updateChatSummary(with: message, unreadCount: nil)
             if didInsert { await eventHub.publish(ServerEvent(type: "message.created", chatID: String(message.chatID), message: await messageDTO(message))) }
+            if openChatID == message.chatID, message.isOutgoing == false {
+                let response = await request([
+                    "@type": "viewMessages", "chat_id": message.chatID,
+                    "message_ids": [message.id], "force_read": true
+                ])
+                if response.string(forKey: "@type") != "error" { await refreshChat(message.chatID, unreadCount: 0) }
+            }
         case "updateMessageSendSucceeded":
             guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw) else { return }
             let chatID = message.chatID
@@ -439,11 +592,29 @@ actor TelegramEngine {
             }
         case "updateDeleteMessages":
             guard let chatID = update.int64(forKey: "chat_id") else { return }
+
+            // TDLib can evict messages from its in-memory cache without
+            // deleting them from Telegram. Never treat that as a real delete.
+            let fromCache = update.bool(forKey: "from_cache") ?? false
+            let isPermanent = update.bool(forKey: "is_permanent") ?? false
+
+            if fromCache && !isPermanent {
+                return
+            }
+
             let ids = Set((update.array(forKey: "message_ids") ?? []).compactMap(Self.int64Value))
             var history = histories[chatID] ?? ChatHistory()
             _ = history.remove(ids: ids)
             histories[chatID] = history
-            for id in ids { await eventHub.publish(ServerEvent(type: "message.deleted", chatID: String(chatID), messageID: String(id))) }
+            for id in ids {
+                await eventHub.publish(
+                    ServerEvent(
+                        type: "message.deleted",
+                        chatID: String(chatID),
+                        messageID: String(id)
+                    )
+                )
+            }
         case "updateChatReadInbox":
             guard let chatID = update.int64(forKey: "chat_id"), let count = update.int(forKey: "unread_count") else { return }
             await refreshChat(chatID, unreadCount: count)
@@ -451,6 +622,18 @@ actor TelegramEngine {
             if let chatID = update.int64(forKey: "chat_id"), let id = update.int64(forKey: "last_read_outbox_message_id") {
                 lastReadOutboxID[chatID] = id
             }
+        case "updateChatHasScheduledMessages":
+            guard let chatID = update.int64(forKey: "chat_id") else { return }
+
+            await refreshChat(chatID, unreadCount: nil)
+
+            await eventHub.publish(
+                ServerEvent(
+                    type: "crm.updated",
+                    chatID: String(chatID)
+                )
+            )
+
         case "updateChatTitle", "updateChatLastMessage", "updateChatPosition", "updateChatPermissions", "updateChatAvailableReactions":
             guard let chatID = update.int64(forKey: "chat_id") else { return }
             await refreshChat(chatID, unreadCount: nil)
@@ -886,6 +1069,18 @@ actor TelegramEngine {
         return response
     }
 
+    private static func accessPasswordAccount(_ id: String) -> String { "crm.client-access.\(id).password" }
+
+    private static func validWebURL(_ raw: String, allowEmpty: Bool) throws -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if allowEmpty, value.isEmpty { return "" }
+        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host?.isEmpty == false else {
+            throw EngineError.invalidInput
+        }
+        return url.absoluteString
+    }
+
     private func request(_ request: [String: Any]) async -> [String: Any] {
         guard let client else { return ["@type": "error", "code": -1, "message": "TDLib ещё не запущена."] }
         return await withCheckedContinuation { continuation in
@@ -1169,6 +1364,46 @@ actor TelegramEngine {
         return details
     }
 
+    func participants(chatID: Int64) async throws -> [ChatParticipantDTO] {
+        let raw = try await requestThrowing(["@type": "getChat", "chat_id": chatID])
+        let type = raw.dictionary(forKey: "type")
+        let members: [[String: Any]]
+        switch type?.string(forKey: "@type") {
+        case "chatTypeBasicGroup":
+            guard let groupID = type?.int64(forKey: "basic_group_id") else { return [] }
+            let full = try await requestThrowing(["@type": "getBasicGroupFullInfo", "basic_group_id": groupID])
+            members = full.array(forKey: "members")?.compactMap { $0 as? [String: Any] } ?? []
+        case "chatTypeSupergroup":
+            guard let groupID = type?.int64(forKey: "supergroup_id") else { return [] }
+            let response = try await requestThrowing([
+                "@type": "getSupergroupMembers", "supergroup_id": groupID,
+                "filter": ["@type": "supergroupMembersFilterRecent"], "offset": 0, "limit": 100
+            ])
+            members = response.array(forKey: "members")?.compactMap { $0 as? [String: Any] } ?? []
+        default:
+            return []
+        }
+
+        var result: [ChatParticipantDTO] = []
+        for member in members {
+            guard let sender = member.dictionary(forKey: "member_id"),
+                  sender.string(forKey: "@type") == "messageSenderUser",
+                  let userID = sender.int64(forKey: "user_id") else { continue }
+            let user = try await requestThrowing(["@type": "getUser", "user_id": userID])
+            guard user.string(forKey: "@type") == "user" else { continue }
+            let username = user.dictionary(forKey: "usernames")?.array(forKey: "active_usernames")?.first as? String
+                ?? user.dictionary(forKey: "usernames")?.string(forKey: "editable_username")
+            result.append(ChatParticipantDTO(
+                id: String(userID),
+                name: Self.displayName(fromUser: user) ?? "Участник",
+                username: username,
+                avatarFileID: user.dictionary(forKey: "profile_photo")?.dictionary(forKey: "small")?.int(forKey: "id").map(String.init),
+                isBot: user.dictionary(forKey: "type")?.string(forKey: "@type") == "userTypeBot"
+            ))
+        }
+        return result
+    }
+
     private static func emojis(from availability: TelegramChatReactionAvailability?) -> [String] {
         guard let availability else { return [] }
         switch availability {
@@ -1197,9 +1432,13 @@ actor TelegramEngine {
     /// attached. The menu shows an action only once this has come back, so no
     /// edit or delete is ever offered on a guess.
     func messageCapabilities(chatID: Int64, messageID: Int64) async throws -> MessageDTO {
-        let response = try await requestThrowing(["@type": "getMessage", "chat_id": chatID, "message_id": messageID])
-        guard response.string(forKey: "@type") == "message",
-              let message = TelegramMessage.fromMessageObject(response) else { throw EngineError.invalidTelegramResponse }
+        async let messageResponse = requestThrowing(["@type": "getMessage", "chat_id": chatID, "message_id": messageID])
+        async let propertiesResponse = requestThrowing(["@type": "getMessageProperties", "chat_id": chatID, "message_id": messageID])
+        let (rawMessage, properties) = try await (messageResponse, propertiesResponse)
+        guard rawMessage.string(forKey: "@type") == "message",
+              properties.string(forKey: "@type") == "messageProperties",
+              let base = TelegramMessage.fromMessageObject(rawMessage) else { throw EngineError.invalidTelegramResponse }
+        let message = base.withCapabilities(TelegramMessageCapabilities.from(properties))
         upsert(message)
         return await messageDTO(message)
     }
@@ -1246,6 +1485,32 @@ actor TelegramEngine {
         return try await messageCapabilities(chatID: chatID, messageID: messageID)
     }
 
+    func editScheduledMessageTime(
+        chatID: Int64,
+        messageID: Int64,
+        scheduledFor: Date
+    ) async throws {
+        guard authorization.state == "ready" else {
+            throw EngineError.telegramNotReady
+        }
+
+        guard scheduledFor > Date() else {
+            throw EngineError.invalidScheduledDate
+        }
+
+        let sendDate = Int(scheduledFor.timeIntervalSince1970)
+
+        _ = try await requestThrowing([
+            "@type": "editMessageSchedulingState",
+            "chat_id": chatID,
+            "message_id": messageID,
+            "scheduling_state": [
+                "@type": "messageSchedulingStateSendAtDate",
+                "send_date": sendDate
+            ]
+        ])
+    }
+
     /// Deletes through TDLib and waits for its answer. The row disappears on
     /// `updateDeleteMessages`, so a refused delete leaves the history intact
     /// instead of hiding a message that is still there.
@@ -1289,6 +1554,7 @@ actor TelegramEngine {
     enum EngineError: Error, LocalizedError {
         case invalidCredentials
         case invalidAuthorizationInput
+        case invalidInput
         case authorizationNotWaiting
         case telegramNotReady
         case emptyMessage
@@ -1304,6 +1570,7 @@ actor TelegramEngine {
             switch self {
             case .invalidCredentials: "Проверьте Telegram API ID и API hash."
             case .invalidAuthorizationInput: "Заполните поле авторизации."
+            case .invalidInput: "Проверьте заполненные поля и URL."
             case .authorizationNotWaiting: "Telegram сейчас не ожидает данные авторизации."
             case .telegramNotReady: "Сначала завершите вход в Telegram."
             case .emptyMessage: "Введите текст сообщения."

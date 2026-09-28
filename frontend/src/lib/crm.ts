@@ -62,6 +62,11 @@ export function lookup<T extends { id: string }>(entries: T[], ids: string[]): T
   return ids.map((id) => byID.get(id)).filter(Boolean) as T[];
 }
 
+/** A single presentation rule for vocabulary imported with legacy hashes. */
+export function vocabularyTitle(value: string): string {
+  return value.trim().replace(/^#+\s*/, '');
+}
+
 export function statusOf(chat: Chat, statuses: CRMStatus[]): CRMStatus | undefined {
   return statuses.find((status) => status.id === chat.statusID);
 }

@@ -530,6 +530,102 @@ actor CRMRepository {
         try allTasks().filter { $0.isCompleted == false }
     }
 
+    // MARK: - Доступы и полезные ссылки
+
+    func clientAccesses(telegramID: Int64) throws -> [CRMClientAccessRecord] {
+        try query("""
+            SELECT * FROM crm_client_accesses WHERE telegram_chat_id = ?
+            ORDER BY sort_order, title
+            """, values: [.text(String(telegramID))]).map(makeClientAccess)
+    }
+
+    func clientAccess(id: String) throws -> CRMClientAccessRecord? {
+        try query("SELECT * FROM crm_client_accesses WHERE id = ?", values: [.text(id)]).first.map(makeClientAccess)
+    }
+
+    @discardableResult
+    func createClientAccess(telegramID: Int64, title: String, login: String, url: String, note: String) throws -> CRMClientAccessRecord {
+        guard try chat(telegramID: telegramID) != nil else { throw RepositoryError.recordMissing }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.isEmpty == false else { throw RepositoryError.emptyName }
+        let id = UUID().uuidString.lowercased()
+        let order = (try clientAccesses(telegramID: telegramID).map(\.sortOrder).max() ?? -1) + 1
+        try execute("""
+            INSERT INTO crm_client_accesses(id, telegram_chat_id, title, login, url, note, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, values: [
+                .text(id), .text(String(telegramID)), .text(name), .text(login.trimmingCharacters(in: .whitespacesAndNewlines)),
+                .text(url.trimmingCharacters(in: .whitespacesAndNewlines)), .text(note.trimmingCharacters(in: .whitespacesAndNewlines)),
+                .integer(Int64(order))
+            ])
+        guard let access = try clientAccess(id: id) else { throw RepositoryError.recordMissing }
+        return access
+    }
+
+    @discardableResult
+    func updateClientAccess(id: String, title: String?, login: String?, url: String?, note: String?) throws -> CRMClientAccessRecord {
+        guard try clientAccess(id: id) != nil else { throw RepositoryError.recordMissing }
+        if let title {
+            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.isEmpty == false else { throw RepositoryError.emptyName }
+            try execute("UPDATE crm_client_accesses SET title = ? WHERE id = ?", values: [.text(name), .text(id)])
+        }
+        if let login { try execute("UPDATE crm_client_accesses SET login = ? WHERE id = ?", values: [.text(login.trimmingCharacters(in: .whitespacesAndNewlines)), .text(id)]) }
+        if let url { try execute("UPDATE crm_client_accesses SET url = ? WHERE id = ?", values: [.text(url.trimmingCharacters(in: .whitespacesAndNewlines)), .text(id)]) }
+        if let note { try execute("UPDATE crm_client_accesses SET note = ? WHERE id = ?", values: [.text(note.trimmingCharacters(in: .whitespacesAndNewlines)), .text(id)]) }
+        guard let access = try clientAccess(id: id) else { throw RepositoryError.recordMissing }
+        return access
+    }
+
+    func deleteClientAccess(id: String) throws {
+        guard try clientAccess(id: id) != nil else { throw RepositoryError.recordMissing }
+        try execute("DELETE FROM crm_client_accesses WHERE id = ?", values: [.text(id)])
+    }
+
+    func usefulLinks(telegramID: Int64) throws -> [CRMUsefulLinkRecord] {
+        try query("""
+            SELECT * FROM crm_useful_links WHERE telegram_chat_id = ?
+            ORDER BY sort_order, title
+            """, values: [.text(String(telegramID))]).map(makeUsefulLink)
+    }
+
+    func usefulLink(id: String) throws -> CRMUsefulLinkRecord? {
+        try query("SELECT * FROM crm_useful_links WHERE id = ?", values: [.text(id)]).first.map(makeUsefulLink)
+    }
+
+    @discardableResult
+    func createUsefulLink(telegramID: Int64, title: String, url: String) throws -> CRMUsefulLinkRecord {
+        guard try chat(telegramID: telegramID) != nil else { throw RepositoryError.recordMissing }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.isEmpty == false else { throw RepositoryError.emptyName }
+        let id = UUID().uuidString.lowercased()
+        let order = (try usefulLinks(telegramID: telegramID).map(\.sortOrder).max() ?? -1) + 1
+        try execute("""
+            INSERT INTO crm_useful_links(id, telegram_chat_id, title, url, sort_order)
+            VALUES (?, ?, ?, ?, ?)
+            """, values: [.text(id), .text(String(telegramID)), .text(name), .text(url), .integer(Int64(order))])
+        guard let link = try usefulLink(id: id) else { throw RepositoryError.recordMissing }
+        return link
+    }
+
+    @discardableResult
+    func updateUsefulLink(id: String, title: String?, url: String?) throws -> CRMUsefulLinkRecord {
+        guard try usefulLink(id: id) != nil else { throw RepositoryError.recordMissing }
+        if let title {
+            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.isEmpty == false else { throw RepositoryError.emptyName }
+            try execute("UPDATE crm_useful_links SET title = ? WHERE id = ?", values: [.text(name), .text(id)])
+        }
+        if let url { try execute("UPDATE crm_useful_links SET url = ? WHERE id = ?", values: [.text(url), .text(id)]) }
+        guard let link = try usefulLink(id: id) else { throw RepositoryError.recordMissing }
+        return link
+    }
+
+    func deleteUsefulLink(id: String) throws {
+        guard try usefulLink(id: id) != nil else { throw RepositoryError.recordMissing }
+        try execute("DELETE FROM crm_useful_links WHERE id = ?", values: [.text(id)])
+    }
+
     // MARK: - Заметки Фокуса
 
     func focusWorkspaceNotes() throws -> [CRMFocusWorkspaceNote] {
@@ -596,6 +692,19 @@ actor CRMRepository {
         try execute("CREATE TABLE IF NOT EXISTS crm_labels (id TEXT PRIMARY KEY, title TEXT NOT NULL UNIQUE, color TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0)")
         try execute("CREATE TABLE IF NOT EXISTS crm_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, due_date REAL, is_completed INTEGER NOT NULL DEFAULT 0, telegram_chat_id TEXT, sort_order INTEGER NOT NULL DEFAULT 0)")
         try execute("CREATE TABLE IF NOT EXISTS crm_focus_notes (id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+        try execute("""
+            CREATE TABLE IF NOT EXISTS crm_client_accesses (
+                id TEXT PRIMARY KEY, telegram_chat_id TEXT NOT NULL, title TEXT NOT NULL,
+                login TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+        try execute("""
+            CREATE TABLE IF NOT EXISTS crm_useful_links (
+                id TEXT PRIMARY KEY, telegram_chat_id TEXT NOT NULL, title TEXT NOT NULL,
+                url TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """)
 
         try rebuildFoldersWithoutUniqueTitle()
         try addColumnIfMissing(table: "crm_folders", column: "focus_pinned_at", definition: "REAL")
@@ -607,6 +716,8 @@ actor CRMRepository {
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_tasks_chat ON crm_tasks(telegram_chat_id, is_completed, due_date)")
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_focus_notes_updated ON crm_focus_notes(updated_at DESC)")
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_folders_parent ON crm_folders(parent_id, sort_order)")
+        try execute("CREATE INDEX IF NOT EXISTS idx_crm_client_accesses_chat ON crm_client_accesses(telegram_chat_id, sort_order)")
+        try execute("CREATE INDEX IF NOT EXISTS idx_crm_useful_links_chat ON crm_useful_links(telegram_chat_id, sort_order)")
     }
 
     /// An earlier schema declared `crm_folders.title` unique, which made two
@@ -748,6 +859,28 @@ actor CRMRepository {
             text: text(row, "text") ?? "",
             createdAt: real(row, "created_at").map(Date.init(timeIntervalSince1970:)) ?? Date(),
             updatedAt: real(row, "updated_at").map(Date.init(timeIntervalSince1970:)) ?? Date()
+        )
+    }
+
+    private func makeClientAccess(_ row: SQLiteRow) -> CRMClientAccessRecord {
+        CRMClientAccessRecord(
+            id: text(row, "id") ?? "",
+            telegramChatID: text(row, "telegram_chat_id").flatMap(Int64.init) ?? 0,
+            title: text(row, "title") ?? "",
+            login: text(row, "login") ?? "",
+            url: text(row, "url") ?? "",
+            note: text(row, "note") ?? "",
+            sortOrder: Int(int(row, "sort_order"))
+        )
+    }
+
+    private func makeUsefulLink(_ row: SQLiteRow) -> CRMUsefulLinkRecord {
+        CRMUsefulLinkRecord(
+            id: text(row, "id") ?? "",
+            telegramChatID: text(row, "telegram_chat_id").flatMap(Int64.init) ?? 0,
+            title: text(row, "title") ?? "",
+            url: text(row, "url") ?? "",
+            sortOrder: Int(int(row, "sort_order"))
         )
     }
 

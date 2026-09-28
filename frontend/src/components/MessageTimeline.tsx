@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import dynamic from 'next/dynamic';
+import { EmojiStyle, Theme, type EmojiClickData } from 'emoji-picker-react';
 import {
-  ArrowDown, ArrowUp, CalendarClock, Check, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
-  MoreHorizontal, Pencil, Pin, Send, Share2, SmilePlus, Trash2, TriangleAlert, X,
+  ArrowDown, ArrowUp, CalendarClock, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
+  Mic, MoreHorizontal, Pencil, Pin, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
 } from 'lucide-react';
 import { ConversationHeader } from './ConversationHeader';
+import { MediaRecorderDialog } from './MediaRecorderDialog';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { FloatingPanel, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
@@ -14,6 +17,8 @@ import { api } from '@/lib/api';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
 import { isNearBottom, offsetAfterPrepend, rememberViewport, viewportFor } from '@/lib/timeline-behavior';
 import type { Chat, ChatDetails, CRMCatalog, DateValue, Message, MessagePage } from '@/lib/types';
+
+const EmojiPicker = dynamic(() => import('emoji-picker-react'), { ssr: false });
 
 type Props = {
   chat: Chat;
@@ -23,6 +28,7 @@ type Props = {
   typing?: string;
   chatActions: ChatActions;
   page?: MessagePage;
+  initialTargetMessageID?: string;
   onEnsureOpen: (chatID: string) => void;
   onPage: (page: MessagePage, direction: 'replace' | 'older' | 'newer') => void;
   onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
@@ -48,6 +54,7 @@ export function MessageTimeline(props: Props) {
   const didInitializeScroll = useRef(false);
   const nearBottomRef = useRef(true);
   const previousLastID = useRef<string | undefined>(undefined);
+  const initialUnreadCount = useRef(Math.max(0, chat.unreadCount));
   const requestedCursors = useRef(new Set<string>());
   const ensureOpen = useRef(props.onEnsureOpen);
   const onPage = useRef(props.onPage);
@@ -96,11 +103,16 @@ export function MessageTimeline(props: Props) {
   }, []);
 
   const copySelected = useCallback(async () => {
-    const text = messages.filter((message) => selectedIDs.has(message.id)).map((message) => message.text || message.media?.name || '').filter(Boolean).join('\n\n');
+    const text = messages.filter((message) => selectedIDs.has(message.id)).map((message) => {
+      const body = message.text || message.media?.name || '';
+      if (!body) return '';
+      const sender = message.senderName || (message.isOutgoing ? 'Вы' : chat.title);
+      return `${sender} · ${formatDateTime(message.date)}\n${body}`;
+    }).filter(Boolean).join('\n\n');
     if (!text) return;
     try { await navigator.clipboard.writeText(text); setComposerError('Скопировано в буфер обмена.'); }
     catch { setComposerError('Браузер не дал доступ к буферу обмена.'); }
-  }, [messages, selectedIDs]);
+  }, [chat.title, messages, selectedIDs]);
 
   const forwardSelected = useCallback(async () => {
     if (!destinationChatID || selectedIDs.size === 0) return;
@@ -248,6 +260,13 @@ export function MessageTimeline(props: Props) {
     }
   };
 
+  useEffect(() => {
+    if (!props.initialTargetMessageID || !page) return;
+    void openQuoted(props.initialTargetMessageID);
+  // This target is an opening instruction, not a subscription to every history update.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.initialTargetMessageID, chatID, Boolean(page)]);
+
   const loadCapabilities = useCallback(async (message: Message) => {
     if (capabilities[message.id] || message.isOptimistic) return;
     try {
@@ -360,6 +379,9 @@ export function MessageTimeline(props: Props) {
               {virtualRows.map((row) => {
                 const message = messages[row.index];
                 const previous = row.index > 0 ? messages[row.index - 1] : undefined;
+                const unreadBoundary = initialUnreadCount.current > 0
+                  ? Math.max(0, messages.length - initialUnreadCount.current)
+                  : -1;
                 return (
                   <div
                     key={row.key}
@@ -368,6 +390,7 @@ export function MessageTimeline(props: Props) {
                     className="virtual-message"
                     style={{ transform: `translateY(${row.start}px)` }}
                   >
+                    {row.index === unreadBoundary && <div className="unread-separator" role="separator"><span>Новые сообщения</span></div>}
                     <MessageRow
                       message={message}
                       previous={previous}
@@ -776,9 +799,34 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduledFor, setScheduledFor] = useState('');
   const [scheduleError, setScheduleError] = useState('');
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [emojiTheme, setEmojiTheme] = useState<Theme>(Theme.DARK);
+  const [recorderKind, setRecorderKind] = useState<'audio' | 'video'>();
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const canSubmit = text.trim().length > 0 && canSend;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const syncTheme = () => setEmojiTheme(root.dataset.theme === 'light' ? Theme.LIGHT : Theme.DARK);
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
+
+  const insertEmoji = (emoji: string) => {
+    const input = textarea.current;
+    const start = input?.selectionStart ?? text.length;
+    const end = input?.selectionEnd ?? start;
+    const next = `${text.slice(0, start)}${emoji}${text.slice(end)}`;
+    setText(next);
+    setEmojiOpen(false);
+    window.requestAnimationFrame(() => {
+      input?.focus();
+      input?.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
+  };
 
   const submit = async (scheduledISO?: string) => {
     if (!canSubmit) return;
@@ -858,6 +906,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
         <button className="composer-action" onClick={() => setScheduleOpen((current) => !current)} title="Отправить позже" disabled={busy} aria-label="Отправить позже">
           <Clock3 size={16} />
         </button>
+        <button className="composer-action" onClick={() => setEmojiOpen((current) => !current)} title="Эмодзи" disabled={busy} aria-label="Выбрать эмодзи"><Smile size={16} /></button>
         <textarea
           ref={textarea}
           value={text}
@@ -879,10 +928,26 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
           aria-label="Сообщение"
         />
         <span className="composer-hint">⇧ Enter — новая строка</span>
+        {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('audio')} title="Записать голосовое" disabled={busy} aria-label="Записать голосовое"><Mic size={16} /></button>}
+        {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('video')} title="Записать видео" disabled={busy} aria-label="Записать видео"><Video size={16} /></button>}
         <button className="send-button" onClick={() => void submit()} disabled={!canSubmit} aria-label="Отправить сообщение">
           {busy ? <LoaderCircle size={17} className="spin" /> : <Send size={16} />}
         </button>
       </div>
+      {emojiOpen && (
+        <div className="composer-emoji-picker" role="dialog" aria-label="Эмодзи">
+          <EmojiPicker
+            theme={emojiTheme}
+            emojiStyle={EmojiStyle.NATIVE}
+            width="100%"
+            height={360}
+            lazyLoadEmojis
+            searchPlaceHolder="Найти эмодзи"
+            previewConfig={{ showPreview: false }}
+            onEmojiClick={(data: EmojiClickData) => insertEmoji(data.emoji)}
+          />
+        </div>
+      )}
       {scheduleOpen && (
         <div className="composer-schedule" role="dialog" aria-label="Отложенное сообщение">
           <Clock3 size={14} />
@@ -900,6 +965,13 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
           onClose={() => setMeetingOpen(false)}
           onSend={(targetChatID, inviteText, scheduledFor) => onSendToChat(targetChatID, inviteText, undefined, scheduledFor)}
           onSaveLink={onSaveMeetingLink}
+        />
+      )}
+      {recorderKind && (
+        <MediaRecorderDialog
+          kind={recorderKind}
+          onClose={() => setRecorderKind(undefined)}
+          onSend={(file) => onSendMedia(file, '', reply?.id)}
         />
       )}
     </div>
