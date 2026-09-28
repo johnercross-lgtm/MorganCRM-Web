@@ -9,6 +9,7 @@ import {
   avatarTone, chatFolders, formatDueDate, formatListTime, initials, isOverdue, lookup,
   previewText, statusOf, vocabularyTitle,
 } from '@/lib/crm';
+import { ChatAvatar } from './ChatAvatar';
 import type { Chat, CRMCatalog, CRMTask, FocusData, FocusNote, GoogleCalendarSnapshot } from '@/lib/types';
 
 
@@ -117,9 +118,11 @@ export function FocusDashboard({
                   className="recent-chat"
                   onClick={() => onOpenQuickChat(chat.id)}
                 >
-                  <span className={`chat-avatar avatar-${avatarTone(chat.id)}`}>
-                    {initials(chat.title)}
-                  </span>
+                  <ChatAvatar
+                    id={chat.id}
+                    title={chat.title}
+                    fileID={chat.avatarFileID}
+                  />
 
                   <span className="recent-chat-copy">
                     <b>{chat.title}</b>

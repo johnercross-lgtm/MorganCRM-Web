@@ -3,11 +3,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import dynamic from 'next/dynamic';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { EmojiStyle, Theme, type EmojiClickData } from 'emoji-picker-react';
 import {
   ArrowDown, ArrowUp, CalendarClock, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
   Mic, MoreHorizontal, Pencil, Pin, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
 } from 'lucide-react';
+import { ChatAvatar } from './ChatAvatar';
 import { ConversationHeader } from './ConversationHeader';
 import { MediaRecorderDialog } from './MediaRecorderDialog';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
@@ -394,6 +397,9 @@ export function MessageTimeline(props: Props) {
                     <MessageRow
                       message={message}
                       previous={previous}
+                      chatAvatarID={chat.id}
+                      chatAvatarTitle={chat.title}
+                      chatAvatarFileID={chat.avatarFileID}
                       isGroupChat={chat.kind === 'basicGroup' || chat.kind === 'supergroup'}
                       capabilities={capabilities[message.id]}
                       availableReactions={availableReactions}
@@ -485,6 +491,9 @@ export function MessageTimeline(props: Props) {
 function MessageRow(props: {
   message: Message;
   previous?: Message;
+  chatAvatarID: string;
+  chatAvatarTitle: string;
+  chatAvatarFileID?: string;
   isGroupChat: boolean;
   capabilities?: MessageCapabilities;
   availableReactions: string[];
@@ -541,9 +550,16 @@ function MessageRow(props: {
       onContextMenu={openMenu}
     >
       {!message.isOutgoing && (
-        <span className="message-avatar" aria-hidden={continues}>
-          {continues ? '' : initials(message.senderName || 'К')}
-        </span>
+        continues ? (
+          <span className="message-avatar" aria-hidden />
+        ) : (
+          <ChatAvatar
+            id={message.senderID || props.chatAvatarID}
+            title={message.senderName || props.chatAvatarTitle}
+            fileID={props.isGroupChat ? undefined : props.chatAvatarFileID}
+            className="message-avatar"
+          />
+        )
       )}
       <div className="message-content-wrap">
         {!message.isOutgoing && !continues && props.isGroupChat && (
@@ -586,7 +602,22 @@ function MessageRow(props: {
               </div>
             </form>
           ) : (
-            message.text && <p className="message-text">{message.text}</p>
+            message.text && (
+              <div className="message-text message-markdown">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    a: ({ children, href }) => (
+                      <a href={href} target="_blank" rel="noreferrer">
+                        {children}
+                      </a>
+                    ),
+                  }}
+                >
+                  {message.text}
+                </ReactMarkdown>
+              </div>
+            )
           )}
           <div className="message-meta">
             {message.editedAt && <span className="edited-mark" title={`Изменено ${formatDateTime(message.editedAt)}`}>изменено</span>}
