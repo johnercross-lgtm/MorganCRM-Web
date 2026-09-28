@@ -733,8 +733,13 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
   const url = api.mediaURL(media.fileID);
   if (media.kind === 'photo') {
     return (
-      <button type="button" className="photo-frame" onClick={() => onPreview(url, media.name || 'Фото')}
-        style={{ aspectRatio: media.width && media.height ? `${media.width}/${media.height}` : '4/3' }}>
+      <button
+        type="button"
+        className="photo-frame"
+        onClick={() => onPreview(url, media.name || 'Фото')}
+        onContextMenu={(event) => event.stopPropagation()}
+        style={{ aspectRatio: media.width && media.height ? `${media.width}/${media.height}` : '4/3' }}
+      >
         <img src={url} alt="Фото из переписки" loading="lazy" />
       </button>
     );
@@ -752,29 +757,171 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
   );
 }
 
+function imageMimeFromName(name: string, declared: string): string {
+  if (declared.startsWith('image/')) return declared;
+
+  const extension = name.split('.').pop()?.toLowerCase();
+
+  if (extension === 'png') return 'image/png';
+  if (extension === 'webp') return 'image/webp';
+  if (extension === 'gif') return 'image/gif';
+  if (extension === 'heic') return 'image/heic';
+
+  return 'image/jpeg';
+}
+
+function imageExtension(mime: string): string {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  if (mime === 'image/gif') return 'gif';
+  if (mime === 'image/heic') return 'heic';
+  return 'jpg';
+}
+
+function imageDownloadName(name: string, mime: string): string {
+  const clean = name.trim() || 'telegram-photo';
+  const currentExtension = clean.split('.').pop()?.toLowerCase();
+
+  if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic'].includes(currentExtension ?? '')) {
+    return clean;
+  }
+
+  return `${clean}.${imageExtension(mime)}`;
+}
+
+async function fetchImageBlob(url: string, name: string): Promise<Blob> {
+  const response = await fetch(url);
+
+  if (!response.ok) {
+    throw new Error(`Не удалось загрузить изображение (${response.status}).`);
+  }
+
+  const raw = await response.blob();
+  const mime = imageMimeFromName(name, raw.type);
+
+  if (raw.type === mime) return raw;
+
+  return new Blob([await raw.arrayBuffer()], { type: mime });
+}
+
+async function clipboardImageBlob(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') return blob;
+
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+
+    const context = canvas.getContext('2d');
+
+    if (!context) {
+      bitmap.close();
+      return blob;
+    }
+
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (value) => value ? resolve(value) : reject(new Error('Не удалось подготовить изображение для буфера обмена.')),
+        'image/png',
+      );
+    });
+  } catch {
+    return blob;
+  }
+}
+
 function MediaPreview({ url, name, onClose }: { url: string; name: string; onClose: () => void }) {
-  const save = () => {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.click();
+  const save = async () => {
+    try {
+      const blob = await fetchImageBlob(url, name);
+      const objectURL = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+
+      link.href = objectURL;
+      link.download = imageDownloadName(name, blob.type);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      window.setTimeout(() => URL.revokeObjectURL(objectURL), 1000);
+    } catch (error) {
+      console.error('Image save failed:', error);
+    }
   };
+
   const copy = async () => {
     try {
-      const blob = await fetch(url).then((response) => response.blob());
-      await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/jpeg']: blob })]);
-    } catch { /* Browser support and clipboard permissions differ. */ }
+      const blob = await fetchImageBlob(url, name);
+      const clipboardBlob = await clipboardImageBlob(blob);
+
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          [clipboardBlob.type]: clipboardBlob,
+        }),
+      ]);
+    } catch (error) {
+      console.error('Image copy failed:', error);
+    }
   };
+
   const share = async () => {
-    if (navigator.share) await navigator.share({ title: name, url });
-    else await navigator.clipboard.writeText(url);
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: name, url });
+      } else {
+        await navigator.clipboard.writeText(url);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      console.error('Image share failed:', error);
+    }
   };
-  return <div className="media-preview-backdrop" role="dialog" aria-modal="true" aria-label={name} onClick={onClose}>
-    <div className="media-preview" onClick={(event) => event.stopPropagation()}>
-      <div className="media-preview-actions"><strong>{name}</strong><span><button type="button" onClick={() => void copy()}><Copy size={15} />Копировать</button><button type="button" onClick={save}><Download size={15} />Сохранить</button><button type="button" onClick={() => void share()}><Share2 size={15} />Поделиться</button><button type="button" aria-label="Закрыть" onClick={onClose}><X size={17} /></button></span></div>
-      <img src={url} alt={name} />
+
+  return (
+    <div
+      className="media-preview-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={name}
+      onClick={onClose}
+    >
+      <div className="media-preview" onClick={(event) => event.stopPropagation()}>
+        <div className="media-preview-actions">
+          <strong>{name}</strong>
+          <span>
+            <button type="button" onClick={() => void copy()}>
+              <Copy size={15} />
+              Копировать
+            </button>
+
+            <button type="button" onClick={() => void save()}>
+              <Download size={15} />
+              Сохранить
+            </button>
+
+            <button type="button" onClick={() => void share()}>
+              <Share2 size={15} />
+              Поделиться
+            </button>
+
+            <button type="button" aria-label="Закрыть" onClick={onClose}>
+              <X size={17} />
+            </button>
+          </span>
+        </div>
+
+        <img
+          src={url}
+          alt={name}
+          onContextMenu={(event) => event.stopPropagation()}
+        />
+      </div>
     </div>
-  </div>;
+  );
 }
 
 function secondsOf(value: DateValue): number {

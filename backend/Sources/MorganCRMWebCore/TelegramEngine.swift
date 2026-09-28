@@ -268,38 +268,187 @@ actor TelegramEngine {
     }
 
     func media(fileID: Int64) async throws -> MediaFileResponse {
-        guard authorization.state == "ready", fileID > 0 else { throw EngineError.telegramNotReady }
-        let response = try await requestThrowing(["@type": "getFile", "file_id": fileID])
+        guard authorization.state == "ready", fileID > 0 else {
+            throw EngineError.telegramNotReady
+        }
+
+        let response = try await requestThrowing([
+            "@type": "getFile",
+            "file_id": fileID
+        ])
+
         var file = try parseFile(response)
+
         if !file.isDownloaded {
             _ = try await requestThrowing([
-                "@type": "downloadFile", "file_id": fileID, "priority": 16,
-                "offset": 0, "limit": 0, "synchronous": false
+                "@type": "downloadFile",
+                "file_id": fileID,
+                "priority": 16,
+                "offset": 0,
+                "limit": 0,
+                "synchronous": false
             ])
+
             let deadline = Date().addingTimeInterval(90)
+
             while Date() < deadline {
                 try await Task.sleep(for: .milliseconds(350))
-                let updated = try await requestThrowing(["@type": "getFile", "file_id": fileID])
+
+                let updated = try await requestThrowing([
+                    "@type": "getFile",
+                    "file_id": fileID
+                ])
+
                 file = try parseFile(updated)
-                if file.isDownloaded { break }
+
+                if file.isDownloaded {
+                    break
+                }
             }
         }
-        guard file.isDownloaded, let path = file.localPath else { throw EngineError.mediaUnavailable }
+
+        guard file.isDownloaded, let path = file.localPath else {
+            throw EngineError.mediaUnavailable
+        }
+
         let directories = try AppPaths.telegramDirectory()
-        let root = directories.files.standardizedFileURL.path + "/"
+        let filesRoot = directories.files.standardizedFileURL.path + "/"
+        let profilePhotosRoot = directories.database
+            .appendingPathComponent("profile_photos", isDirectory: true)
+            .standardizedFileURL.path + "/"
+
         let resolved = URL(fileURLWithPath: path).standardizedFileURL
-        guard resolved.path.hasPrefix(root) else { throw EngineError.mediaUnavailable }
+        let isAllowedPath =
+            resolved.path.hasPrefix(filesRoot)
+            || resolved.path.hasPrefix(profilePhotosRoot)
+
+        guard isAllowedPath else {
+            throw EngineError.mediaUnavailable
+        }
+
         let attributes = try FileManager.default.attributesOfItem(atPath: resolved.path)
         let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
-        guard size > 0, size <= 100 * 1_024 * 1_024 else { throw EngineError.mediaTooLarge }
-        return MediaFileResponse(data: try Data(contentsOf: resolved), mimeType: file.mimeType, fileName: file.name)
+
+        guard size > 0, size <= 100 * 1_024 * 1_024 else {
+            throw EngineError.mediaTooLarge
+        }
+
+        let data = try Data(contentsOf: resolved)
+        let mimeType = Self.inferredMediaMimeType(file: file, url: resolved, data: data)
+        let fileName = Self.inferredMediaFileName(file: file, url: resolved, mimeType: mimeType)
+
+        return MediaFileResponse(
+            data: data,
+            mimeType: mimeType,
+            fileName: fileName
+        )
     }
 
     private func parseFile(_ response: [String: Any]) throws -> TelegramMediaFile {
-        guard let file = TelegramMediaFile.fromFileObject(response.dictionary(forKey: "file") ?? response) else {
+        guard let file = TelegramMediaFile.fromFileObject(
+            response.dictionary(forKey: "file") ?? response
+        ) else {
             throw EngineError.mediaUnavailable
         }
+
         return file
+    }
+
+
+    private static func inferredMediaMimeType(
+        file: TelegramMediaFile,
+        url: URL,
+        data: Data
+    ) -> String {
+        let declared = file.mimeType
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        if declared.isEmpty == false && declared != "application/octet-stream" {
+            return declared
+        }
+
+        let bytes = [UInt8](data.prefix(12))
+
+        if Array(bytes.prefix(3)) == [0xFF, 0xD8, 0xFF] {
+            return "image/jpeg"
+        }
+
+        if Array(bytes.prefix(8)) == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+            return "image/png"
+        }
+
+        if bytes.count >= 12,
+           String(bytes: bytes[0..<4], encoding: .ascii) == "RIFF",
+           String(bytes: bytes[8..<12], encoding: .ascii) == "WEBP" {
+            return "image/webp"
+        }
+
+        if Array(bytes.prefix(6)) == Array("GIF87a".utf8)
+            || Array(bytes.prefix(6)) == Array("GIF89a".utf8) {
+            return "image/gif"
+        }
+
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "heic": return "image/heic"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "ogg": return "audio/ogg"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "pdf": return "application/pdf"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private static func inferredMediaFileName(
+        file: TelegramMediaFile,
+        url: URL,
+        mimeType: String
+    ) -> String {
+        let current = file.name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if current.isEmpty == false && current != "Telegram media" {
+            if URL(fileURLWithPath: current).pathExtension.isEmpty,
+               let ext = mediaExtension(for: mimeType) {
+                return "\(current).\(ext)"
+            }
+            return current
+        }
+
+        let diskName = url.lastPathComponent
+
+        if diskName.isEmpty == false,
+           URL(fileURLWithPath: diskName).pathExtension.isEmpty == false {
+            return diskName
+        }
+
+        if let ext = mediaExtension(for: mimeType) {
+            return "telegram-\(file.id).\(ext)"
+        }
+
+        return diskName.isEmpty ? "telegram-\(file.id)" : diskName
+    }
+
+    private static func mediaExtension(for mimeType: String) -> String? {
+        switch mimeType.lowercased() {
+        case "image/jpeg": return "jpg"
+        case "image/png": return "png"
+        case "image/webp": return "webp"
+        case "image/gif": return "gif"
+        case "image/heic": return "heic"
+        case "video/mp4": return "mp4"
+        case "video/quicktime": return "mov"
+        case "audio/ogg": return "ogg"
+        case "audio/mpeg": return "mp3"
+        case "audio/mp4": return "m4a"
+        case "application/pdf": return "pdf"
+        default: return nil
+        }
     }
 
     func updateCRM(chatID: Int64, input: CRMUpdateInput) async throws -> ChatContextDTO {
