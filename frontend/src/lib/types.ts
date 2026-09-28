@@ -220,7 +220,15 @@ export type FocusAttention = {
 };
 
 export type FocusPin = { id: string; kind: 'chat' | 'folder'; objectID: string; title: string };
-export type FocusNote = { id: string; kind: 'chat' | 'workspace'; chatID?: string; chatTitle?: string; text: string; updatedAt?: DateValue };
+export type FocusNote = {
+  id: string;
+  kind: 'chat' | 'workspace';
+  chatID?: string;
+  chatTitle?: string;
+  title?: string;
+  text: string;
+  updatedAt?: DateValue;
+};
 
 export type GoogleCalendarEvent = { id: string; title: string; startsAt: DateValue; endsAt: DateValue; isAllDay: boolean; htmlLink?: string };
 export type GoogleCalendarSnapshot = { configured: boolean; connected: boolean; events: GoogleCalendarEvent[]; error?: string };

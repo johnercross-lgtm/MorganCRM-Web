@@ -410,7 +410,10 @@ public enum WebApplication {
         router.post("/api/focus/notes") { request, context async throws -> FocusNoteDTO in
             let input = try await request.decode(as: FocusNoteInput.self, context: context)
             do {
-                let note = try await repository.createFocusWorkspaceNote(text: input.text)
+                let note = try await repository.createFocusWorkspaceNote(
+                    title: input.title,
+                    text: input.text
+                )
                 await eventHub.publish(ServerEvent(type: "crm.updated"))
                 return FocusNoteDTO(note)
             } catch { throw httpError(error) }
@@ -419,7 +422,11 @@ public enum WebApplication {
             let id = try context.parameters.require("id")
             let input = try await request.decode(as: FocusNoteInput.self, context: context)
             do {
-                let note = try await repository.updateFocusWorkspaceNote(id: id, text: input.text)
+                let note = try await repository.updateFocusWorkspaceNote(
+                    id: id,
+                    title: input.title,
+                    text: input.text
+                )
                 await eventHub.publish(ServerEvent(type: "crm.updated"))
                 return FocusNoteDTO(note)
             } catch { throw httpError(error) }

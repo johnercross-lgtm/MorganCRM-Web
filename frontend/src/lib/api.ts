@@ -123,8 +123,16 @@ export const api = {
   meetingLink: () => request<import('./types').MeetingLinkSettings>('/settings/meeting-link'),
   configureMeetingLink: (primaryMeetURL: string) =>
     request<import('./types').MeetingLinkSettings>('/settings/meeting-link', { method: 'PUT', body: JSON.stringify({ primaryMeetURL }) }),
-  createFocusNote: (text: string) => request<import('./types').FocusNote>('/focus/notes', { method: 'POST', body: JSON.stringify({ text }) }),
-  updateFocusNote: (noteID: string, text: string) => request<import('./types').FocusNote>(`/focus/notes/${id(noteID)}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
+  createFocusNote: (title: string, text: string) =>
+    request<import('./types').FocusNote>(
+      '/focus/notes',
+      { method: 'POST', body: JSON.stringify({ title, text }) }
+    ),
+  updateFocusNote: (noteID: string, title: string, text: string) =>
+    request<import('./types').FocusNote>(
+      `/focus/notes/${id(noteID)}`,
+      { method: 'PATCH', body: JSON.stringify({ title, text }) }
+    ),
   deleteFocusNote: (noteID: string) => request<{ status: string }>(`/focus/notes/${id(noteID)}`, { method: 'DELETE' }),
   mediaURL: (fileID: string) => `/api/media/${id(fileID)}`,
 };

@@ -633,24 +633,56 @@ actor CRMRepository {
     }
 
     @discardableResult
-    func createFocusWorkspaceNote(text: String) throws -> CRMFocusWorkspaceNote {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.isEmpty == false else { throw RepositoryError.emptyTask }
+    func createFocusWorkspaceNote(title: String, text: String) throws -> CRMFocusWorkspaceNote {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard trimmedTitle.isEmpty == false else { throw RepositoryError.emptyName }
+        guard trimmedText.isEmpty == false else { throw RepositoryError.emptyTask }
+
         let id = UUID().uuidString.lowercased()
         let now = Date()
-        try execute("INSERT INTO crm_focus_notes(id, text, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                    values: [.text(id), .text(trimmed), .real(now.timeIntervalSince1970), .real(now.timeIntervalSince1970)])
-        guard let note = try focusWorkspaceNotes().first(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+
+        try execute(
+            "INSERT INTO crm_focus_notes(id, title, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            values: [
+                .text(id),
+                .text(trimmedTitle),
+                .text(trimmedText),
+                .real(now.timeIntervalSince1970),
+                .real(now.timeIntervalSince1970)
+            ]
+        )
+
+        guard let note = try focusWorkspaceNotes().first(where: { $0.id == id }) else {
+            throw RepositoryError.recordMissing
+        }
+
         return note
     }
 
     @discardableResult
-    func updateFocusWorkspaceNote(id: String, text: String) throws -> CRMFocusWorkspaceNote {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.isEmpty == false else { throw RepositoryError.emptyTask }
-        try execute("UPDATE crm_focus_notes SET text = ?, updated_at = ? WHERE id = ?",
-                    values: [.text(trimmed), .real(Date().timeIntervalSince1970), .text(id)])
-        guard let note = try focusWorkspaceNotes().first(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+    func updateFocusWorkspaceNote(id: String, title: String, text: String) throws -> CRMFocusWorkspaceNote {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard trimmedTitle.isEmpty == false else { throw RepositoryError.emptyName }
+        guard trimmedText.isEmpty == false else { throw RepositoryError.emptyTask }
+
+        try execute(
+            "UPDATE crm_focus_notes SET title = ?, text = ?, updated_at = ? WHERE id = ?",
+            values: [
+                .text(trimmedTitle),
+                .text(trimmedText),
+                .real(Date().timeIntervalSince1970),
+                .text(id)
+            ]
+        )
+
+        guard let note = try focusWorkspaceNotes().first(where: { $0.id == id }) else {
+            throw RepositoryError.recordMissing
+        }
+
         return note
     }
 
@@ -691,7 +723,7 @@ actor CRMRepository {
         try execute("CREATE TABLE IF NOT EXISTS crm_tags (id TEXT PRIMARY KEY, title TEXT NOT NULL UNIQUE, color TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0)")
         try execute("CREATE TABLE IF NOT EXISTS crm_labels (id TEXT PRIMARY KEY, title TEXT NOT NULL UNIQUE, color TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0)")
         try execute("CREATE TABLE IF NOT EXISTS crm_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, due_date REAL, is_completed INTEGER NOT NULL DEFAULT 0, telegram_chat_id TEXT, sort_order INTEGER NOT NULL DEFAULT 0)")
-        try execute("CREATE TABLE IF NOT EXISTS crm_focus_notes (id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+        try execute("CREATE TABLE IF NOT EXISTS crm_focus_notes (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL)")
         try execute("""
             CREATE TABLE IF NOT EXISTS crm_client_accesses (
                 id TEXT PRIMARY KEY, telegram_chat_id TEXT NOT NULL, title TEXT NOT NULL,
@@ -711,6 +743,23 @@ actor CRMRepository {
         try addColumnIfMissing(table: "crm_folders", column: "status_ids", definition: "TEXT")
         try addColumnIfMissing(table: "crm_folders", column: "created_at", definition: "REAL")
         try addColumnIfMissing(table: "crm_tasks", column: "has_explicit_time", definition: "INTEGER")
+        try addColumnIfMissing(
+            table: "crm_focus_notes",
+            column: "title",
+            definition: "TEXT NOT NULL DEFAULT ''"
+        )
+
+        // Legacy notes had only one text field. Give them a usable title
+        // without changing or losing their original body.
+        try execute("""
+            UPDATE crm_focus_notes
+            SET title = replace(
+                replace(substr(trim(text), 1, 80), char(10), ' '),
+                char(13),
+                ' '
+            )
+            WHERE trim(title) = ''
+            """)
 
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_chats_last_message ON crm_chats(last_message_at DESC)")
         try execute("CREATE INDEX IF NOT EXISTS idx_crm_tasks_chat ON crm_tasks(telegram_chat_id, is_completed, due_date)")
@@ -856,6 +905,7 @@ actor CRMRepository {
     private func makeFocusWorkspaceNote(_ row: SQLiteRow) -> CRMFocusWorkspaceNote {
         CRMFocusWorkspaceNote(
             id: text(row, "id") ?? "",
+            title: text(row, "title") ?? "",
             text: text(row, "text") ?? "",
             createdAt: real(row, "created_at").map(Date.init(timeIntervalSince1970:)) ?? Date(),
             updatedAt: real(row, "updated_at").map(Date.init(timeIntervalSince1970:)) ?? Date()

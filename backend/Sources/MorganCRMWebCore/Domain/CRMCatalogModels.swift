@@ -60,6 +60,7 @@ struct CRMTaskRecord: Sendable, Equatable {
 /// note, so writing down a plan never creates or alters a Telegram chat.
 struct CRMFocusWorkspaceNote: Sendable, Equatable {
     var id: String
+    var title: String
     var text: String
     var createdAt: Date
     var updatedAt: Date

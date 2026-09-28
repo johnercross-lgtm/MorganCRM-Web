@@ -522,13 +522,13 @@ export function MorganCRMWorkspace() {
     reloadFocus();
   }, [reloadFocus]);
 
-  const createFocusNote = useCallback(async (text: string) => {
-    await api.createFocusNote(text);
+  const createFocusNote = useCallback(async (title: string, text: string) => {
+    await api.createFocusNote(title, text);
     reloadFocus();
   }, [reloadFocus]);
 
-  const updateFocusNote = useCallback(async (noteID: string, text: string) => {
-    await api.updateFocusNote(noteID, text);
+  const updateFocusNote = useCallback(async (noteID: string, title: string, text: string) => {
+    await api.updateFocusNote(noteID, title, text);
     reloadFocus();
   }, [reloadFocus]);
 

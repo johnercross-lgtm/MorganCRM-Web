@@ -3075,3 +3075,286 @@ html[data-theme='light'] .quick-chat-content .conversation-header {
 }
 
 /* === SCHEDULED PANEL PARENT WIDTH FIX END === */
+
+
+/* === FOCUS TOPIC NOTES START === */
+
+.focus-bento-notes {
+  position: relative;
+  overflow: hidden;
+}
+
+.focus-note-add {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(127, 127, 127, .14);
+  border-radius: 9px;
+  color: #aeb6c0;
+  background: rgba(127, 127, 127, .07);
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+
+.focus-note-add:hover {
+  color: #fff;
+  background: rgba(127, 127, 127, .14);
+  transform: translateY(-1px);
+}
+
+.focus-note-topics {
+  min-height: 0;
+  max-height: 155px;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  margin-top: 12px;
+  padding-right: 3px;
+  scrollbar-width: thin;
+}
+
+.focus-note-topic {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 9px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.focus-note-topic:hover {
+  background: rgba(127, 127, 127, .08);
+}
+
+.focus-note-topic svg {
+  opacity: .45;
+}
+
+.focus-note-topic span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.focus-note-empty {
+  margin-top: 12px;
+  min-height: 54px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px dashed rgba(127, 127, 127, .18);
+  border-radius: 10px;
+  color: #858d97;
+  background: transparent;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.focus-note-empty:hover {
+  color: #b8c0ca;
+  background: rgba(127, 127, 127, .045);
+}
+
+.focus-note-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 280;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, .56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.focus-note-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 48px));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  padding: 18px;
+  border: 1px solid #414141;
+  border-radius: 17px;
+  color: #ededed;
+  background: #1f1f1f;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, .55);
+}
+
+.focus-note-dialog > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.focus-note-dialog > header > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.focus-note-dialog-kicker {
+  color: #818891;
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: .13em;
+}
+
+.focus-note-dialog > header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+}
+
+.focus-note-dialog-close {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  color: #9aa2ab;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.focus-note-dialog-close:hover {
+  color: #fff;
+  background: #313131;
+}
+
+.focus-note-field {
+  display: grid;
+  gap: 6px;
+}
+
+.focus-note-field > span {
+  color: #9098a2;
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.focus-note-field input,
+.focus-note-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #414141;
+  border-radius: 10px;
+  color: inherit;
+  background: #161616;
+  font: inherit;
+  outline: none;
+}
+
+.focus-note-field input {
+  height: 38px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.focus-note-field textarea {
+  min-height: 230px;
+  max-height: 48vh;
+  resize: vertical;
+  padding: 11px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.focus-note-field input:focus,
+.focus-note-field textarea:focus {
+  border-color: #68778a;
+  box-shadow: 0 0 0 3px rgba(104, 119, 138, .15);
+}
+
+.focus-note-dialog > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.focus-note-dialog > footer > span {
+  flex: 1;
+}
+
+.focus-note-dialog > footer button {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 9px;
+  padding: 0 11px;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.focus-note-dialog > footer button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.focus-note-secondary {
+  color: #c0c5cb;
+  background: #303030;
+}
+
+.focus-note-save {
+  color: #fff;
+  background: #526b8e;
+}
+
+.focus-note-delete {
+  color: #dc7d7d;
+  background: rgba(210, 85, 85, .10);
+}
+
+html[data-theme='light'] .focus-note-dialog {
+  color: #252b32;
+  border-color: #d8dde3;
+  background: #fff;
+  box-shadow: 0 28px 90px rgba(20, 25, 32, .22);
+}
+
+html[data-theme='light'] .focus-note-field input,
+html[data-theme='light'] .focus-note-field textarea {
+  color: #252b32;
+  border-color: #d5dae1;
+  background: #f7f8fa;
+}
+
+html[data-theme='light'] .focus-note-dialog-close:hover {
+  color: #111;
+  background: #edf0f3;
+}
+
+html[data-theme='light'] .focus-note-secondary {
+  color: #4b5561;
+  background: #edf0f3;
+}
+
+/* === FOCUS TOPIC NOTES END === */

@@ -382,14 +382,24 @@ struct FocusNoteDTO: Codable, Identifiable, Sendable {
     let kind: String
     let chatID: String?
     let chatTitle: String?
+    let title: String?
     let text: String
     let updatedAt: Date?
 
-    init(id: String, kind: String, chatID: String?, chatTitle: String?, text: String, updatedAt: Date?) {
+    init(
+        id: String,
+        kind: String,
+        chatID: String?,
+        chatTitle: String?,
+        title: String? = nil,
+        text: String,
+        updatedAt: Date?
+    ) {
         self.id = id
         self.kind = kind
         self.chatID = chatID
         self.chatTitle = chatTitle
+        self.title = title
         self.text = text
         self.updatedAt = updatedAt
     }
@@ -399,12 +409,14 @@ struct FocusNoteDTO: Codable, Identifiable, Sendable {
         kind = "workspace"
         chatID = nil
         chatTitle = nil
+        title = note.title
         text = note.text
         updatedAt = note.updatedAt
     }
 }
 
 struct FocusNoteInput: Decodable, Sendable {
+    let title: String
     let text: String
 }
 
