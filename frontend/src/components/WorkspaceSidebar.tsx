@@ -285,7 +285,15 @@ function ChatPane({
               : connected ? emptyLaneCopy(lane)
               : 'Подключите Telegram, чтобы увидеть диалоги.'}
           </div>
-        ) : chats.map((chat) => (
+        ) : (
+          lane === 'all'
+            ? [...chats].sort((left, right) => {
+                const leftTime = left.lastMessageAt ? new Date(left.lastMessageAt).valueOf() : 0;
+                const rightTime = right.lastMessageAt ? new Date(right.lastMessageAt).valueOf() : 0;
+                return rightTime - leftTime;
+              })
+            : chats
+        ).map((chat) => (
           <ChatRow key={chat.id} chat={chat} catalog={catalog} actions={chatActions} active={chat.id === activeChatID} onOpen={() => onOpenChat(chat)} />
         ))}
       </div>
