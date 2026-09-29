@@ -14,7 +14,7 @@ import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
 import type { ChatActions } from './ChatMenu';
 import { api, subscribeToEvents } from '@/lib/api';
-import { markMessageFailed, mergeMessagePage, reconcileLiveMessage, removeMessages, upsertLiveMessage } from '@/lib/history';
+import { isLateTemporaryMessage, markMessageFailed, mergeMessagePage, reconcileLiveMessage, removeMessages, upsertLiveMessage } from '@/lib/history';
 import { EMPTY_CATALOG, optimisticMessage, upsertChat } from '@/lib/crm';
 import type {
   Authorization, Chat, ChatContext, ChatDetails, CRMCatalog, CRMTask,
@@ -57,6 +57,7 @@ export function MorganCRMWorkspace() {
   const typingTimers = useRef(new Map<string, number>());
   /** Bubbles waiting for the server, so an echo never draws a second copy. */
   const pending = useRef(new Map<string, PendingSend[]>());
+  const finalizedTemporaryIDs = useRef(new Map<string, Set<string>>());
   const eventRef = useRef<(event: ServerEvent) => void>(() => undefined);
   const laneRef = useRef(lane);
   const searchRef = useRef(search);
@@ -241,8 +242,29 @@ export function MorganCRMWorkspace() {
    * successful send.
    */
   const applyLiveMessage = (message: Message, event: ServerEvent) => {
-    const queue = pending.current.get(message.chatID) ?? [];
     const previousID = event.previousMessageID;
+    let finalized = finalizedTemporaryIDs.current.get(message.chatID);
+
+    if (event.type === 'message.updated' && previousID && message.isOutgoing) {
+      if (!finalized) {
+        finalized = new Set<string>();
+        finalizedTemporaryIDs.current.set(message.chatID, finalized);
+      }
+      finalized.add(previousID);
+
+      // Keep the cache bounded during long CRM sessions.
+      if (finalized.size > 256) {
+        const oldest = finalized.values().next().value;
+        if (oldest !== undefined) finalized.delete(oldest);
+      }
+    }
+
+    // A delayed Telegram event must not resurrect a sent message's spinner.
+    if (isLateTemporaryMessage(message, event.type, finalized)) {
+      return;
+    }
+
+    const queue = pending.current.get(message.chatID) ?? [];
     let matchIndex = previousID
       ? queue.findIndex((entry) => entry.messageID === previousID || entry.draftID === previousID)
       : -1;
