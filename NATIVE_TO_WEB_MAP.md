@@ -23,7 +23,7 @@
 | `Store/AppPaths.swift`, `MorganCRMApp.swift` | Canonical path и lifecycle native приложения | `backend/.../AppPaths.swift`, `main.swift` | Отдельные web paths и graceful TDLib shutdown; native пути не используются |
 | `Telegram/TelegramMediaRecorder.swift` | Voice/video recording | `MediaRecorderDialog.tsx` + existing media send API | Переписано через browser MediaRecorder с permission/error/track cleanup; audio уходит как TDLib voice note |
 | `Views/ScheduleMessageView.swift`, `MessageScheduling.swift` | Scheduled message workflow | planned | Не смешивать с обычным send path; переносить отдельным этапом |
-| EventKit Focus calendar | Calendar permissions and event planning | planned backend macOS integration | Веб-клиент не имеет доступа к нативному EventKit workflow без серверного bridge |
+| EventKit Focus calendar | Calendar permissions and event planning | Google Calendar OAuth bridge: `GoogleCalendarService.swift` + `/api/calendar/google/*` | EventKit не используется; read-only Google API возвращает calendarList и day agenda в Europe/Kyiv |
 | AI Usage, Meet launcher, Credentials vault, Useful Links | Supporting app modules | `MeetingInviteDialog.tsx` + planned CRM modules | Meet launcher использует сохранённую backend-ссылку; AI Usage, credentials vault и useful links остаются gaps |
 
 В web project сохраняются адаптированные Foundation-only domain-копии: `TelegramMessage`, `TelegramModels`, `TelegramMediaModels`, `TelegramUserInfo`, `ChatHistory`, `CRMVisibility` и правило `MyChatBotRule`. Native checkout не редактируется. TDLib binary в web target — независимая копия arm64 dylib той же версии `1.8.67`.

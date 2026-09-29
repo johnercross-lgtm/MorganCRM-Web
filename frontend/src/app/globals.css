@@ -4064,3 +4064,122 @@ html[data-theme='light'] .hover-calendar-link {
 html[data-theme='light'] .focus-event-hover-description a {
   color: #1765b5;
 }
+
+/* === SYSTEM PULSE === */
+
+.focus-context {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.system-pulse {
+  margin-top: auto;
+  flex-shrink: 0;
+  padding: 15px;
+  border: 1px solid #303030;
+  border-radius: 13px;
+  background: #191919;
+  color: #ededed;
+}
+
+.system-pulse-heading,
+.pulse-metric-label,
+.pulse-thermal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.system-pulse-heading {
+  margin-bottom: 20px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.system-pulse-heading > span:first-child,
+.pulse-metric-label > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pulse-online,
+.pulse-offline {
+  font-size: 9px;
+  letter-spacing: .07em;
+}
+
+.pulse-online { color: #62ca94; }
+.pulse-offline { color: #df817c; }
+
+.pulse-metric {
+  margin-bottom: 17px;
+}
+
+.pulse-metric-label {
+  margin-bottom: 8px;
+  font-size: 11px;
+}
+
+.pulse-metric-label strong {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: #363636;
+}
+
+.pulse-track > div {
+  height: 100%;
+  border-radius: inherit;
+  background: #77a7ed;
+  transition: width .5s ease;
+}
+
+.pulse-metric:nth-of-type(3) .pulse-track > div {
+  background: #bc9dea;
+}
+
+.pulse-metric small {
+  display: block;
+  margin-top: 7px;
+  color: #929292;
+  font-size: 10px;
+}
+
+.pulse-thermal {
+  padding-top: 12px;
+  border-top: 1px solid #333;
+  color: #999;
+  font-size: 11px;
+}
+
+.pulse-thermal strong {
+  color: #e1e1e1;
+  font-weight: 600;
+}
+
+html[data-theme='light'] .system-pulse {
+  color: #252525;
+  border-color: #dedede;
+  background: #fff;
+}
+
+html[data-theme='light'] .pulse-track {
+  background: #e8e8e8;
+}
+
+html[data-theme='light'] .pulse-thermal {
+  border-color: #e8e8e8;
+}
+
+html[data-theme='light'] .pulse-thermal strong {
+  color: #333;
+}

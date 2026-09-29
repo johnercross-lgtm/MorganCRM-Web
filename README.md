@@ -21,7 +21,7 @@ npm run dev
 
 ### Google Calendar для «Фокуса»
 
-План дня читает события из основного Google Calendar через OAuth 2.0. Создайте в Google Cloud OAuth client типа **Web application**, включите Google Calendar API и добавьте redirect URI `http://127.0.0.1:8081/api/calendar/google/callback`. Перед запуском backend задайте:
+План дня читает события из подключённого Google Account через OAuth 2.0. Он показывает primary, MyChatBot и остальные доступные календари; можно выбрать один либо объединённый режим «Все календари». Создайте в Google Cloud OAuth client типа **Web application**, включите Google Calendar API и добавьте redirect URI `http://127.0.0.1:8081/api/calendar/google/callback`. Перед запуском backend задайте:
 
 ```sh
 export MORGANCRM_GOOGLE_CLIENT_ID="…"
@@ -29,7 +29,7 @@ export MORGANCRM_GOOGLE_CLIENT_SECRET="…"
 export MORGANCRM_GOOGLE_REDIRECT_URI="http://127.0.0.1:8081/api/calendar/google/callback"
 ```
 
-После этого в Фокусе появится кнопка «Подключить». Доступ только на чтение; refresh token хранится в macOS Keychain, а не в репозитории или CRM SQLite.
+После этого в Фокусе появится кнопка «Подключить». Day agenda работает в timezone `Europe/Kyiv`, разворачивает recurring events, включает all-day события, Meet, место и описание. Доступ только на чтение; refresh token хранится в macOS Keychain, а не в репозитории или CRM SQLite.
 
 Web использует отдельные каталоги:
 

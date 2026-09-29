@@ -1,6 +1,7 @@
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask,
-  FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
+  SystemSnapshot,
+    FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -25,6 +26,7 @@ const id = (value: string) => encodeURIComponent(value);
 
 export const api = {
   status: () => request<Authorization>('/status'),
+  systemMonitor: () => request<SystemSnapshot>('/system/monitor'),
   credentials: (apiID: string, apiHash: string) =>
     request<Authorization>('/telegram/credentials', { method: 'POST', body: JSON.stringify({ apiID, apiHash }) }),
   authorization: (value: string, firstName?: string, lastName?: string) =>

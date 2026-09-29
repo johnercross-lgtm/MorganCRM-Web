@@ -23,6 +23,7 @@ extension GoogleCalendarDTO: ResponseCodable {}
 extension GoogleCalendarAgendaDTO: ResponseCodable {}
 extension MeetingLinkSettingsDTO: ResponseCodable {}
 extension HealthDTO: ResponseCodable {}
+extension SystemSnapshotDTO: ResponseCodable {}
 extension HistoryDiagnosticsDTO: ResponseCodable {}
 
 public enum WebApplication {
@@ -33,10 +34,14 @@ public enum WebApplication {
         let telegram = TelegramEngine(repository: repository, eventHub: eventHub)
         let googleCalendar = GoogleCalendarService()
         let meetingLink = MeetingLinkService()
+        let systemMonitor = SystemMonitor()
         await telegram.start()
 
         let router = Router(context: MorganRequestContext.self)
         router.get("/health") { _, _ -> HealthDTO in HealthDTO(status: "ok") }
+        router.get("/api/system/monitor") { _, _ async -> SystemSnapshotDTO in
+            await systemMonitor.snapshot()
+        }
         router.get("/api/status") { _, _ -> AuthorizationDTO in await telegram.status() }
         router.post("/api/telegram/credentials") { request, context async throws -> AuthorizationDTO in
             let input = try await request.decode(as: TelegramCredentialsInput.self, context: context)

@@ -276,3 +276,10 @@ export type ServerEvent = {
   details?: ChatDetails;
   actor?: string;
 };
+
+export type SystemSnapshot = {
+  cpuPercent: number | null;
+  memoryUsed: number;
+  memoryTotal: number;
+  thermalState: string;
+};

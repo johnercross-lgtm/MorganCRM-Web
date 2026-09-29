@@ -7,6 +7,7 @@ import {
   Pencil, Pin, Plus, Search, SquarePen, SlidersHorizontal, Trash2,
 } from 'lucide-react';
 import { ChatRow } from './ChatRow';
+import { SystemPulse } from './SystemPulse';
 import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
 import { COLOR_TOKENS, folderTree, vocabularyTitle } from '@/lib/crm';
@@ -123,6 +124,7 @@ export function WorkspaceSidebar(props: Props) {
               Открыть Фокус <ChevronRight size={15} />
             </button>
             <div className="focus-context-stat"><Pin size={14} /> Закреплено: {lanes.focusPinned}</div>
+            <SystemPulse />
           </section>
         )}
 
