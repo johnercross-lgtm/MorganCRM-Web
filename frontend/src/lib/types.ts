@@ -230,7 +230,13 @@ export type FocusNote = {
   updatedAt?: DateValue;
 };
 
-export type GoogleCalendarEvent = { id: string; title: string; startsAt: DateValue; endsAt: DateValue; isAllDay: boolean; htmlLink?: string };
+export type GoogleCalendar = { id: string; summary: string; primary: boolean; backgroundColor?: string };
+export type GoogleCalendarEvent = {
+  id: string; calendarID: string; calendarSummary: string; calendarColor?: string;
+  title: string; startsAt: string; endsAt: string; isAllDay: boolean;
+  description?: string; conferenceLink?: string; location?: string; htmlLink?: string;
+};
+export type GoogleCalendarAgenda = { date: string; calendarID: string; events: GoogleCalendarEvent[] };
 export type GoogleCalendarSnapshot = { configured: boolean; connected: boolean; events: GoogleCalendarEvent[]; error?: string };
 export type MeetingLinkSettings = { primaryMeetURL: string };
 export type GoogleCalendarSettings = { clientID: string; clientSecret: string; redirectURI?: string };

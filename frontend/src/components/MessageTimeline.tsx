@@ -42,6 +42,7 @@ type Props = {
   primaryMeetURL?: string;
   onSaveMeetingLink?: (url: string) => Promise<void>;
   viewportMemory: Map<string, number>;
+  settleScrollAfterOpen?: boolean;
 };
 
 /** What Telegram says may be done with one message. Asked, never assumed. */
@@ -54,6 +55,7 @@ export function MessageTimeline(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const prependRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
   const newerRequestRef = useRef(false);
+  const quickOpenUserInteracted = useRef(false);
   const didInitializeScroll = useRef(false);
   const nearBottomRef = useRef(true);
   const previousLastID = useRef<string | undefined>(undefined);
@@ -132,14 +134,13 @@ export function MessageTimeline(props: Props) {
     if (!messages.length || !scrollRef.current) return;
     const element = scrollRef.current;
     if (!didInitializeScroll.current) {
-      const saved = viewportFor(props.viewportMemory, chatID);
-      if (saved !== undefined) {
-        virtualizer.scrollToOffset(saved, { align: 'start' });
-        nearBottomRef.current = isNearBottom(element.scrollHeight, element.scrollTop, element.clientHeight);
-      } else {
-        virtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
-        nearBottomRef.current = true;
+      // Every normal chat opening starts at the newest loaded message.
+      // Do not restore the previous viewport from another visit.
+      if (viewportFor(props.viewportMemory, chatID) !== undefined) {
+        props.viewportMemory.delete(chatID);
       }
+      virtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
+      nearBottomRef.current = true;
       didInitializeScroll.current = true;
       previousLastID.current = messages.at(-1)?.id;
       return;
@@ -178,6 +179,65 @@ export function MessageTimeline(props: Props) {
     }
     previousLastID.current = lastID;
   }, [chatID, messages.length, messages.at(-1)?.id, oldestID, page, props.viewportMemory, virtualizer]);
+
+  // Keep quick chat at the latest message while virtual rows
+  // are being measured. Stop as soon as the user interacts.
+  useEffect(() => {
+    if (!props.settleScrollAfterOpen || !messages.length) return;
+
+    const element = scrollRef.current;
+    if (!element) return;
+
+    let frame = 0;
+    let innerFrame = 0;
+    let stopped = false;
+
+    const pinToBottom = () => {
+      if (stopped || quickOpenUserInteracted.current) return;
+
+      virtualizer.scrollToIndex(messages.length - 1, {
+        align: 'end',
+      });
+
+      cancelAnimationFrame(innerFrame);
+      innerFrame = requestAnimationFrame(() => {
+        if (stopped || quickOpenUserInteracted.current) return;
+
+        element.scrollTop = Math.max(
+          0,
+          element.scrollHeight - element.clientHeight
+        );
+
+        nearBottomRef.current = true;
+      });
+    };
+
+    const schedulePin = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(pinToBottom);
+    };
+
+    const observer = new ResizeObserver(schedulePin);
+
+    observer.observe(element);
+
+    const spacer = element.querySelector('.virtual-spacer');
+    if (spacer) observer.observe(spacer);
+
+    schedulePin();
+
+    return () => {
+      stopped = true;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(innerFrame);
+    };
+  }, [
+    props.settleScrollAfterOpen,
+    messages.length,
+    messages.at(-1)?.id,
+    virtualizer,
+  ]);
 
   const loadOlder = useCallback(async (manual = false) => {
     if (!page?.hasOlder || loadingOlder || !page.oldestID || !scrollRef.current) return;
@@ -358,7 +418,14 @@ export function MessageTimeline(props: Props) {
       />
 
       <div className="timeline-shell">
-        <div className="timeline-scroll" ref={scrollRef} onScroll={handleScroll}>
+        <div
+          className="timeline-scroll"
+          ref={scrollRef}
+          onScroll={handleScroll}
+          onWheel={() => { quickOpenUserInteracted.current = true; }}
+          onTouchStart={() => { quickOpenUserInteracted.current = true; }}
+          onPointerDown={() => { quickOpenUserInteracted.current = true; }}
+        >
           {page?.hasOlder ? (
             <div className="history-start">
               <button onClick={() => void loadOlder(true)} disabled={loadingOlder}>

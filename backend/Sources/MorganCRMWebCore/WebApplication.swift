@@ -19,6 +19,8 @@ extension EmojiListDTO: ResponseCodable {}
 extension FocusDTO: ResponseCodable {}
 extension FocusNoteDTO: ResponseCodable {}
 extension GoogleCalendarSnapshotDTO: ResponseCodable {}
+extension GoogleCalendarDTO: ResponseCodable {}
+extension GoogleCalendarAgendaDTO: ResponseCodable {}
 extension MeetingLinkSettingsDTO: ResponseCodable {}
 extension HealthDTO: ResponseCodable {}
 extension HistoryDiagnosticsDTO: ResponseCodable {}
@@ -380,6 +382,18 @@ public enum WebApplication {
         }
         router.get("/api/calendar/google") { _, _ async -> GoogleCalendarSnapshotDTO in
             await googleCalendar.snapshot()
+        }
+        router.get("/api/calendar/google/calendars") { _, _ async throws -> [GoogleCalendarDTO] in
+            do { return try await googleCalendar.calendars() }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/calendar/google/events") { request, _ async throws -> GoogleCalendarAgendaDTO in
+            guard let date = queryValue(request, named: "date"),
+                  let calendarID = queryValue(request, named: "calendarID"), !calendarID.isEmpty else {
+                throw HTTPError(.badRequest, message: "Укажите дату и календарь Google.")
+            }
+            do { return try await googleCalendar.events(date: date, calendarID: calendarID) }
+            catch { throw httpError(error) }
         }
         router.put("/api/settings/google-calendar") { request, context async throws -> GoogleCalendarSnapshotDTO in
             let input = try await request.decode(as: GoogleCalendarSettingsInput.self, context: context)

@@ -282,7 +282,7 @@ export function MorganCRMWorkspace() {
     const existing = openRequests.current.get(chatID);
     if (existing) return existing;
     const promise = api.openChat(chatID).then((page) => {
-      setMessages((current) => ({ ...current, [chatID]: mergeMessagePage(current[chatID], page, current[chatID] ? 'older' : 'replace') }));
+      setMessages((current) => ({ ...current, [chatID]: mergeMessagePage(current[chatID], page, 'replace') }));
     }).catch((error) => {
       setServerError(error instanceof Error ? error.message : 'Не удалось открыть диалог.');
     }).finally(() => openRequests.current.delete(chatID));
@@ -691,6 +691,14 @@ export function MorganCRMWorkspace() {
             onUpdateWorkspaceNote={updateFocusNote}
             onDeleteWorkspaceNote={deleteFocusNote}
             onConnectGoogleCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
+            primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
+            chatChoices={allChats}
+            onSendMeeting={(chatID, text, scheduledFor) =>
+              handleSend(chatID, text, undefined, scheduledFor)
+            }
+            onSaveMeetingLink={async (url) => {
+              setMeetingLink(await api.configureMeetingLink(url));
+            }}
           />
         ) : (
           <div className="welcome-state">
@@ -738,6 +746,7 @@ export function MorganCRMWorkspace() {
             <div className="quick-chat-content">
               <MessageTimeline
                 key={`quick-${quickChat.id}`}
+                settleScrollAfterOpen
                 chat={quickChat}
                 chatChoices={allChats}
                 catalog={catalog}

@@ -1,6 +1,6 @@
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask,
-  FocusData, FocusScheduledMessage, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
+  FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -10,7 +10,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     cache: 'no-store',
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : `Ошибка сервера (${response.status})`);
+  if (!response.ok) {
+    const message = typeof body.error === 'string'
+      ? body.error
+      : typeof body.error?.message === 'string'
+        ? body.error.message
+        : `Ошибка сервера (${response.status})`;
+    throw new Error(message);
+  }
   return body as T;
 }
 
@@ -118,6 +125,9 @@ export const api = {
 
   focus: () => request<FocusData>('/focus'),
   googleCalendar: () => request<GoogleCalendarSnapshot>('/calendar/google'),
+  googleCalendars: () => request<GoogleCalendar[]>('/calendar/google/calendars'),
+  googleCalendarEvents: (date: string, calendarID: string) =>
+    request<GoogleCalendarAgenda>(`/calendar/google/events?${new URLSearchParams({ date, calendarID }).toString()}`),
   configureGoogleCalendar: (settings: import('./types').GoogleCalendarSettings) =>
     request<GoogleCalendarSnapshot>('/settings/google-calendar', { method: 'PUT', body: JSON.stringify(settings) }),
   meetingLink: () => request<import('./types').MeetingLinkSettings>('/settings/meeting-link'),
