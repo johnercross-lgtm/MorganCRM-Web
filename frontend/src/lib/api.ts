@@ -55,6 +55,22 @@ export const api = {
       { method: 'PATCH', body: JSON.stringify({ scheduledFor }) }
     ),
 
+  setDraft: (
+    chatID: string,
+    text: string,
+    replyToMessageID?: string,
+  ) =>
+    request<{ status: string }>(
+      `/chats/${id(chatID)}/draft`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          text,
+          replyToMessageID,
+        }),
+      },
+    ),
+
   sendMessage: (chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string) =>
     request<Message>(`/chats/${id(chatID)}/messages`, { method: 'POST', body: JSON.stringify({ text, replyToMessageID, scheduledFor }) }),
   sendMedia: (

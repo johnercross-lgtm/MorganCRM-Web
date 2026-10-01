@@ -74,6 +74,7 @@ export function MessageTimeline(props: Props) {
   const previousLastID = useRef<string | undefined>(undefined);
   const initialUnreadCount = useRef(Math.max(0, chat.unreadCount));
   const requestedCursors = useRef(new Set<string>());
+  const draftReplyRestoredForChat = useRef<string | undefined>(undefined);
   const ensureOpen = useRef(props.onEnsureOpen);
   const onPage = useRef(props.onPage);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -110,8 +111,44 @@ export function MessageTimeline(props: Props) {
     ensureOpen.current(chatID);
     setSelectedIDs(new Set());
     setPreview(undefined);
+    setReply(undefined);
+    draftReplyRestoredForChat.current = undefined;
     setAvailableReactionsByChatID({});
   }, [chatID]);
+
+  useEffect(() => {
+    if (!page) return;
+
+    const replyID = chat.draftReplyToMessageID;
+
+    if (!replyID) {
+      if (draftReplyRestoredForChat.current !== chatID) {
+        draftReplyRestoredForChat.current = chatID;
+      }
+      return;
+    }
+
+    if (draftReplyRestoredForChat.current === chatID) {
+      return;
+    }
+
+    const draftReply = messages.find(
+      (message) => message.id === replyID,
+    );
+
+    if (!draftReply) {
+      // It may appear after loading another history page.
+      return;
+    }
+
+    draftReplyRestoredForChat.current = chatID;
+    setReply(draftReply);
+  }, [
+    chatID,
+    chat.draftReplyToMessageID,
+    messages,
+    page,
+  ]);
 
   const toggleSelected = useCallback((messageID: string) => {
     setSelectedIDs((current) => {
@@ -598,6 +635,7 @@ export function MessageTimeline(props: Props) {
       </div>
 
       <MessageComposer
+        key={chat.id}
         chat={chat}
         chatChoices={props.chatChoices ?? []}
         primaryMeetURL={props.primaryMeetURL ?? ''}
@@ -1725,8 +1763,20 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   onSendAlbum: (files: File[], caption: string, replyTo?: string) => Promise<void>;
   onSaveMeetingLink: (url: string) => Promise<void>;
 }) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(chat.draftText ?? '');
   const [busy, setBusy] = useState(false);
+
+  const draftTimer = useRef<number | undefined>(undefined);
+
+  const serverDraft = useRef({
+    text: chat.draftText ?? '',
+    replyTo: chat.draftReplyToMessageID,
+  });
+
+  const liveDraft = useRef({
+    text: chat.draftText ?? '',
+    replyTo: reply?.id,
+  });
   const [meetingOpen, setMeetingOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [scheduledFor, setScheduledFor] = useState('');
@@ -1738,6 +1788,116 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const canSubmit = (text.trim().length > 0 || attachments.length > 0) && canSend && !busy;
+
+  useEffect(() => {
+    const remote = {
+      text: chat.draftText ?? '',
+      replyTo: chat.draftReplyToMessageID,
+    };
+
+    const current = liveDraft.current;
+    const previousServer = serverDraft.current;
+
+    const localIsClean =
+      current.text === previousServer.text &&
+      current.replyTo === previousServer.replyTo;
+
+    const remoteMatchesLocal =
+      remote.text === current.text &&
+      remote.replyTo === current.replyTo;
+
+    serverDraft.current = remote;
+
+    if (remoteMatchesLocal) {
+      return;
+    }
+
+    // A draft changed on another Telegram client.
+    // Do not destroy unsaved keystrokes in this browser.
+    if (localIsClean) {
+      liveDraft.current = remote;
+      setText(remote.text);
+    }
+  }, [
+    chat.draftText,
+    chat.draftReplyToMessageID,
+  ]);
+
+  useEffect(() => {
+    const snapshot = {
+      text,
+      replyTo: reply?.id,
+    };
+
+    liveDraft.current = snapshot;
+
+    window.clearTimeout(draftTimer.current);
+
+    const saved = serverDraft.current;
+
+    if (
+      snapshot.text === saved.text &&
+      snapshot.replyTo === saved.replyTo
+    ) {
+      return undefined;
+    }
+
+    draftTimer.current = window.setTimeout(() => {
+      void api
+        .setDraft(
+          chat.id,
+          snapshot.text,
+          snapshot.replyTo,
+        )
+        .catch((error) => {
+          console.warn(
+            '[draft] sync failed',
+            error,
+          );
+        });
+    }, 700);
+
+    return () => {
+      window.clearTimeout(draftTimer.current);
+    };
+  }, [
+    chat.id,
+    text,
+    reply?.id,
+  ]);
+
+  useEffect(() => {
+    const chatID = chat.id;
+
+    return () => {
+      window.clearTimeout(draftTimer.current);
+
+      const current = liveDraft.current;
+      const saved = serverDraft.current;
+
+      if (
+        current.text === saved.text &&
+        current.replyTo === saved.replyTo
+      ) {
+        return;
+      }
+
+      // Closing/minimizing/switching chats must not lose the last
+      // characters typed during the debounce window.
+      void api
+        .setDraft(
+          chatID,
+          current.text,
+          current.replyTo,
+        )
+        .catch((error) => {
+          console.warn(
+            '[draft] final flush failed',
+            error,
+          );
+        });
+    };
+  }, [chat.id]);
 
   useEffect(() => {
     const root = document.documentElement;

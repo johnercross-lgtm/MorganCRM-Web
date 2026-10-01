@@ -7680,3 +7680,23 @@ html[data-theme='light'] .voice-time-row {
     animation: none;
   }
 }
+
+
+/* === TELEGRAM CLOUD DRAFTS === */
+
+.chat-preview.has-draft {
+  color: #9a948f;
+}
+
+.chat-draft-label {
+  color: #dc765b;
+  font-weight: 700;
+}
+
+html[data-theme='light'] .chat-preview.has-draft {
+  color: #7e7772;
+}
+
+html[data-theme='light'] .chat-draft-label {
+  color: #c75e47;
+}

@@ -30,6 +30,10 @@ struct TelegramChat: Identifiable, Equatable {
     /// means this object did not include the field; false is an explicit empty state.
     var hasScheduledMessages: Bool? = nil
 
+    /// Telegram cloud draft for this conversation.
+    var draftText: String = ""
+    var draftReplyToMessageID: Int64? = nil
+
     static func fromChatObject(_ object: [String: Any]) -> TelegramChat? {
         guard let id = object.int64(forKey: "id") else { return nil }
 
@@ -37,6 +41,7 @@ struct TelegramChat: Identifiable, Equatable {
         let positions = object.array(forKey: "positions")?.compactMap { $0 as? [String: Any] } ?? []
         let mainPosition = positions.first { $0.chatListType == "chatListMain" }
         let archivePosition = positions.first { $0.chatListType == "chatListArchive" }
+        let draft = draftFields(from: object.dictionary(forKey: "draft_message"))
 
         return TelegramChat(
             id: id,
@@ -55,8 +60,41 @@ struct TelegramChat: Identifiable, Equatable {
             privateUserID: object.dictionary(forKey: "type")?.int64(forKey: "user_id"),
             canReactToMessages: object.dictionary(forKey: "permissions")?.bool(forKey: "can_react_to_messages"),
             availableReactions: TelegramChatReactionAvailability.from(object.dictionary(forKey: "available_reactions")),
-            hasScheduledMessages: object.bool(forKey: "has_scheduled_messages")
+            hasScheduledMessages: object.bool(forKey: "has_scheduled_messages"),
+            draftText: draft.text,
+            draftReplyToMessageID: draft.replyToMessageID
         )
+    }
+
+    private static func draftFields(
+        from draft: [String: Any]?
+    ) -> (text: String, replyToMessageID: Int64?) {
+        guard let draft else {
+            return ("", nil)
+        }
+
+        let reply = draft.dictionary(forKey: "reply_to")
+        let replyToMessageID: Int64?
+
+        if reply?.string(forKey: "@type") == "inputMessageReplyToMessage" {
+            replyToMessageID = reply?.int64(forKey: "message_id")
+        } else {
+            replyToMessageID = nil
+        }
+
+        let content = draft.dictionary(forKey: "content")
+
+        guard content?.string(forKey: "@type") == "draftMessageContentText" else {
+            return ("", replyToMessageID)
+        }
+
+        let text =
+            content?
+                .dictionary(forKey: "text")?
+                .string(forKey: "text")
+            ?? ""
+
+        return (text, replyToMessageID)
     }
 
     func allowsReaction(

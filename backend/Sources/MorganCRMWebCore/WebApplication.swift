@@ -163,6 +163,26 @@ public enum WebApplication {
             let chatID = try requireChatID(context)
             return await telegram.scheduledMessages(chatID: chatID)
         }
+        router.put("/api/chats/{chatID}/draft") { request, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(
+                as: DraftInput.self,
+                context: context
+            )
+
+            do {
+                try await telegram.setDraft(
+                    chatID: chatID,
+                    text: input.text,
+                    replyTo: input.replyToMessageID.flatMap(Int64.init)
+                )
+
+                return HealthDTO(status: "ok")
+            } catch {
+                throw httpError(error)
+            }
+        }
+
         router.post("/api/chats/{chatID}/messages") { request, context async throws -> MessageDTO in
             let chatID = try requireChatID(context)
             let input = try await request.decode(as: SendMessageInput.self, context: context)

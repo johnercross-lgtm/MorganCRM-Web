@@ -28,6 +28,10 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
   const folders = chatFolders(chat, catalog.folders);
   const tags = lookup(catalog.tags, chat.tagIDs);
   const labels = lookup(catalog.labels, chat.labelIDs);
+  const draftPreview = chat.draftText
+    ?.replace(/\s+/g, ' ')
+    .trim();
+
   // «Без статуса» is the absence of one, so it is not worth a badge.
   const showStatus = status !== undefined && status.role !== 'none';
   const hasMeta = showStatus || folders.length > 0 || tags.length > 0 || labels.length > 0
@@ -58,7 +62,17 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
             <time>{formatListTime(chat.lastMessageAt)}</time>
           </span>
           <span className="chat-row-bottom">
-            <span className="chat-preview">{previewText(chat)}</span>
+            <span className={`chat-preview ${draftPreview ? 'has-draft' : ''}`}>
+              {draftPreview ? (
+                <>
+                  <strong className="chat-draft-label">Черновик:</strong>
+                  {' '}
+                  {draftPreview}
+                </>
+              ) : (
+                previewText(chat)
+              )}
+            </span>
             {chat.unreadCount > 0 && <span className="unread-count">{chat.unreadCount > 99 ? '99+' : chat.unreadCount}</span>}
           </span>
           {hasMeta && (

@@ -8,6 +8,10 @@ import { makeCatalog, makeChat, makeChatActions, makeMessage, makeStatus } from 
 
 const catalog = makeCatalog({ statuses: [makeStatus({ id: 'in-progress', title: 'В работе', role: 'inProgress' })] });
 
+beforeEach(() => {
+  vi.spyOn(api, 'setDraft').mockResolvedValue({ status: 'ok' });
+});
+
 type TimelineProps = React.ComponentProps<typeof MessageTimeline>;
 
 function renderTimeline(page: MessagePage, overrides: Partial<TimelineProps> = {}) {
@@ -433,7 +437,10 @@ describe('Telegram message metadata', () => {
 });
 
 describe('message actions', () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(api, 'setDraft').mockResolvedValue({ status: 'ok' });
+  });
 
   it('offers edit and delete only once Telegram has answered', async () => {
     vi.spyOn(api, 'messageActions').mockResolvedValue(
@@ -552,6 +559,50 @@ describe('message actions', () => {
     await userEvent.click(screen.getByTitle('Показать сообщение'));
     await waitFor(() => expect(context).toHaveBeenCalledWith('chat-1', '900'));
     expect(await screen.findByText('Сообщение из истории')).toBeInTheDocument();
+  });
+});
+
+describe('Telegram cloud drafts', () => {
+  it('restores the Telegram draft into the composer', () => {
+    renderTimeline(
+      pageOf([makeMessage({ id: '1' })]),
+      {
+        chat: makeChat({
+          id: 'chat-1',
+          title: 'Черновик',
+          draftText: 'Не забыть уточнить стоимость',
+        }),
+      },
+    );
+
+    expect(
+      screen.getByLabelText('Сообщение'),
+    ).toHaveValue('Не забыть уточнить стоимость');
+  });
+
+  it('debounces edited composer text into Telegram draft storage', async () => {
+    const draft = vi
+      .spyOn(api, 'setDraft')
+      .mockResolvedValue({ status: 'ok' });
+
+    renderTimeline(
+      pageOf([makeMessage({ id: '1' })]),
+    );
+
+    const field = screen.getByLabelText('Сообщение');
+
+    await userEvent.type(field, 'Черновик');
+
+    await waitFor(
+      () => {
+        expect(draft).toHaveBeenCalledWith(
+          'chat-1',
+          'Черновик',
+          undefined,
+        );
+      },
+      { timeout: 1_500 },
+    );
   });
 });
 

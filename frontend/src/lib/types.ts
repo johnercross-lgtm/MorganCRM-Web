@@ -103,6 +103,8 @@ export type Chat = {
   hasNextAction: boolean;
   hasOpenTask: boolean;
   hasScheduledMessages: boolean;
+  draftText?: string;
+  draftReplyToMessageID?: string;
 };
 
 export type ChatDetails = {

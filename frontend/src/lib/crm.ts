@@ -228,6 +228,11 @@ export function isPendingID(id: string): boolean {
 
 /** What a chat row shows when there is no message text: a file, or nothing. */
 export function previewText(chat: Chat): string {
+  const draft = chat.draftText
+    ?.replace(/\s+/g, ' ')
+    .trim();
+
+  if (draft) return `Черновик: ${draft}`;
   if (chat.preview) return chat.preview;
   if (chat.username) return `@${chat.username}`;
   return 'Нет сообщений';

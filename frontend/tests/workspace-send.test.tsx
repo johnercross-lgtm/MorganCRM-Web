@@ -41,6 +41,7 @@ vi.mock('@/lib/api', async () => {
       context: never,
       openChat: () => Promise.resolve(network.openPages.shift() ?? network.openPages[0] ?? page([])),
       closeChat: () => Promise.resolve({ status: 'ok' }),
+      setDraft: () => Promise.resolve({ status: 'ok' }),
       history: never,
       messageActions: never,
       availableReactions: never,

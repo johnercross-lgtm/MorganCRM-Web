@@ -64,6 +64,8 @@ struct ChatDTO: Codable, Identifiable, Sendable {
     let hasNextAction: Bool
     let hasOpenTask: Bool
     let hasScheduledMessages: Bool
+    let draftText: String?
+    let draftReplyToMessageID: String?
 
     init(telegram: TelegramChat?, crm: CRMChatRecord, hasOpenTask: Bool = false) {
         id = String(crm.telegramID)
@@ -102,6 +104,10 @@ struct ChatDTO: Codable, Identifiable, Sendable {
             || crm.nextActionDueAt != nil
         self.hasOpenTask = hasOpenTask
         hasScheduledMessages = telegram?.hasScheduledMessages ?? false
+
+        let telegramDraft = telegram?.draftText ?? ""
+        draftText = telegramDraft.isEmpty ? nil : telegramDraft
+        draftReplyToMessageID = telegram?.draftReplyToMessageID.map(String.init)
     }
 }
 
@@ -632,6 +638,12 @@ struct SendMessageInput: Decodable, Sendable {
     let text: String
     let replyToMessageID: String?
     let scheduledFor: String?
+}
+
+
+struct DraftInput: Decodable, Sendable {
+    let text: String
+    let replyToMessageID: String?
 }
 
 struct SendAlbumFileInput: Decodable, Sendable {

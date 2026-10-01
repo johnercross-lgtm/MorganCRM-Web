@@ -168,6 +168,89 @@ actor TelegramEngine {
         return diagnostics.dto(history: history)
     }
 
+    func setDraft(
+        chatID: Int64,
+        text: String,
+        replyTo: Int64?
+    ) async throws {
+        guard authorization.state == "ready" else {
+            throw EngineError.telegramNotReady
+        }
+
+        let payload = Self.draftMessageObject(
+            text: text,
+            replyTo: replyTo,
+            date: Int(Date().timeIntervalSince1970)
+        )
+
+        let response = try await requestThrowing([
+            "@type": "setChatDraftMessage",
+            "chat_id": chatID,
+
+            // MorganCRM currently edits the root conversation,
+            // not a forum/direct-message topic.
+            "topic_id": NSNull(),
+
+            "draft_message": payload ?? NSNull()
+        ])
+
+        guard response.string(forKey: "@type") == "ok" else {
+            throw EngineError.invalidTelegramResponse
+        }
+
+        // Don't wait for updateChatDraftMessage to make our own UI current.
+        await refreshChat(chatID, unreadCount: nil)
+    }
+
+    static func draftMessageObject(
+        text: String,
+        replyTo: Int64?,
+        date: Int
+    ) -> [String: Any]? {
+        if text.isEmpty && replyTo == nil {
+            return nil
+        }
+
+        let replyObject: Any
+
+        if let replyTo {
+            replyObject = [
+                "@type": "inputMessageReplyToMessage",
+                "message_id": replyTo,
+                "quote": NSNull(),
+                "checklist_task_id": 0,
+                "poll_option_id": ""
+            ]
+        } else {
+            replyObject = NSNull()
+        }
+
+        let content: Any
+
+        if text.isEmpty {
+            content = NSNull()
+        } else {
+            content = [
+                "@type": "draftMessageContentText",
+                "text": [
+                    "@type": "formattedText",
+                    "text": text,
+                    "entities": []
+                ],
+                "link_preview_options": NSNull()
+            ]
+        }
+
+        return [
+            "@type": "draftMessage",
+            "reply_to": replyObject,
+            "date": date,
+            "content": content,
+            "effect_id": 0,
+            "suggested_post_info": NSNull()
+        ]
+    }
+
     func sendText(chatID: Int64, text: String, replyTo: Int64?, scheduledFor: Date? = nil) async throws -> MessageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1057,7 +1140,7 @@ actor TelegramEngine {
                 )
             )
 
-        case "updateChatTitle", "updateChatLastMessage", "updateChatPosition", "updateChatPermissions", "updateChatAvailableReactions":
+        case "updateChatTitle", "updateChatLastMessage", "updateChatPosition", "updateChatPermissions", "updateChatAvailableReactions", "updateChatDraftMessage":
             guard let chatID = update.int64(forKey: "chat_id") else { return }
             await refreshChat(chatID, unreadCount: nil)
             if chatID == openChatID {
