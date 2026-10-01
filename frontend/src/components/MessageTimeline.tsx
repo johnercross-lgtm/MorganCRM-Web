@@ -1309,7 +1309,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
     void submit(date.toISOString());
   };
 
-  const queueFiles = (files?: FileList | null) => {
+  const queueFiles = (files?: FileList | readonly File[] | null) => {
     if (!files?.length) return;
 
     const selected = Array.from(files);
@@ -1333,6 +1333,53 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   const removeAttachment = (file: File) => {
     if (busy) return;
     setAttachments((current) => current.filter((item) => item !== file));
+  };
+
+  const filesFromClipboard = (data: DataTransfer): File[] => {
+    const candidates: File[] = [];
+
+    for (const file of Array.from(data.files ?? [])) {
+      candidates.push(file);
+    }
+
+    for (const item of Array.from(data.items ?? [])) {
+      if (item.kind !== 'file') continue;
+
+      const file = item.getAsFile();
+
+      if (file) {
+        candidates.push(file);
+      }
+    }
+
+    const seen = new Set<string>();
+
+    return candidates.filter((file) => {
+      const key = [
+        file.name,
+        file.size,
+        file.type,
+        file.lastModified,
+      ].join(':');
+
+      if (seen.has(key)) {
+        return false;
+      }
+
+      seen.add(key);
+      return true;
+    });
+  };
+
+  const pasteFiles = (data: DataTransfer): boolean => {
+    const files = filesFromClipboard(data);
+
+    if (files.length === 0) {
+      return false;
+    }
+
+    queueFiles(files);
+    return true;
   };
 
   if (!canSend) {
@@ -1420,11 +1467,18 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
               void submit();
             }
           }}
+          onPaste={(event) => {
+            if (!pasteFiles(event.clipboardData)) {
+              return;
+            }
+
+            event.preventDefault();
+          }}
           placeholder="Сообщение…"
           rows={1}
           aria-label="Сообщение"
         />
-        <span className="composer-hint">⇧ Enter — новая строка</span>
+        <span className="composer-hint">⌘V — файл · ⇧ Enter — новая строка</span>
         {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('audio')} title="Записать голосовое" disabled={busy} aria-label="Записать голосовое"><Mic size={16} /></button>}
         {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('video')} title="Записать видео" disabled={busy} aria-label="Записать видео"><Video size={16} /></button>}
         <button className="send-button" onClick={() => void submit()} disabled={!canSubmit} aria-label="Отправить сообщение">

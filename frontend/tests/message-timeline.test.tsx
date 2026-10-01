@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageTimeline } from '@/components/MessageTimeline';
@@ -309,6 +309,41 @@ describe('composer', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
     await waitFor(() => expect(field).toHaveValue('Привет'));
     expect(screen.getByRole('alert')).toHaveTextContent('Нет сети');
+  });
+
+  it('queues a Finder clipboard file when it is pasted into the composer', () => {
+    renderTimeline(pageOf([makeMessage({ id: '1' })]));
+
+    const field = screen.getByLabelText('Сообщение');
+
+    const file = new File(
+      ['invoice'],
+      'invoice.pdf',
+      { type: 'application/pdf' },
+    );
+
+    fireEvent.paste(field, {
+      clipboardData: {
+        files: [file],
+        items: [
+          {
+            kind: 'file',
+            type: 'application/pdf',
+            getAsFile: () => file,
+          },
+        ],
+      },
+    });
+
+    expect(
+      screen.getByText('invoice.pdf'),
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getAllByText('invoice.pdf'),
+    ).toHaveLength(1);
+
+    expect(field).toHaveValue('');
   });
 
   it('queues several attachments and sends them with one submit', async () => {
