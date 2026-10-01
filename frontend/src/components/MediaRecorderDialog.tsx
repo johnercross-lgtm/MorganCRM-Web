@@ -8,7 +8,10 @@ type RecorderKind = 'audio' | 'video';
 export function MediaRecorderDialog({ kind, onClose, onSend }: {
   kind: RecorderKind;
   onClose: () => void;
-  onSend: (file: File) => Promise<void>;
+  onSend: (
+    file: File,
+    meta: { duration: number },
+  ) => Promise<void>;
 }) {
   const [stream, setStream] = useState<MediaStream>();
   const [state, setState] = useState<'loading' | 'ready' | 'recording' | 'recorded' | 'sending' | 'error'>('loading');
@@ -18,6 +21,9 @@ export function MediaRecorderDialog({ kind, onClose, onSend }: {
   const recorderRef = useRef<MediaRecorder | undefined>(undefined);
   const chunksRef = useRef<Blob[]>([]);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const squareStreamRef = useRef<MediaStream | undefined>(undefined);
+  const squareCanvasRef = useRef<HTMLCanvasElement | undefined>(undefined);
+  const drawFrameRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let active = true;
@@ -27,7 +33,19 @@ export function MediaRecorderDialog({ kind, onClose, onSend }: {
       setError('Этот браузер не поддерживает запись медиа.');
       return undefined;
     }
-    void navigator.mediaDevices.getUserMedia({ audio: true, video: kind === 'video' }).then((nextStream) => {
+    const constraints: MediaStreamConstraints = {
+      audio: true,
+      video: kind === 'video'
+        ? {
+            width: { ideal: 640 },
+            height: { ideal: 640 },
+            aspectRatio: { ideal: 1 },
+            frameRate: { ideal: 30, max: 30 },
+          }
+        : false,
+    };
+
+    void navigator.mediaDevices.getUserMedia(constraints).then((nextStream) => {
       acquired = nextStream;
       if (!active) { nextStream.getTracks().forEach((track) => track.stop()); return; }
       setStream(nextStream);
@@ -52,8 +70,126 @@ export function MediaRecorderDialog({ kind, onClose, onSend }: {
     return () => window.clearInterval(timer);
   }, [state]);
 
+  const stopSquarePipeline = () => {
+    if (drawFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(drawFrameRef.current);
+      drawFrameRef.current = undefined;
+    }
+
+    squareStreamRef.current?.getTracks().forEach(
+      (track) => track.stop(),
+    );
+
+    squareStreamRef.current = undefined;
+    squareCanvasRef.current = undefined;
+  };
+
+  const createSquareVideoStream = (): MediaStream => {
+    const source = videoRef.current;
+
+    if (!source) {
+      throw new Error('Камера ещё не готова.');
+    }
+
+    stopSquarePipeline();
+
+    const canvas = document.createElement('canvas');
+
+    canvas.width = 640;
+    canvas.height = 640;
+
+    const context = canvas.getContext('2d');
+
+    if (!context) {
+      throw new Error(
+        'Браузер не смог подготовить видеокружок.',
+      );
+    }
+
+    squareCanvasRef.current = canvas;
+
+    const draw = () => {
+      const width = source.videoWidth;
+      const height = source.videoHeight;
+
+      context.save();
+
+      context.clearRect(
+        0,
+        0,
+        640,
+        640,
+      );
+
+      context.fillStyle = '#000';
+      context.fillRect(
+        0,
+        0,
+        640,
+        640,
+      );
+
+      context.beginPath();
+      context.arc(
+        320,
+        320,
+        320,
+        0,
+        Math.PI * 2,
+      );
+      context.clip();
+
+      if (width > 0 && height > 0) {
+        const sourceSize = Math.min(
+          width,
+          height,
+        );
+
+        const sourceX =
+          (width - sourceSize) / 2;
+
+        const sourceY =
+          (height - sourceSize) / 2;
+
+        context.drawImage(
+          source,
+          sourceX,
+          sourceY,
+          sourceSize,
+          sourceSize,
+          0,
+          0,
+          640,
+          640,
+        );
+      }
+
+      context.restore();
+
+      drawFrameRef.current =
+        window.requestAnimationFrame(draw);
+    };
+
+    draw();
+
+    const output = canvas.captureStream(30);
+
+    for (const audioTrack of stream?.getAudioTracks() ?? []) {
+      output.addTrack(audioTrack.clone());
+    }
+
+    squareStreamRef.current = output;
+
+    return output;
+  };
+
   const cleanup = () => {
-    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    if (recorderRef.current?.state === 'recording') {
+      recorderRef.current.stop();
+    }
+
+    stopSquarePipeline();
+
     stream?.getTracks().forEach((track) => track.stop());
     if (recording) URL.revokeObjectURL(recording.url);
   };
@@ -67,12 +203,71 @@ export function MediaRecorderDialog({ kind, onClose, onSend }: {
     }
     chunksRef.current = [];
     setDuration(0);
-    const recorder = new MediaRecorder(stream);
+    let recordingStream = stream;
+
+    if (kind === 'video') {
+      try {
+        recordingStream = createSquareVideoStream();
+      } catch (reason) {
+        setState('error');
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : 'Не удалось подготовить видеокружок.',
+        );
+        return;
+      }
+    }
+
+    const preferredTypes = kind === 'video'
+      ? [
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/mp4',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+        ]
+      : [
+          'audio/webm;codecs=opus',
+          'audio/webm',
+          'audio/mp4',
+        ];
+
+    const mimeType = preferredTypes.find((type) =>
+      typeof MediaRecorder.isTypeSupported === 'function'
+        ? MediaRecorder.isTypeSupported(type)
+        : false
+    );
+
+    const options: MediaRecorderOptions = {
+      ...(mimeType ? { mimeType } : {}),
+      ...(kind === 'video'
+        ? {
+            videoBitsPerSecond: 1_400_000,
+            audioBitsPerSecond: 96_000,
+          }
+        : {
+            audioBitsPerSecond: 96_000,
+          }),
+    };
+
+    let recorder: MediaRecorder;
+
+    try {
+      recorder = new MediaRecorder(recordingStream, options);
+    } catch {
+      recorder = new MediaRecorder(recordingStream);
+    }
+
     recorderRef.current = recorder;
     recorder.ondataavailable = (event) => { if (event.data.size) chunksRef.current.push(event.data); };
-    recorder.onerror = () => { setState('error'); setError('Запись прервана браузером.'); };
+    recorder.onerror = () => {
+      stopSquarePipeline();
+      setState('error');
+      setError('Запись прервана браузером.');
+    };
     recorder.onstop = () => {
       const blob = new Blob(chunksRef.current, { type: recorder.mimeType || (kind === 'video' ? 'video/webm' : 'audio/webm') });
+      stopSquarePipeline();
       if (recording) URL.revokeObjectURL(recording.url);
       setRecording({ blob, url: URL.createObjectURL(blob) });
       setState('recorded');
@@ -83,14 +278,53 @@ export function MediaRecorderDialog({ kind, onClose, onSend }: {
   const stop = () => recorderRef.current?.state === 'recording' && recorderRef.current.stop();
   const send = async () => {
     if (!recording) return;
+
+    const blob = recording.blob;
+
+    if (blob.size === 0) {
+      setError('Запись получилась пустой. Попробуйте записать ещё раз.');
+      return;
+    }
+
+    if (blob.size > 64 * 1024 * 1024) {
+      setError(
+        `Запись слишком большая: ${formatFileSize(blob.size)}. Максимум для текущей отправки — 64 МБ.`
+      );
+      return;
+    }
+
     setState('sending');
+    setError('');
+
     try {
-      const extension = recording.blob.type.includes('mp4') ? 'mp4' : 'webm';
-      await onSend(new File([recording.blob], `${kind}-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}`, { type: recording.blob.type }));
+      const type = blob.type || (
+        kind === 'video'
+          ? 'video/webm'
+          : 'audio/webm'
+      );
+
+      const extension =
+        type.includes('mp4')
+          ? 'mp4'
+          : 'webm';
+
+      const file = new File(
+        [blob],
+        `${kind}-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}`,
+        { type },
+      );
+
+      await onSend(file, {
+        duration: Math.min(60, Math.max(0, duration)),
+      });
       close();
     } catch (reason) {
       setState('recorded');
-      setError(reason instanceof Error ? reason.message : 'Не удалось отправить запись.');
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : 'Не удалось отправить запись.'
+      );
     }
   };
 
@@ -107,6 +341,12 @@ export function MediaRecorderDialog({ kind, onClose, onSend }: {
           {recording && (kind === 'video'
             ? <video src={recording.url} controls playsInline />
             : <audio src={recording.url} controls />)}
+
+          {recording && (
+            <span className="recording-file-size">
+              {formatFileSize(recording.blob.size)}
+            </span>
+          )}
           {kind === 'audio' && !recording && <div className={`audio-orb ${state === 'recording' ? 'recording' : ''}`}><Mic size={30} /></div>}
           {state === 'loading' && <span className="recorder-loading"><LoaderCircle size={18} className="spin" /> Запрашиваем доступ…</span>}
           {state === 'recording' && <span className="recording-time"><i />{formatDuration(duration)}</span>}
@@ -126,4 +366,12 @@ export function MediaRecorderDialog({ kind, onClose, onSend }: {
 
 function formatDuration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} КБ`;
+  }
+
+  return `${(bytes / 1024 / 1024).toFixed(1)} МБ`;
 }

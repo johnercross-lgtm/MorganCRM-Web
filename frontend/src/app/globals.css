@@ -7216,3 +7216,259 @@ html[data-theme='light']
   color: #222;
   background: rgba(0, 0, 0, .07);
 }
+
+
+/* === QUIET TEXT INPUT FOCUS ===
+   Text controls should not draw a focus ring.
+   The caret itself is the focus indicator. */
+
+:where(
+  input,
+  textarea,
+  select,
+  [contenteditable="true"]
+):focus,
+:where(
+  input,
+  textarea,
+  select,
+  [contenteditable="true"]
+):focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Composer and sidebar search must keep exactly their idle appearance. */
+.composer:focus-within,
+.search-field:focus-within {
+  border-color: #303030 !important;
+  box-shadow: none !important;
+}
+
+/* Light theme idle borders. */
+html[data-theme='light'] .composer:focus-within,
+html[data-theme='light'] .search-field:focus-within {
+  border-color: #d8d8d8 !important;
+  box-shadow: none !important;
+}
+
+/* The inner text controls themselves are borderless in these surfaces. */
+.composer textarea:focus,
+.composer textarea:focus-visible,
+.search-field input:focus,
+.search-field input:focus-visible {
+  border-color: transparent !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+
+/* === TELEGRAM VIDEO NOTES === */
+
+.message-bubble.video-note-bubble,
+.message-bubble.video-note-bubble.outgoing {
+  position: relative;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.video-note-video {
+  display: block;
+  width: min(220px, 52vw) !important;
+  height: min(220px, 52vw) !important;
+  max-width: none;
+  max-height: none !important;
+  margin: 0 !important;
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 50% !important;
+  background: #111;
+  object-fit: cover !important;
+  aspect-ratio: 1 / 1 !important;
+  clip-path: circle(50% at 50% 50%);
+  box-shadow:
+    0 5px 18px rgba(0, 0, 0, .18),
+    inset 0 0 0 1px rgba(255, 255, 255, .035);
+}
+
+.video-note-bubble .message-meta {
+  min-height: 16px;
+  margin-top: 4px;
+  padding: 0 7px;
+  color: #8f98a4;
+}
+
+.video-note-bubble .sent-icon {
+  color: #699aeb;
+}
+
+.video-note-bubble .forward-origin,
+.video-note-bubble .quoted-message {
+  width: min(220px, 52vw);
+  box-sizing: border-box;
+}
+
+.message-row.failed .video-note-bubble {
+  padding-bottom: 4px;
+}
+
+html[data-theme='light'] .message-bubble.video-note-bubble,
+html[data-theme='light'] .message-bubble.video-note-bubble.outgoing {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+html[data-theme='light'] .video-note-video {
+  border-color: rgba(0, 0, 0, .08);
+  background: #ddd;
+  box-shadow:
+    0 5px 18px rgba(25, 35, 45, .12),
+    inset 0 0 0 1px rgba(255, 255, 255, .45);
+}
+
+html[data-theme='light'] .video-note-bubble .message-meta {
+  color: #7c8794;
+}
+
+@media (max-width: 620px) {
+  .video-note-video {
+    width: min(190px, 58vw) !important;
+    height: min(190px, 58vw) !important;
+  }
+
+  .video-note-bubble .forward-origin,
+  .video-note-bubble .quoted-message {
+    width: min(190px, 58vw);
+  }
+}
+
+
+/* === VIDEO NOTE TELEGRAM PLAYER === */
+
+.video-note-player {
+  position: relative;
+  display: block;
+  width: min(220px, 52vw);
+  height: min(220px, 52vw);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.video-note-ring {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  transform: rotate(-90deg);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.video-note-ring-track {
+  fill: none;
+  stroke: rgba(0, 0, 0, .08);
+  stroke-width: 2.3;
+}
+
+.video-note-ring-progress {
+  fill: none;
+  stroke: #6e9df0;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset .12s linear;
+}
+
+.video-note-video {
+  display: block;
+  width: min(220px, 52vw) !important;
+  height: min(220px, 52vw) !important;
+  margin: 0 !important;
+  border: 1px solid rgba(0, 0, 0, .08);
+  border-radius: 50% !important;
+  background: #111;
+  object-fit: cover !important;
+  aspect-ratio: 1 / 1 !important;
+  clip-path: circle(50% at 50% 50%);
+  pointer-events: none;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, .12),
+    inset 0 0 0 1px rgba(255, 255, 255, .04);
+}
+
+.video-note-play-indicator {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(0, 0, 0, .42);
+  font-size: 22px;
+  line-height: 1;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
+.video-note-player.playing .video-note-play-indicator {
+  opacity: 0;
+}
+
+.video-note-tools {
+  align-self: center;
+}
+
+.video-note-tools button {
+  width: 32px;
+  height: 32px;
+}
+
+.video-note-bubble .message-meta {
+  justify-content: center;
+  margin-top: 6px;
+}
+
+html[data-theme='light'] .video-note-ring-track {
+  stroke: rgba(0, 0, 0, .08);
+}
+
+html[data-theme='light'] .video-note-video {
+  border-color: rgba(0, 0, 0, .1);
+  background: #dfe3e8;
+}
+
+@media (max-width: 620px) {
+  .video-note-player,
+  .video-note-video {
+    width: min(190px, 58vw) !important;
+    height: min(190px, 58vw) !important;
+  }
+}
+
+
+/* === RECORDER FILE SIZE === */
+
+.recording-file-size {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 3;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: #fff;
+  background: rgba(0, 0, 0, .48);
+  font-size: 10px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+}
+

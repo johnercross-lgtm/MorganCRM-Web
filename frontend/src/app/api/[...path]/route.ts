@@ -1,7 +1,13 @@
 import type { NextRequest } from 'next/server';
 
 const backendOrigin = 'http://127.0.0.1:8081';
-const forwardableHeaders = ['accept', 'content-type', 'if-none-match'];
+const forwardableHeaders = [
+  'accept',
+  'content-type',
+  'if-none-match',
+  'range',
+  'if-range',
+];
 
 async function forward(request: NextRequest): Promise<Response> {
   const incoming = new URL(request.url);
@@ -21,7 +27,15 @@ async function forward(request: NextRequest): Promise<Response> {
       signal: AbortSignal.timeout(120_000),
     });
     const responseHeaders = new Headers();
-    for (const name of ['content-type', 'cache-control', 'etag', 'location']) {
+    for (const name of [
+      'content-type',
+      'cache-control',
+      'etag',
+      'location',
+      'accept-ranges',
+      'content-range',
+      'content-length',
+    ]) {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }

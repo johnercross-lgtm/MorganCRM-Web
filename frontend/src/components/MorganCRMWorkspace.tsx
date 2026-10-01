@@ -576,10 +576,33 @@ export function MorganCRMWorkspace() {
     return handleSend(chatID, message.text, message.replyToMessageID, undefined, messageID).catch(() => undefined);
   }, [handleSend, store]);
 
-  const handleSendMedia = useCallback(async (chatID: string, file: File, caption: string, replyTo?: string) => {
+  const handleSendMedia = useCallback(async (
+    chatID: string,
+    file: File,
+    caption: string,
+    replyTo?: string,
+    options?: {
+      asVideoNote?: boolean;
+      duration?: number;
+    },
+  ) => {
     const dataBase64 = await fileAsBase64(file);
-    const message = await api.sendMedia(chatID, file.name, file.type || 'application/octet-stream', dataBase64, caption, replyTo);
-    store.dispatch({ type: 'send.acknowledged', chatID, message });
+
+    const message = await api.sendMedia(
+      chatID,
+      file.name,
+      file.type || 'application/octet-stream',
+      dataBase64,
+      caption,
+      replyTo,
+      options,
+    );
+
+    store.dispatch({
+      type: 'send.acknowledged',
+      chatID,
+      message,
+    });
   }, [store]);
 
   const handleSendAlbum = useCallback(async (
@@ -829,7 +852,15 @@ export function MorganCRMWorkspace() {
             }
             onRetry={(messageID) => retryMessage(activeChat.id, messageID)}
             onSendToChat={handleSend}
-            onSendMedia={(file, caption, replyTo) => handleSendMedia(activeChat.id, file, caption, replyTo)}
+            onSendMedia={(file, caption, replyTo, options) =>
+              handleSendMedia(
+                activeChat.id,
+                file,
+                caption,
+                replyTo,
+                options,
+              )
+            }
             onSendAlbum={(files, caption, replyTo) =>
               handleSendAlbum(activeChat.id, files, caption, replyTo)
             }
@@ -948,12 +979,13 @@ export function MorganCRMWorkspace() {
                   retryMessage(quickChat.id, messageID)
                 }
                 onSendToChat={handleSend}
-                onSendMedia={(file, caption, replyTo) =>
+                onSendMedia={(file, caption, replyTo, options) =>
                   handleSendMedia(
                     quickChat.id,
                     file,
                     caption,
                     replyTo,
+                    options,
                   )
                 }
                 onSendAlbum={(files, caption, replyTo) =>
@@ -1035,13 +1067,50 @@ function RailButton({ title, active, onClick, children }: {
 function fileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Не удалось прочитать файл.'));
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const comma = result.indexOf(',');
-      if (comma < 0) reject(new Error('Не удалось подготовить вложение.'));
-      else resolve(result.slice(comma + 1));
+
+    reader.onerror = () => {
+      reject(new Error('Не удалось прочитать файл.'));
     };
+
+    reader.onload = () => {
+      const result =
+        typeof reader.result === 'string'
+          ? reader.result
+          : '';
+
+      /*
+       * Не ищем первую запятую.
+       *
+       * MediaRecorder может вернуть MIME:
+       * video/mp4;codecs=avc1.42E01E,mp4a.40.2
+       *
+       * Поэтому первая запятая может принадлежать списку codecs,
+       * а не быть разделителем data URL.
+       */
+      const marker = ';base64,';
+      const markerIndex = result.indexOf(marker);
+
+      if (markerIndex < 0) {
+        reject(
+          new Error(
+            `Не удалось подготовить вложение (${file.type || 'unknown MIME'}).`
+          )
+        );
+        return;
+      }
+
+      const base64 = result.slice(
+        markerIndex + marker.length
+      );
+
+      if (!base64) {
+        reject(new Error('Получен пустой файл.'));
+        return;
+      }
+
+      resolve(base64);
+    };
+
     reader.readAsDataURL(file);
   });
 }

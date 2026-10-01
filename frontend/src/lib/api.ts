@@ -57,8 +57,33 @@ export const api = {
 
   sendMessage: (chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string) =>
     request<Message>(`/chats/${id(chatID)}/messages`, { method: 'POST', body: JSON.stringify({ text, replyToMessageID, scheduledFor }) }),
-  sendMedia: (chatID: string, fileName: string, mimeType: string, dataBase64: string, caption: string, replyToMessageID?: string) =>
-    request<Message>(`/chats/${id(chatID)}/media`, { method: 'POST', body: JSON.stringify({ fileName, mimeType, dataBase64, caption, replyToMessageID }) }),
+  sendMedia: (
+    chatID: string,
+    fileName: string,
+    mimeType: string,
+    dataBase64: string,
+    caption: string,
+    replyToMessageID?: string,
+    options?: {
+      asVideoNote?: boolean;
+      duration?: number;
+    },
+  ) =>
+    request<Message>(
+      `/chats/${id(chatID)}/media`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fileName,
+          mimeType,
+          dataBase64,
+          caption,
+          replyToMessageID,
+          asVideoNote: options?.asVideoNote ?? false,
+          duration: options?.duration,
+        }),
+      },
+    ),
   sendAlbum: (
     chatID: string,
     files: { fileName: string; mimeType: string; dataBase64: string }[],

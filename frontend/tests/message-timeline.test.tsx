@@ -106,6 +106,159 @@ describe('album rendering', () => {
   });
 });
 
+describe('Telegram video note chrome', () => {
+  it('uses custom tap-to-play UI without native controls', () => {
+    renderTimeline(
+      pageOf([
+        makeMessage({
+          id: 'video-note-ui-1',
+          media: {
+            kind: 'videoNote',
+            fileID: 'video-note-ui-file',
+            name: 'Видеосообщение',
+            mimeType: 'video/mp4',
+            width: 240,
+            height: 240,
+            duration: 9,
+          },
+        }),
+      ]),
+    );
+
+    expect(
+      document.querySelector('.video-note-player'),
+    ).toBeInTheDocument();
+
+    expect(
+      document.querySelector('.video-note-ring-progress'),
+    ).toBeInTheDocument();
+
+    const video = document.querySelector(
+      'video.video-note-video',
+    );
+
+    expect(video).toBeInTheDocument();
+    expect(video).not.toHaveAttribute('controls');
+  });
+
+  it('shows only the context menu shortcut near a round video note', () => {
+    renderTimeline(
+      pageOf([
+        makeMessage({
+          id: 'video-note-ui-2',
+          media: {
+            kind: 'videoNote',
+            fileID: 'video-note-ui-file-2',
+            name: 'Видеосообщение',
+            mimeType: 'video/mp4',
+            width: 240,
+            height: 240,
+            duration: 9,
+          },
+        }),
+      ]),
+    );
+
+    expect(
+      screen.getByLabelText('Ещё'),
+    ).toBeInTheDocument();
+
+    expect(
+      screen.queryByLabelText('Реакция'),
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.queryByLabelText('Ответить'),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe('Telegram video notes', () => {
+  it('renders an incoming Telegram video note as a circular media bubble', () => {
+    renderTimeline(
+      pageOf([
+        makeMessage({
+          id: 'video-note-1',
+          media: {
+            kind: 'videoNote',
+            fileID: 'video-note-file',
+            name: 'Видеосообщение',
+            mimeType: 'video/mp4',
+            width: 240,
+            height: 240,
+            duration: 8,
+          },
+        }),
+      ]),
+    );
+
+    const video = document.querySelector(
+      'video.video-note-video',
+    );
+
+    expect(video).toBeInTheDocument();
+
+    expect(
+      video?.closest('.message-bubble'),
+    ).toHaveClass('video-note-bubble');
+  });
+
+  it('renders video recorded by MorganCRM as the same round video-note UI', () => {
+    renderTimeline(
+      pageOf([
+        makeMessage({
+          id: 'video-note-2',
+          isOutgoing: true,
+          media: {
+            kind: 'video',
+            fileID: 'recorded-video-file',
+            name: 'video-2026-10-01T20-55-00-000Z.webm',
+            mimeType: 'video/webm',
+            duration: 5,
+          },
+        }),
+      ]),
+    );
+
+    const video = document.querySelector(
+      'video.video-note-video',
+    );
+
+    expect(video).toBeInTheDocument();
+
+    expect(
+      video?.closest('.message-bubble'),
+    ).toHaveClass('video-note-bubble');
+  });
+
+  it('keeps an ordinary Telegram video rectangular', () => {
+    renderTimeline(
+      pageOf([
+        makeMessage({
+          id: 'regular-video',
+          media: {
+            kind: 'video',
+            fileID: 'normal-video-file',
+            name: 'presentation.mp4',
+            mimeType: 'video/mp4',
+            width: 1920,
+            height: 1080,
+            duration: 20,
+          },
+        }),
+      ]),
+    );
+
+    expect(
+      document.querySelector('video.message-video'),
+    ).toBeInTheDocument();
+
+    expect(
+      document.querySelector('video.video-note-video'),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe('Telegram message metadata', () => {
   it('draws a service event as a light line instead of a bubble', () => {
     renderTimeline(pageOf([makeMessage({ id: '1', text: '', serviceText: 'Анна добавила: Пётр' })]));

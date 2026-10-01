@@ -578,6 +578,8 @@ struct SendMediaInput: Decodable, Sendable {
     let dataBase64: String
     let caption: String?
     let replyToMessageID: String?
+    let asVideoNote: Bool?
+    let duration: Int?
 }
 
 struct EditMessageInput: Decodable, Sendable {

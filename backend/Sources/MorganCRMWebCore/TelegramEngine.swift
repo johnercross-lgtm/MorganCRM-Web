@@ -232,21 +232,48 @@ actor TelegramEngine {
         try data.write(to: fileURL, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: fileURL.path)
 
-        let file: [String: Any] = ["@type": "inputFileLocal", "path": fileURL.path]
+        let file: [String: Any] = [
+            "@type": "inputFileLocal",
+            "path": fileURL.path
+        ]
+
         let caption = input.caption ?? ""
         let content: [String: Any]
-        if input.mimeType.lowercased().hasPrefix("image/") {
+        let normalizedMimeType = input.mimeType.lowercased()
+
+        if input.asVideoNote == true {
+            guard normalizedMimeType.hasPrefix("video/mp4") else {
+                throw EngineError.invalidVideoNoteFormat
+            }
+
+            let duration = min(
+                60,
+                max(0, input.duration ?? 0)
+            )
+
+            content = [
+                "@type": "inputMessageVideoNote",
+                "video_note": [
+                    "@type": "inputVideoNote",
+                    "video_note": file,
+                    "thumbnail": NSNull(),
+                    "duration": duration,
+                    "length": 640
+                ],
+                "self_destruct_type": NSNull()
+            ]
+        } else if normalizedMimeType.hasPrefix("image/") {
             content = ["@type": "inputMessagePhoto", "photo": [
                 "@type": "inputPhoto", "photo": file, "thumbnail": NSNull(), "video": NSNull(),
                 "added_sticker_file_ids": [], "width": 0, "height": 0
             ], "caption": ["@type": "formattedText", "text": caption, "entities": []]]
-        } else if input.mimeType.lowercased().hasPrefix("video/") {
+        } else if normalizedMimeType.hasPrefix("video/") {
             content = ["@type": "inputMessageVideo", "video": ["@type": "inputVideo", "video": file,
                        "thumbnail": NSNull(), "cover": NSNull(), "start_timestamp": 0,
                        "added_sticker_file_ids": [], "duration": 0, "width": 0, "height": 0,
                        "supports_streaming": false],
                        "caption": ["@type": "formattedText", "text": caption, "entities": []]]
-        } else if input.mimeType.lowercased().hasPrefix("audio/") {
+        } else if normalizedMimeType.hasPrefix("audio/") {
             content = ["@type": "inputMessageVoiceNote", "voice_note": [
                 "@type": "inputVoiceNote", "voice_note": file, "duration": 0, "waveform": ""
             ], "caption": ["@type": "formattedText", "text": caption, "entities": []],
@@ -1922,6 +1949,7 @@ actor TelegramEngine {
         case emptyMessage
         case invalidScheduledDate
         case invalidMedia
+        case invalidVideoNoteFormat
         case mediaUnavailable
         case mediaTooLarge
         case invalidTelegramResponse
@@ -1938,6 +1966,7 @@ actor TelegramEngine {
             case .emptyMessage: "Введите текст сообщения."
             case .invalidScheduledDate: "Выберите время в будущем для отложенного сообщения."
             case .invalidMedia: "Файл пустой, повреждён или больше 64 МБ."
+            case .invalidVideoNoteFormat: "Telegram-кружок должен быть записан в MP4/H.264. Этот браузер создал другой формат."
             case .mediaUnavailable: "Файл Telegram пока недоступен."
             case .mediaTooLarge: "Файл больше допустимого размера для просмотра в браузере."
             case .invalidTelegramResponse: "Telegram не вернул сообщение."

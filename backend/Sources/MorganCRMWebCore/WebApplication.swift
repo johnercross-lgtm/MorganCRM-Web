@@ -464,18 +464,58 @@ public enum WebApplication {
             } catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
-        router.get("/api/media/{fileID}") { _, context async throws -> Response in
+        router.get("/api/media/{fileID}") { request, context async throws -> Response in
             let rawFileID = try context.parameters.require("fileID")
+
             guard let fileID = Int64(rawFileID) else {
-                throw HTTPError(.badRequest, message: "Некорректный идентификатор файла.")
+                throw HTTPError(
+                    .badRequest,
+                    message: "Некорректный идентификатор файла."
+                )
             }
+
             do {
                 let file = try await telegram.media(fileID: fileID)
+                let totalSize = file.data.count
+
                 var headers = HTTPFields()
                 headers[.contentType] = file.mimeType
                 headers[.cacheControl] = "private, max-age=300"
-                return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: file.data)))
-            } catch { throw httpError(error) }
+                headers[.acceptRanges] = "bytes"
+
+                if let rangeHeader = request.headers[.range],
+                   let range = Self.mediaByteRange(
+                       rangeHeader,
+                       totalSize: totalSize
+                   ) {
+                    let chunk = file.data.subdata(in: range)
+
+                    headers[.contentRange] =
+                        "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(totalSize)"
+
+                    headers[.contentLength] = String(chunk.count)
+
+                    return Response(
+                        status: .partialContent,
+                        headers: headers,
+                        body: .init(
+                            byteBuffer: ByteBuffer(data: chunk)
+                        )
+                    )
+                }
+
+                headers[.contentLength] = String(totalSize)
+
+                return Response(
+                    status: .ok,
+                    headers: headers,
+                    body: .init(
+                        byteBuffer: ByteBuffer(data: file.data)
+                    )
+                )
+            } catch {
+                throw httpError(error)
+            }
         }
 
         let webSocketRouter = Router(context: BasicWebSocketRequestContext.self)
@@ -531,6 +571,77 @@ public enum WebApplication {
         let raw = try context.parameters.require("chatID")
         guard let value = Int64(raw) else { throw HTTPError(.badRequest, message: "Некорректный идентификатор чата.") }
         return value
+    }
+
+    private static func mediaByteRange(
+        _ header: String,
+        totalSize: Int
+    ) -> Range<Int>? {
+        guard totalSize > 0 else {
+            return nil
+        }
+
+        let value = header
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard value.lowercased().hasPrefix("bytes=") else {
+            return nil
+        }
+
+        let specification = String(value.dropFirst(6))
+            .split(separator: ",", maxSplits: 1)
+            .first
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let specification,
+              !specification.isEmpty else {
+            return nil
+        }
+
+        let parts = specification.split(
+            separator: "-",
+            maxSplits: 1,
+            omittingEmptySubsequences: false
+        )
+
+        guard parts.count == 2 else {
+            return nil
+        }
+
+        let startText = String(parts[0])
+        let endText = String(parts[1])
+
+        // bytes=-500 → последние 500 байт
+        if startText.isEmpty {
+            guard let suffixLength = Int(endText),
+                  suffixLength > 0 else {
+                return nil
+            }
+
+            let length = min(suffixLength, totalSize)
+            return (totalSize - length)..<totalSize
+        }
+
+        guard let start = Int(startText),
+              start >= 0,
+              start < totalSize else {
+            return nil
+        }
+
+        // bytes=1000- → от 1000 до конца
+        if endText.isEmpty {
+            return start..<totalSize
+        }
+
+        guard let requestedEnd = Int(endText),
+              requestedEnd >= start else {
+            return nil
+        }
+
+        let end = min(requestedEnd, totalSize - 1)
+
+        return start..<(end + 1)
     }
 
     private static func queryValue(_ request: Request, named name: String) -> String? {

@@ -38,7 +38,15 @@ type Props = {
   onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onRetry: (messageID: string) => Promise<void>;
   onSendToChat?: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
-  onSendMedia: (file: File, caption: string, replyTo?: string) => Promise<void>;
+  onSendMedia: (
+    file: File,
+    caption: string,
+    replyTo?: string,
+    options?: {
+      asVideoNote?: boolean;
+      duration?: number;
+    },
+  ) => Promise<void>;
   onSendAlbum: (files: File[], caption: string, replyTo?: string) => Promise<void>;
   onReaction: (messageID: string, emoji: string, isChosen: boolean) => Promise<void>;
   primaryMeetURL?: string;
@@ -698,7 +706,7 @@ function MessageRow(props: {
         {!message.isOutgoing && !continues && props.isGroupChat && (
           <span className="message-sender">{message.senderName || 'Участник'}</span>
         )}
-        <div className={`message-bubble ${message.isOutgoing ? 'outgoing' : ''}`}>
+        <div className={`message-bubble ${message.isOutgoing ? 'outgoing' : ''} ${isRoundVideoMessage(message) ? 'video-note-bubble' : ''}`}>
           {message.forwardedFrom && (
             <div className="forward-origin"><Forward size={11} /> Переслано от {message.forwardedFrom}</div>
           )}
@@ -790,18 +798,22 @@ function MessageRow(props: {
         )}
 
         {!message.isOptimistic && (
-          <div className="message-tools">
-            <button
-              type="button"
-              aria-label="Реакция"
-              title="Реакция"
-              onClick={(event) => { props.onLoadReactions(); picker.openBelow(event.currentTarget); }}
-            >
-              <SmilePlus size={14} />
-            </button>
-            <button type="button" aria-label="Ответить" title="Ответить" onClick={props.onReply}>
-              <CornerUpLeft size={14} />
-            </button>
+          <div className={`message-tools ${isRoundVideoMessage(message) ? 'video-note-tools' : ''}`}>
+            {!isRoundVideoMessage(message) && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Реакция"
+                  title="Реакция"
+                  onClick={(event) => { props.onLoadReactions(); picker.openBelow(event.currentTarget); }}
+                >
+                  <SmilePlus size={14} />
+                </button>
+                <button type="button" aria-label="Ответить" title="Ответить" onClick={props.onReply}>
+                  <CornerUpLeft size={14} />
+                </button>
+              </>
+            )}
             <button type="button" aria-label="Ещё" title="Ещё" onClick={(event) => { props.onLoadCapabilities(); menu.openBelow(event.currentTarget); }}>
               <MoreHorizontal size={14} />
             </button>
@@ -968,6 +980,146 @@ function AlbumMediaGrid({
   );
 }
 
+function isRoundVideoMessage(message: Message): boolean {
+  const media = message.media;
+
+  if (!media) return false;
+
+  if (media.kind === 'videoNote') {
+    return true;
+  }
+
+  /*
+   * Видео, записанное встроенным рекордером MorganCRM, сейчас отправляется
+   * Telegram как обычный video attachment. Сам рекордер создаёт имя
+   * `video-<ISO date>...`, поэтому визуально сохраняем для него семантику
+   * видеосообщения внутри CRM.
+   */
+  return (
+    message.isOutgoing &&
+    media.kind === 'video' &&
+    /^video-\d{4}-\d{2}-\d{2}T/i.test(media.name ?? '')
+  );
+}
+
+
+function RoundVideoNote({
+  url,
+  title,
+}: {
+  url: string;
+  title: string;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return undefined;
+
+    const sync = () => {
+      const duration =
+        Number.isFinite(video.duration) && video.duration > 0
+          ? video.duration
+          : 0;
+
+      const nextProgress =
+        duration > 0
+          ? Math.min(1, Math.max(0, video.currentTime / duration))
+          : 0;
+
+      setProgress(nextProgress);
+      setPlaying(!video.paused && !video.ended);
+    };
+
+    sync();
+
+    const events = [
+      'loadedmetadata',
+      'timeupdate',
+      'play',
+      'pause',
+      'ended',
+      'seeking',
+      'seeked',
+    ] as const;
+
+    for (const eventName of events) {
+      video.addEventListener(eventName, sync);
+    }
+
+    return () => {
+      for (const eventName of events) {
+        video.removeEventListener(eventName, sync);
+      }
+    };
+  }, []);
+
+  const togglePlayback = () => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (video.paused || video.ended) {
+      if (video.ended) {
+        video.currentTime = 0;
+      }
+
+      void video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className={`video-note-player ${playing ? 'playing' : ''}`}
+      onClick={togglePlayback}
+      aria-label={playing ? 'Пауза видеосообщения' : 'Воспроизвести видеосообщение'}
+      title={title}
+    >
+      <svg
+        className="video-note-ring"
+        viewBox="0 0 100 100"
+        aria-hidden="true"
+      >
+        <circle
+          className="video-note-ring-track"
+          cx="50"
+          cy="50"
+          r="48"
+          pathLength="100"
+        />
+        <circle
+          className="video-note-ring-progress"
+          cx="50"
+          cy="50"
+          r="48"
+          pathLength="100"
+          strokeDasharray="100"
+          strokeDashoffset={100 - progress * 100}
+        />
+      </svg>
+
+      <video
+        ref={videoRef}
+        className="message-video video-note-video"
+        src={url}
+        playsInline
+        preload="metadata"
+        aria-label={title}
+      />
+
+      {!playing && (
+        <span className="video-note-play-indicator" aria-hidden="true">
+          ▶
+        </span>
+      )}
+    </button>
+  );
+}
+
 function MessageMedia({ message, onPreview }: { message: Message; onPreview: (url: string, name: string) => void }) {
   const media = message.media;
   if (!media?.fileID) return <div className="media-placeholder">{media?.name || 'Вложение'}</div>;
@@ -985,9 +1137,31 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
       </button>
     );
   }
-  if (media.kind === 'video' || media.kind === 'videoNote') {
-    return <video className="message-video" src={url} controls preload="none"
-      style={{ aspectRatio: media.width && media.height ? `${media.width}/${media.height}` : '16/9' }} />;
+  if (isRoundVideoMessage(message)) {
+    return (
+      <RoundVideoNote
+        url={url}
+        title={media.name || 'Видеосообщение'}
+      />
+    );
+  }
+
+  if (media.kind === 'video') {
+    return (
+      <video
+        className="message-video"
+        src={url}
+        controls
+        playsInline
+        preload="none"
+        style={{
+          aspectRatio:
+            media.width && media.height
+              ? `${media.width}/${media.height}`
+              : '16/9',
+        }}
+      />
+    );
   }
   if (media.kind === 'voice') return <audio className="message-audio" src={url} controls preload="none" />;
   return (
@@ -1178,7 +1352,15 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   onCancelReply: () => void;
   onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendToChat: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
-  onSendMedia: (file: File, caption: string, replyTo?: string) => Promise<void>;
+  onSendMedia: (
+    file: File,
+    caption: string,
+    replyTo?: string,
+    options?: {
+      asVideoNote?: boolean;
+      duration?: number;
+    },
+  ) => Promise<void>;
   onSendAlbum: (files: File[], caption: string, replyTo?: string) => Promise<void>;
   onSaveMeetingLink: (url: string) => Promise<void>;
 }) {
@@ -1522,7 +1704,19 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
         <MediaRecorderDialog
           kind={recorderKind}
           onClose={() => setRecorderKind(undefined)}
-          onSend={(file) => onSendMedia(file, '', reply?.id)}
+          onSend={(file, meta) =>
+            onSendMedia(
+              file,
+              '',
+              reply?.id,
+              recorderKind === 'video'
+                ? {
+                    asVideoNote: true,
+                    duration: meta.duration,
+                  }
+                : undefined,
+            )
+          }
         />
       )}
     </div>
