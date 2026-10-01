@@ -106,6 +106,63 @@ describe('album rendering', () => {
   });
 });
 
+describe('Telegram voice messages', () => {
+  it('renders a custom waveform player without native audio controls', () => {
+    renderTimeline(
+      pageOf([
+        makeMessage({
+          id: 'voice-1',
+          text: '',
+          media: {
+            kind: 'voice',
+            fileID: 'voice-file-1',
+            name: 'Голосовое сообщение',
+            mimeType: 'audio/ogg',
+            duration: 27,
+            waveform: [
+              4, 9, 17, 28, 20, 11, 6, 14,
+              26, 31, 18, 8, 3, 12, 24, 16,
+            ],
+          },
+        }),
+      ]),
+    );
+
+    expect(
+      screen.getByRole(
+        'button',
+        { name: 'Воспроизвести голосовое сообщение' },
+      ),
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByRole(
+        'button',
+        { name: 'Перемотать голосовое сообщение' },
+      ),
+    ).toBeInTheDocument();
+
+    expect(
+      document.querySelectorAll('.voice-wave-bar').length,
+    ).toBeGreaterThan(40);
+
+    const audio = document.querySelector(
+      'audio.voice-audio-native',
+    );
+
+    expect(audio).toBeInTheDocument();
+    expect(audio).not.toHaveAttribute('controls');
+
+    expect(
+      document.querySelector('.message-audio'),
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.getByText('0:27'),
+    ).toBeInTheDocument();
+  });
+});
+
 describe('Telegram video note chrome', () => {
   it('uses custom tap-to-play UI without native controls', () => {
     renderTimeline(
@@ -203,7 +260,7 @@ describe('Telegram video notes', () => {
     ).toHaveClass('video-note-bubble');
   });
 
-  it('renders video recorded by MorganCRM as the same round video-note UI', () => {
+  it('does not make an outgoing video round just because of its recorder file name', () => {
     renderTimeline(
       pageOf([
         makeMessage({
@@ -212,23 +269,77 @@ describe('Telegram video notes', () => {
           media: {
             kind: 'video',
             fileID: 'recorded-video-file',
-            name: 'video-2026-10-01T20-55-00-000Z.webm',
-            mimeType: 'video/webm',
+            name: 'video-2026-10-01T20-55-00-000Z.mp4',
+            mimeType: 'video/mp4',
             duration: 5,
           },
         }),
       ]),
     );
 
-    const video = document.querySelector(
-      'video.video-note-video',
-    );
+    expect(document.querySelector('video.video-note-video')).not.toBeInTheDocument();
+    expect(document.querySelector('video.message-video')).toHaveAttribute('controls');
+  });
 
-    expect(video).toBeInTheDocument();
+  it('plays and pauses on tap and draws progress around the circle', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+      Object.defineProperty(this, 'paused', { configurable: true, value: false });
+      this.dispatchEvent(new Event('play'));
+      return Promise.resolve();
+    });
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) {
+      Object.defineProperty(this, 'paused', { configurable: true, value: true });
+      this.dispatchEvent(new Event('pause'));
+    });
 
-    expect(
-      video?.closest('.message-bubble'),
-    ).toHaveClass('video-note-bubble');
+    renderTimeline(pageOf([makeMessage({
+      id: 'video-note-play',
+      media: { kind: 'videoNote', fileID: 'vn-play', name: 'Видеосообщение', mimeType: 'video/mp4', width: 384, height: 384, duration: 10 },
+    })]));
+
+    const button = screen.getByLabelText('Воспроизвести видеосообщение');
+    fireEvent.click(button);
+    expect(play).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(button).toHaveClass('playing'));
+
+    // A browser recording reports Infinity until fully read; Telegram's own
+    // duration keeps the ring moving.
+    const video = document.querySelector('video.video-note-video') as HTMLVideoElement;
+    Object.defineProperty(video, 'duration', { configurable: true, value: Number.POSITIVE_INFINITY });
+    Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 5 });
+    fireEvent(video, new Event('timeupdate'));
+    await waitFor(() => expect(document.querySelector('.video-note-ring-progress')).toHaveAttribute('stroke-dashoffset', '50'));
+
+    fireEvent.click(screen.getByLabelText('Пауза видеосообщения'));
+    expect(pause).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(button).not.toHaveClass('playing'));
+
+    play.mockRestore();
+    pause.mockRestore();
+  });
+
+  it('reports why play() was rejected instead of swallowing it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValue(new DOMException('The element has no supported sources.', 'NotSupportedError'));
+
+    renderTimeline(pageOf([makeMessage({
+      id: 'video-note-broken',
+      media: { kind: 'videoNote', fileID: 'vn-broken', name: 'Видеосообщение', mimeType: 'video/mp4', width: 384, height: 384, duration: 4 },
+    })]));
+
+    const button = screen.getByLabelText('Воспроизвести видеосообщение');
+    fireEvent.click(button);
+
+    await waitFor(() => expect(button).toHaveClass('failed'));
+    expect(button).toHaveAttribute('title', 'Видео не удалось воспроизвести');
+    expect(warn).toHaveBeenCalledWith('[video-note] playback failed', expect.objectContaining({
+      stage: 'play()',
+      reason: 'NotSupportedError: The element has no supported sources.',
+    }));
+
+    play.mockRestore();
+    warn.mockRestore();
   });
 
   it('keeps an ordinary Telegram video rectangular', () => {
@@ -522,6 +633,7 @@ describe('composer', () => {
       first,
       'Общий комментарий',
       undefined,
+      undefined, // ordinary attachments are never video notes
     );
 
     expect(props.onSendMedia).toHaveBeenNthCalledWith(
@@ -529,6 +641,7 @@ describe('composer', () => {
       second,
       '',
       undefined,
+      undefined, // ordinary attachments are never video notes
     );
 
     expect(props.onSend).not.toHaveBeenCalled();

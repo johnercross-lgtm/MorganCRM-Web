@@ -24,6 +24,15 @@ enum AppPaths {
         return (database, files)
     }
 
+    /// Files the web client uploads for sending. TDLib keeps referring to
+    /// these paths as the local copy of outgoing media, so `/api/media`
+    /// must be allowed to serve them.
+    static func uploadsDirectory() throws -> URL {
+        let root = try applicationSupportDirectory().appendingPathComponent("Uploads", isDirectory: true)
+        try createPrivateDirectory(root)
+        return root
+    }
+
     static func crmDatabase() throws -> URL {
         try applicationSupportDirectory().appendingPathComponent("CRM.sqlite", isDirectory: false)
     }

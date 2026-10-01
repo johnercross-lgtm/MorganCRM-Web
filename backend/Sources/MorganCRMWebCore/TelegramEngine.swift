@@ -225,8 +225,7 @@ actor TelegramEngine {
               data.count <= 64 * 1_024 * 1_024 else { throw EngineError.invalidMedia }
         let safeName = URL(fileURLWithPath: input.fileName).lastPathComponent
         guard !safeName.isEmpty, safeName != ".", safeName != ".." else { throw EngineError.invalidMedia }
-        let root = try AppPaths.applicationSupportDirectory().appendingPathComponent("Uploads", isDirectory: true)
-        try AppPaths.createPrivateDirectory(root)
+        let root = try AppPaths.uploadsDirectory()
         let fileURL = root.appendingPathComponent(UUID().uuidString).appendingPathComponent(safeName)
         try AppPaths.createPrivateDirectory(fileURL.deletingLastPathComponent())
         try data.write(to: fileURL, options: [.atomic])
@@ -241,27 +240,32 @@ actor TelegramEngine {
         let content: [String: Any]
         let normalizedMimeType = input.mimeType.lowercased()
 
+        var videoNoteDiagnostics: VideoNoteTranscoder.Output?
+
         if input.asVideoNote == true {
-            guard normalizedMimeType.hasPrefix("video/mp4") else {
+            // A browser recording is a fragmented MP4 (empty `moov`, zero
+            // duration). Telegram's server does not accept that as a round
+            // message and stores a plain video, so re-encode it first.
+            guard normalizedMimeType.hasPrefix("video/") else {
                 throw EngineError.invalidVideoNoteFormat
             }
+            let settings = await videoNoteSettings()
+            let prepared: VideoNoteTranscoder.Output
+            do {
+                prepared = try await VideoNoteTranscoder.transcode(
+                    source: fileURL,
+                    destination: fileURL.deletingLastPathComponent().appendingPathComponent("telegram-video-note-\(UUID().uuidString.prefix(8)).mp4"),
+                    settings: settings
+                )
+            } catch {
+                SendTrace.log("http.sendVideoNote.transcodeFailed", chat: chatID, [
+                    "mime": normalizedMimeType, "bytes": String(data.count), "error": String(describing: error)
+                ])
+                throw EngineError.invalidVideoNoteFormat
+            }
+            videoNoteDiagnostics = prepared
 
-            let duration = min(
-                60,
-                max(0, input.duration ?? 0)
-            )
-
-            content = [
-                "@type": "inputMessageVideoNote",
-                "video_note": [
-                    "@type": "inputVideoNote",
-                    "video_note": file,
-                    "thumbnail": NSNull(),
-                    "duration": duration,
-                    "length": 640
-                ],
-                "self_destruct_type": NSNull()
-            ]
+            content = Self.videoNoteContent(prepared)
         } else if normalizedMimeType.hasPrefix("image/") {
             content = ["@type": "inputMessagePhoto", "photo": [
                 "@type": "inputPhoto", "photo": file, "thumbnail": NSNull(), "video": NSNull(),
@@ -288,8 +292,26 @@ actor TelegramEngine {
         if let reply = input.replyToMessageID.flatMap(Int64.init) {
             requestBody["reply_to"] = ["@type": "inputMessageReplyToMessage", "message_id": reply]
         }
+        if let note = videoNoteDiagnostics {
+            let encodedBytes = (try? FileManager.default.attributesOfItem(atPath: note.video.path)[.size] as? NSNumber)?.intValue ?? 0
+            SendTrace.log("http.sendVideoNote.request", chat: chatID, [
+                "type": "inputMessageVideoNote", "sourceMime": normalizedMimeType, "sourceBytes": String(data.count),
+                "source": "\(note.sourceWidth)x\(note.sourceHeight)", "length": String(note.length),
+                "duration": String(note.duration), "encodedBytes": String(encodedBytes),
+                "thumbnail": note.thumbnail.map { "\($0.width)x\($0.height)" } ?? "-"
+            ])
+        }
         let response = try await requestThrowing(requestBody)
         guard let message = TelegramMessage.fromSendResponse(response) else { throw EngineError.invalidTelegramResponse }
+        if videoNoteDiagnostics != nil {
+            // TDLib answers with a local copy; the server's verdict arrives
+            // later in `updateMessageSendSucceeded` (see its content type).
+            SendTrace.log("http.sendVideoNote.response", chat: chatID, [
+                "response": response.string(forKey: "@type") ?? "?",
+                "content": response.dictionary(forKey: "content")?.string(forKey: "@type") ?? "?",
+                "id": String(message.id), "state": SendTrace.state(message.sendingState)
+            ])
+        }
         _ = upsert(message)
         await updateChatSummary(with: message, unreadCount: nil)
         let dto = await messageDTO(message)
@@ -306,9 +328,7 @@ actor TelegramEngine {
             throw EngineError.invalidMedia
         }
 
-        let root = try AppPaths.applicationSupportDirectory()
-            .appendingPathComponent("Uploads", isDirectory: true)
-        try AppPaths.createPrivateDirectory(root)
+        let root = try AppPaths.uploadsDirectory()
 
         var contents: [[String: Any]] = []
         var totalBytes = 0
@@ -494,12 +514,10 @@ actor TelegramEngine {
             .appendingPathComponent("profile_photos", isDirectory: true)
             .standardizedFileURL.path + "/"
 
-        let resolved = URL(fileURLWithPath: path).standardizedFileURL
-        let isAllowedPath =
-            resolved.path.hasPrefix(filesRoot)
-            || resolved.path.hasPrefix(profilePhotosRoot)
+        let uploadsRoot = try AppPaths.uploadsDirectory().standardizedFileURL.path + "/"
 
-        guard isAllowedPath else {
+        let resolved = URL(fileURLWithPath: path).standardizedFileURL
+        guard Self.isServableMediaPath(resolved.path, roots: [filesRoot, profilePhotosRoot, uploadsRoot]) else {
             throw EngineError.mediaUnavailable
         }
 
@@ -518,6 +536,51 @@ actor TelegramEngine {
             data: data,
             mimeType: mimeType,
             fileName: fileName
+        )
+    }
+
+    /// TDLib keeps the original path of media sent from this app (our
+    /// `Uploads` folder) as the file's local copy, so it must be servable too.
+    static func isServableMediaPath(_ path: String, roots: [String]) -> Bool {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        return roots.contains { root in
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            return standardized.hasPrefix(prefix)
+        }
+    }
+
+    static func videoNoteContent(_ note: VideoNoteTranscoder.Output) -> [String: Any] {
+        let thumbnail: Any = note.thumbnail.map { thumb -> [String: Any] in
+            [
+                "@type": "inputThumbnail",
+                "thumbnail": ["@type": "inputFileLocal", "path": thumb.url.path],
+                "width": thumb.width,
+                "height": thumb.height
+            ]
+        } ?? NSNull()
+        return [
+            "@type": "inputMessageVideoNote",
+            "video_note": [
+                "@type": "inputVideoNote",
+                "video_note": ["@type": "inputFileLocal", "path": note.video.path],
+                "thumbnail": thumbnail,
+                "duration": note.duration,
+                "length": note.length
+            ],
+            "self_destruct_type": NSNull()
+        ]
+    }
+
+    private func videoNoteSettings() async -> VideoNoteTranscoder.Settings {
+        func option(_ name: String) async -> Int? {
+            let response = await request(["@type": "getOption", "name": name])
+            guard response.string(forKey: "@type") == "optionValueInteger" else { return nil }
+            return response["value"].flatMap(Self.int64Value).map(Int.init)
+        }
+        return .fromTelegramOptions(
+            length: await option("suggested_video_note_length"),
+            videoKbps: await option("suggested_video_note_video_bitrate"),
+            audioKbps: await option("suggested_video_note_audio_bitrate")
         )
     }
 
@@ -909,7 +972,8 @@ actor TelegramEngine {
                 histories[chatID] = history
             } else { upsert(message) }
             SendTrace.log("td.updateMessageSendSucceeded", chat: chatID, [
-                "old": oldID.map(String.init) ?? "-", "new": String(message.id), "replaced": String(replaced)
+                "old": oldID.map(String.init) ?? "-", "new": String(message.id), "replaced": String(replaced),
+                "content": raw.dictionary(forKey: "content")?.string(forKey: "@type") ?? "?"
             ])
             await eventHub.publish(ServerEvent(
                 type: "message.updated",
@@ -1966,7 +2030,7 @@ actor TelegramEngine {
             case .emptyMessage: "Введите текст сообщения."
             case .invalidScheduledDate: "Выберите время в будущем для отложенного сообщения."
             case .invalidMedia: "Файл пустой, повреждён или больше 64 МБ."
-            case .invalidVideoNoteFormat: "Telegram-кружок должен быть записан в MP4/H.264. Этот браузер создал другой формат."
+            case .invalidVideoNoteFormat: "Не удалось подготовить Telegram-кружок: macOS не прочитал запись. Запишите видео в MP4 (Chrome или Safari)."
             case .mediaUnavailable: "Файл Telegram пока недоступен."
             case .mediaTooLarge: "Файл больше допустимого размера для просмотра в браузере."
             case .invalidTelegramResponse: "Telegram не вернул сообщение."

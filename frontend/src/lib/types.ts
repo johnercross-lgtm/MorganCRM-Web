@@ -134,6 +134,7 @@ export type Media = {
   width?: number;
   height?: number;
   duration?: number;
+  waveform?: number[];
 };
 
 export type Reaction = { key: string; value?: string; count: number; isChosen: boolean };

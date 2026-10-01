@@ -8,7 +8,7 @@ import remarkGfm from 'remark-gfm';
 import { EmojiStyle, Theme, type EmojiClickData } from 'emoji-picker-react';
 import {
   ArrowDown, ArrowUp, CalendarClock, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
-  Mic, MoreHorizontal, Pencil, Pin, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
+  Mic, MoreHorizontal, Pause, Pencil, Pin, Play, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
 } from 'lucide-react';
 import { ChatAvatar } from './ChatAvatar';
 import { ConversationHeader } from './ConversationHeader';
@@ -399,10 +399,11 @@ export function MessageTimeline(props: Props) {
     }
   };
 
-  const handleSendMedia = async (file: File, caption: string, replyTo?: string) => {
+  const handleSendMedia: Props['onSendMedia'] = async (file, caption, replyTo, options) => {
     setComposerError('');
     try {
-      await props.onSendMedia(file, caption, replyTo);
+      // `options` carries `asVideoNote`; dropping it sends a plain video.
+      await props.onSendMedia(file, caption, replyTo, options);
       setReply(undefined);
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : 'Не удалось отправить файл.');
@@ -981,38 +982,50 @@ function AlbumMediaGrid({
 }
 
 function isRoundVideoMessage(message: Message): boolean {
-  const media = message.media;
-
-  if (!media) return false;
-
-  if (media.kind === 'videoNote') {
-    return true;
-  }
-
-  /*
-   * Видео, записанное встроенным рекордером MorganCRM, сейчас отправляется
-   * Telegram как обычный video attachment. Сам рекордер создаёт имя
-   * `video-<ISO date>...`, поэтому визуально сохраняем для него семантику
-   * видеосообщения внутри CRM.
-   */
-  return (
-    message.isOutgoing &&
-    media.kind === 'video' &&
-    /^video-\d{4}-\d{2}-\d{2}T/i.test(media.name ?? '')
-  );
+  // Only a real Telegram `messageVideoNote` is round. File names prove
+  // nothing: an ordinary video must stay an ordinary video.
+  return message.media?.kind === 'videoNote';
 }
 
+const isDevelopment = process.env.NODE_ENV !== 'production';
+
+const mediaErrorNames: Record<number, string> = {
+  1: 'MEDIA_ERR_ABORTED',
+  2: 'MEDIA_ERR_NETWORK',
+  3: 'MEDIA_ERR_DECODE',
+  4: 'MEDIA_ERR_SRC_NOT_SUPPORTED',
+};
+
+/** Development-only: why a round video refused to play. */
+function reportVideoNoteFailure(video: HTMLVideoElement, stage: string, reason?: unknown) {
+  if (!isDevelopment) return;
+  const mediaError = video.error;
+  console.warn('[video-note] playback failed', {
+    stage,
+    reason: reason instanceof Error || reason instanceof DOMException ? `${reason.name}: ${reason.message}` : reason,
+    mediaError: mediaError ? `${mediaErrorNames[mediaError.code] ?? mediaError.code} ${mediaError.message}` : null,
+    src: video.currentSrc || video.src,
+    networkState: video.networkState,
+    readyState: video.readyState,
+    duration: video.duration,
+    canPlayMP4: video.canPlayType('video/mp4; codecs="avc1.4D401E, mp4a.40.2"'),
+  });
+}
 
 function RoundVideoNote({
   url,
   title,
+  fallbackDuration,
 }: {
   url: string;
   title: string;
+  /** Telegram's duration, used while the element does not know its own. */
+  fallbackDuration?: number;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1022,7 +1035,9 @@ function RoundVideoNote({
       const duration =
         Number.isFinite(video.duration) && video.duration > 0
           ? video.duration
-          : 0;
+          : fallbackDuration && fallbackDuration > 0
+            ? fallbackDuration
+            : 0;
 
       const nextProgress =
         duration > 0
@@ -1035,8 +1050,14 @@ function RoundVideoNote({
 
     sync();
 
+    const handleError = () => {
+      setFailed(true);
+      reportVideoNoteFailure(video, 'error-event');
+    };
+
     const events = [
       'loadedmetadata',
+      'durationchange',
       'timeupdate',
       'play',
       'pause',
@@ -1048,13 +1069,15 @@ function RoundVideoNote({
     for (const eventName of events) {
       video.addEventListener(eventName, sync);
     }
+    video.addEventListener('error', handleError);
 
     return () => {
       for (const eventName of events) {
         video.removeEventListener(eventName, sync);
       }
+      video.removeEventListener('error', handleError);
     };
-  }, []);
+  }, [fallbackDuration]);
 
   const togglePlayback = () => {
     const video = videoRef.current;
@@ -1065,7 +1088,16 @@ function RoundVideoNote({
         video.currentTime = 0;
       }
 
-      void video.play().catch(() => undefined);
+      void video.play().then(
+        () => setFailed(false),
+        (reason: unknown) => {
+          setPlaying(false);
+          // A pause() that interrupts play() is not a failure.
+          if (reason instanceof DOMException && reason.name === 'AbortError') return;
+          setFailed(true);
+          reportVideoNoteFailure(video, 'play()', reason);
+        },
+      );
     } else {
       video.pause();
     }
@@ -1074,10 +1106,11 @@ function RoundVideoNote({
   return (
     <button
       type="button"
-      className={`video-note-player ${playing ? 'playing' : ''}`}
+      className={`video-note-player ${playing ? 'playing' : ''} ${failed ? 'failed' : ''}`}
       onClick={togglePlayback}
       aria-label={playing ? 'Пауза видеосообщения' : 'Воспроизвести видеосообщение'}
-      title={title}
+      title={failed ? 'Видео не удалось воспроизвести' : title}
+      data-playback-failed={failed || undefined}
     >
       <svg
         className="video-note-ring"
@@ -1120,6 +1153,326 @@ function RoundVideoNote({
   );
 }
 
+
+function voiceClock(seconds: number): string {
+  const safe = Number.isFinite(seconds)
+    ? Math.max(0, Math.floor(seconds))
+    : 0;
+
+  const minutes = Math.floor(safe / 60);
+  const remainder = safe % 60;
+
+  return `${minutes}:${String(remainder).padStart(2, '0')}`;
+}
+
+function stableVoiceFallback(
+  key: string,
+  count: number,
+): number[] {
+  let state = 2166136261;
+
+  for (let index = 0; index < key.length; index += 1) {
+    state ^= key.charCodeAt(index);
+    state = Math.imul(state, 16777619);
+  }
+
+  return Array.from(
+    { length: count },
+    (_, index) => {
+      state ^= index + 0x9e3779b9;
+      state = Math.imul(state ^ (state >>> 16), 2246822507);
+      state ^= state >>> 13;
+
+      const random = (state >>> 0) / 0xffffffff;
+      const envelope =
+        0.68 +
+        Math.sin((index / Math.max(1, count - 1)) * Math.PI) * 0.32;
+
+      return Math.min(
+        1,
+        Math.max(0.16, (0.22 + random * 0.7) * envelope),
+      );
+    },
+  );
+}
+
+function voiceBars(
+  waveform: number[] | undefined,
+  fallbackKey: string,
+  count = 54,
+): number[] {
+  const source = waveform
+    ?.filter((value) => Number.isFinite(value))
+    .map((value) => Math.min(31, Math.max(0, value)));
+
+  if (!source?.length) {
+    return stableVoiceFallback(fallbackKey, count);
+  }
+
+  if (source.length === 1) {
+    const value = 0.18 + (source[0] / 31) * 0.82;
+    return Array.from({ length: count }, () => value);
+  }
+
+  return Array.from(
+    { length: count },
+    (_, index) => {
+      const position =
+        (index / Math.max(1, count - 1)) *
+        (source.length - 1);
+
+      const left = Math.floor(position);
+      const right = Math.min(
+        source.length - 1,
+        Math.ceil(position),
+      );
+
+      const fraction = position - left;
+
+      const sample =
+        source[left] * (1 - fraction) +
+        source[right] * fraction;
+
+      return 0.16 + (sample / 31) * 0.84;
+    },
+  );
+}
+
+function VoiceMessagePlayer({
+  message,
+  url,
+}: {
+  message: Message;
+  url: string;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+
+  const media = message.media;
+
+  const fallbackDuration =
+    media?.duration && media.duration > 0
+      ? media.duration
+      : 0;
+
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(fallbackDuration);
+  const [playbackError, setPlaybackError] = useState('');
+
+  const bars = useMemo(
+    () =>
+      voiceBars(
+        media?.waveform,
+        `${message.chatID}:${message.id}`,
+      ),
+    [media?.waveform, message.chatID, message.id],
+  );
+
+  const resolvedDuration =
+    duration > 0
+      ? duration
+      : fallbackDuration;
+
+  const progress =
+    resolvedDuration > 0
+      ? Math.min(
+          1,
+          Math.max(0, currentTime / resolvedDuration),
+        )
+      : 0;
+
+  const headIndex =
+    progress > 0
+      ? Math.min(
+          bars.length - 1,
+          Math.floor(progress * bars.length),
+        )
+      : -1;
+
+  const syncFromAudio = () => {
+    const audio = audioRef.current;
+
+    if (!audio) return;
+
+    const nextDuration =
+      Number.isFinite(audio.duration) &&
+      audio.duration > 0
+        ? audio.duration
+        : fallbackDuration;
+
+    setCurrentTime(
+      Number.isFinite(audio.currentTime)
+        ? audio.currentTime
+        : 0,
+    );
+
+    if (nextDuration > 0) {
+      setDuration(nextDuration);
+    }
+  };
+
+  const togglePlayback = () => {
+    const audio = audioRef.current;
+
+    if (!audio) return;
+
+    setPlaybackError('');
+
+    if (audio.paused || audio.ended) {
+      if (audio.ended) {
+        audio.currentTime = 0;
+      }
+
+      void audio.play().catch((reason) => {
+        console.warn(
+          'Voice message playback failed:',
+          reason,
+        );
+
+        setPlaying(false);
+        setPlaybackError(
+          'Не удалось воспроизвести голосовое.',
+        );
+      });
+
+      return;
+    }
+
+    audio.pause();
+  };
+
+  const seek = (
+    event: {
+      currentTarget: HTMLButtonElement;
+      clientX: number;
+    },
+  ) => {
+    const audio = audioRef.current;
+
+    if (!audio) return;
+
+    const bounds =
+      event.currentTarget.getBoundingClientRect();
+
+    if (bounds.width <= 0) return;
+
+    const ratio = Math.min(
+      1,
+      Math.max(
+        0,
+        (event.clientX - bounds.left) / bounds.width,
+      ),
+    );
+
+    const actualDuration =
+      Number.isFinite(audio.duration) &&
+      audio.duration > 0
+        ? audio.duration
+        : resolvedDuration;
+
+    if (actualDuration <= 0) return;
+
+    audio.currentTime = ratio * actualDuration;
+    setCurrentTime(audio.currentTime);
+  };
+
+  return (
+    <div
+      className={`voice-message-player ${
+        playing ? 'playing' : ''
+      }`}
+    >
+      <button
+        type="button"
+        className="voice-play-button"
+        onClick={togglePlayback}
+        aria-label={
+          playing
+            ? 'Пауза голосового сообщения'
+            : 'Воспроизвести голосовое сообщение'
+        }
+        aria-pressed={playing}
+      >
+        {playing ? (
+          <Pause size={17} fill="currentColor" />
+        ) : (
+          <Play size={18} fill="currentColor" />
+        )}
+      </button>
+
+      <div className="voice-message-main">
+        <button
+          type="button"
+          className="voice-waveform"
+          onClick={seek}
+          aria-label="Перемотать голосовое сообщение"
+          title="Нажмите на волну, чтобы перемотать"
+        >
+          {bars.map((level, index) => {
+            const played =
+              headIndex >= 0 &&
+              index <= headIndex;
+
+            const live =
+              playing &&
+              headIndex >= 0 &&
+              Math.abs(index - headIndex) <= 2;
+
+            return (
+              <span
+                key={index}
+                className={`voice-wave-bar ${
+                  played ? 'played' : ''
+                } ${live ? 'live' : ''}`}
+                style={{
+                  height: `${Math.round(level * 100)}%`,
+                  animationDelay: `${-(index % 5) * 0.055}s`,
+                }}
+              />
+            );
+          })}
+        </button>
+
+        <div className="voice-time-row">
+          <span>{voiceClock(currentTime)}</span>
+          <span>{voiceClock(resolvedDuration)}</span>
+        </div>
+
+        {playbackError && (
+          <span
+            className="voice-playback-error"
+            role="alert"
+          >
+            {playbackError}
+          </span>
+        )}
+      </div>
+
+      <audio
+        ref={audioRef}
+        className="voice-audio-native"
+        src={url}
+        preload="metadata"
+        onLoadedMetadata={syncFromAudio}
+        onDurationChange={syncFromAudio}
+        onTimeUpdate={syncFromAudio}
+        onSeeking={syncFromAudio}
+        onSeeked={syncFromAudio}
+        onCanPlay={() => setPlaybackError('')}
+        onPlay={() => {
+          setPlaying(true);
+          setPlaybackError('');
+        }}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          syncFromAudio();
+        }}
+      />
+    </div>
+  );
+}
+
 function MessageMedia({ message, onPreview }: { message: Message; onPreview: (url: string, name: string) => void }) {
   const media = message.media;
   if (!media?.fileID) return <div className="media-placeholder">{media?.name || 'Вложение'}</div>;
@@ -1142,6 +1495,7 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
       <RoundVideoNote
         url={url}
         title={media.name || 'Видеосообщение'}
+        fallbackDuration={media.duration}
       />
     );
   }
@@ -1163,7 +1517,14 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
       />
     );
   }
-  if (media.kind === 'voice') return <audio className="message-audio" src={url} controls preload="none" />;
+  if (media.kind === 'voice') {
+    return (
+      <VoiceMessagePlayer
+        message={message}
+        url={url}
+      />
+    );
+  }
   return (
     <a className="document-attachment" href={url} target="_blank" rel="noreferrer" download={media.name || 'attachment'}>
       <span className="document-icon">↧</span>

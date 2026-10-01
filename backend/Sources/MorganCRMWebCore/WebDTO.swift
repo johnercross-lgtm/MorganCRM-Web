@@ -141,6 +141,78 @@ struct MediaDTO: Codable, Sendable {
     let width: Int?
     let height: Int?
     let duration: Double?
+    let waveform: [Int]?
+
+    /// Telegram stores voice-note waveform as bit-packed 5-bit samples.
+    /// Convert it once on the server so the browser receives ordinary
+    /// amplitude values in the 0...31 range.
+    private static func unpackVoiceWaveform(
+        _ packed: [UInt8]
+    ) -> [Int]? {
+        guard !packed.isEmpty else {
+            return nil
+        }
+
+        let sampleCount = packed.count * 8 / 5
+
+        guard sampleCount > 0 else {
+            return nil
+        }
+
+        var samples: [Int] = []
+        samples.reserveCapacity(sampleCount)
+
+        for index in 0..<sampleCount {
+            let bitIndex = index * 5
+            let byteIndex = bitIndex / 8
+            let bitOffset = bitIndex % 8
+
+            guard byteIndex < packed.count else {
+                break
+            }
+
+            var value =
+                Int(packed[byteIndex]) >> bitOffset
+
+            let bitsInFirstByte = 8 - bitOffset
+
+            if bitsInFirstByte < 5,
+               byteIndex + 1 < packed.count {
+                value |=
+                    Int(packed[byteIndex + 1])
+                    << bitsInFirstByte
+            }
+
+            samples.append(value & 0x1F)
+        }
+
+        guard !samples.isEmpty else {
+            return nil
+        }
+
+        // Don't make the JSON unnecessarily large.
+        // Preserve peaks when reducing a long Telegram waveform.
+        let targetCount = 96
+
+        guard samples.count > targetCount else {
+            return samples
+        }
+
+        return (0..<targetCount).map { index in
+            let start =
+                index * samples.count / targetCount
+
+            let rawEnd =
+                (index + 1) * samples.count / targetCount
+
+            let end = max(
+                start + 1,
+                min(rawEnd, samples.count)
+            )
+
+            return samples[start..<end].max() ?? 0
+        }
+    }
 
     static func from(_ media: TelegramMessageMedia?) -> MediaDTO? {
         guard let media else { return nil }
@@ -148,25 +220,26 @@ struct MediaDTO: Codable, Sendable {
         case .photo(let photo):
             let size = photo.previewFile.flatMap { file in photo.sizes.first { $0.file.id == file.id } }
             return MediaDTO(kind: "photo", fileID: photo.previewFile.map { String($0.id) }, name: "Фото",
-                            mimeType: "image/jpeg", width: size?.width, height: size?.height, duration: nil)
+                            mimeType: "image/jpeg", width: size?.width, height: size?.height, duration: nil, waveform: nil)
         case .video(let video):
             return MediaDTO(kind: "video", fileID: String(video.file.id), name: video.file.name,
-                            mimeType: video.file.mimeType, width: video.width, height: video.height, duration: video.duration)
+                            mimeType: video.file.mimeType, width: video.width, height: video.height, duration: video.duration, waveform: nil)
         case .videoNote(let video):
             return MediaDTO(kind: "videoNote", fileID: String(video.file.id), name: "Видеосообщение",
-                            mimeType: "video/mp4", width: video.length, height: video.length, duration: video.duration)
+                            mimeType: "video/mp4", width: video.length, height: video.length, duration: video.duration, waveform: nil)
         case .voice(let voice):
             return MediaDTO(kind: "voice", fileID: String(voice.file.id), name: "Голосовое сообщение",
-                            mimeType: "audio/ogg", width: nil, height: nil, duration: voice.duration)
+                            mimeType: "audio/ogg", width: nil, height: nil, duration: voice.duration,
+                            waveform: unpackVoiceWaveform(voice.waveform))
         case .document(let document):
             return MediaDTO(kind: "document", fileID: String(document.file.id), name: document.fileName,
-                            mimeType: document.mimeType, width: nil, height: nil, duration: nil)
+                            mimeType: document.mimeType, width: nil, height: nil, duration: nil, waveform: nil)
         case .call(let call):
             return MediaDTO(kind: "call", fileID: nil, name: "Звонок",
-                            mimeType: nil, width: nil, height: nil, duration: call.duration)
+                            mimeType: nil, width: nil, height: nil, duration: call.duration, waveform: nil)
         case .unsupported(let label):
             return MediaDTO(kind: "unsupported", fileID: nil, name: label,
-                            mimeType: nil, width: nil, height: nil, duration: nil)
+                            mimeType: nil, width: nil, height: nil, duration: nil, waveform: nil)
         }
     }
 }
@@ -180,6 +253,7 @@ struct MessageDTO: Codable, Identifiable, Sendable {
         switch media {
         case .photo: label = "Фото"
         case .video: label = "Видео"
+        case .voice: label = "Голосовое сообщение"
         case .document: label = "Файл"
         default: return message.text
         }
