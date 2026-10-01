@@ -136,7 +136,8 @@ export type Media = {
   duration?: number;
 };
 
-export type Reaction = { key: string; count: number; isChosen: boolean };
+export type Reaction = { key: string; value?: string; count: number; isChosen: boolean };
+export type ReactionOption = { value: string; emoji: string };
 
 export type Message = {
   id: string;
@@ -151,6 +152,7 @@ export type Message = {
   senderID?: string;
   senderName?: string;
   media?: Media;
+  mediaAlbumID?: string;
   reactions: Reaction[];
   /** A membership or title event, already written as a sentence. */
   serviceText?: string;

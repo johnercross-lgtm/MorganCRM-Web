@@ -23,6 +23,9 @@ actor TelegramEngine {
     private var userNames: [Int64: String] = [:]
     /// Telegram's own view of a chat for the header: presence, members, bio.
     private var chatDetails: [Int64: ChatDetailsDTO] = [:]
+    /// TDLib sends the complete active standard-reaction catalogue through
+    /// `updateActiveEmojiReactions` after authorization and whenever it changes.
+    private var activeEmojiReactions: [TelegramReactionType] = []
     /// Last known presence per user, so a private chat's header can be built
     /// without asking TDLib again on every render.
     private var userPresence: [Int64: (state: String, lastSeen: Date?)] = [:]
@@ -198,8 +201,18 @@ actor TelegramEngine {
             ]
         }
         let response = await request(requestBody)
-        guard let message = TelegramMessage.fromSendResponse(response) else { throw EngineError.invalidTelegramResponse }
+        guard let message = TelegramMessage.fromSendResponse(response) else {
+            SendTrace.log("http.sendText.error", chat: chatID, ["response": response.string(forKey: "@type") ?? "?"])
+            throw EngineError.invalidTelegramResponse
+        }
+        // `updateMessageSendSucceeded` can be handled while this request is
+        // suspended; the history then refuses the temporary copy.
+        let alreadyFinalized = histories[chatID]?.isFinalizedTemporaryID(message.id) ?? false
         let didInsert = upsert(message)
+        SendTrace.log("http.sendText.response", chat: chatID, [
+            "id": String(message.id), "state": SendTrace.state(message.sendingState),
+            "inserted": String(didInsert), "alreadyFinalized": String(alreadyFinalized)
+        ])
         await updateChatSummary(with: message, unreadCount: nil)
         let dto = await messageDTO(message)
         if didInsert { await eventHub.publish(ServerEvent(type: "message.created", chatID: String(chatID), message: dto)) }
@@ -255,6 +268,143 @@ actor TelegramEngine {
         let dto = await messageDTO(message)
         await eventHub.publish(ServerEvent(type: "message.created", chatID: String(chatID), message: dto))
         return dto
+    }
+
+    func sendAlbum(chatID: Int64, input: SendAlbumInput) async throws -> [MessageDTO] {
+        guard authorization.state == "ready" else {
+            throw EngineError.telegramNotReady
+        }
+
+        guard AlbumSendRequest.accepts(input.files.map(\.mimeType)) else {
+            throw EngineError.invalidMedia
+        }
+
+        let root = try AppPaths.applicationSupportDirectory()
+            .appendingPathComponent("Uploads", isDirectory: true)
+        try AppPaths.createPrivateDirectory(root)
+
+        var contents: [[String: Any]] = []
+        var totalBytes = 0
+
+        for (index, item) in input.files.enumerated() {
+            guard let data = Data(base64Encoded: item.dataBase64),
+                  !data.isEmpty,
+                  data.count <= 64 * 1_024 * 1_024 else {
+                throw EngineError.invalidMedia
+            }
+
+            totalBytes += data.count
+            guard totalBytes <= 48 * 1_024 * 1_024 else {
+                throw EngineError.invalidMedia
+            }
+
+            let safeName = URL(fileURLWithPath: item.fileName).lastPathComponent
+            guard !safeName.isEmpty, safeName != ".", safeName != ".." else {
+                throw EngineError.invalidMedia
+            }
+
+            let fileURL = root
+                .appendingPathComponent(UUID().uuidString)
+                .appendingPathComponent(safeName)
+
+            try AppPaths.createPrivateDirectory(fileURL.deletingLastPathComponent())
+            try data.write(to: fileURL, options: [.atomic])
+            try FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: 0o600)],
+                ofItemAtPath: fileURL.path
+            )
+
+            let file: [String: Any] = [
+                "@type": "inputFileLocal",
+                "path": fileURL.path
+            ]
+
+            // Одна общая подпись, только у первого элемента альбома.
+            let caption = index == 0 ? (input.caption ?? "") : ""
+            let formatted: [String: Any] = [
+                "@type": "formattedText",
+                "text": caption,
+                "entities": []
+            ]
+
+            let content: [String: Any]
+
+            if item.mimeType.lowercased().hasPrefix("image/") {
+                content = [
+                    "@type": "inputMessagePhoto",
+                    "photo": [
+                        "@type": "inputPhoto",
+                        "photo": file,
+                        "thumbnail": NSNull(),
+                        "video": NSNull(),
+                        "added_sticker_file_ids": [],
+                        "width": 0,
+                        "height": 0
+                    ],
+                    "caption": formatted
+                ]
+            } else {
+                content = [
+                    "@type": "inputMessageVideo",
+                    "video": [
+                        "@type": "inputVideo",
+                        "video": file,
+                        "thumbnail": NSNull(),
+                        "cover": NSNull(),
+                        "start_timestamp": 0,
+                        "added_sticker_file_ids": [],
+                        "duration": 0,
+                        "width": 0,
+                        "height": 0,
+                        "supports_streaming": false
+                    ],
+                    "caption": formatted
+                ]
+            }
+
+            contents.append(content)
+        }
+
+        let reply = input.replyToMessageID.flatMap(Int64.init)
+        let response = try await requestThrowing(
+            AlbumSendRequest.make(
+                chatID: chatID,
+                contents: contents,
+                replyTo: reply
+            )
+        )
+
+        let rawMessages = response.array(forKey: "messages") ?? []
+        let messages = rawMessages.compactMap { raw -> TelegramMessage? in
+            guard let object = raw as? [String: Any] else { return nil }
+            return TelegramMessage.fromSendResponse(object)
+        }
+
+        guard messages.count == contents.count else {
+            throw EngineError.invalidTelegramResponse
+        }
+
+        var result: [MessageDTO] = []
+
+        for message in messages {
+            let inserted = upsert(message)
+            let dto = await messageDTO(message)
+            result.append(dto)
+
+            if inserted {
+                await eventHub.publish(ServerEvent(
+                    type: "message.created",
+                    chatID: String(chatID),
+                    message: dto
+                ))
+            }
+        }
+
+        if let last = messages.last {
+            await updateChatSummary(with: last, unreadCount: nil)
+        }
+
+        return result
     }
 
     func toggleReaction(chatID: Int64, messageID: Int64, input: ReactionInput) async throws {
@@ -694,6 +844,11 @@ actor TelegramEngine {
         case "updateAuthorizationState":
             guard let state = update.dictionary(forKey: "authorization_state") else { return }
             await applyAuthorizationState(state)
+        case "updateActiveEmojiReactions":
+            activeEmojiReactions = (update.array(forKey: "emojis") ?? [])
+                .compactMap { $0 as? String }
+                .filter { $0.isEmpty == false }
+                .map(TelegramReactionType.emoji)
         case "updateNewChat":
             guard let raw = update.dictionary(forKey: "chat"), let chat = TelegramChat.fromChatObject(raw) else { return }
             await store(chat)
@@ -702,6 +857,11 @@ actor TelegramEngine {
         case "updateNewMessage":
             guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw), !message.isScheduled else { return }
             let didInsert = upsert(message)
+            if message.isOutgoing {
+                SendTrace.log("td.updateNewMessage", chat: message.chatID, [
+                    "id": String(message.id), "state": SendTrace.state(message.sendingState), "inserted": String(didInsert)
+                ])
+            }
             await updateChatSummary(with: message, unreadCount: nil)
             if didInsert { await eventHub.publish(ServerEvent(type: "message.created", chatID: String(message.chatID), message: await messageDTO(message))) }
             if openChatID == message.chatID, message.isOutgoing == false {
@@ -715,11 +875,15 @@ actor TelegramEngine {
             guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw) else { return }
             let chatID = message.chatID
             let oldID = update.int64(forKey: "old_message_id")
+            var replaced = false
             if let oldID {
                 var history = histories[chatID] ?? ChatHistory()
-                _ = history.replace(id: oldID, with: message)
+                replaced = history.replace(id: oldID, with: message)
                 histories[chatID] = history
             } else { upsert(message) }
+            SendTrace.log("td.updateMessageSendSucceeded", chat: chatID, [
+                "old": oldID.map(String.init) ?? "-", "new": String(message.id), "replaced": String(replaced)
+            ])
             await eventHub.publish(ServerEvent(
                 type: "message.updated",
                 chatID: String(chatID),
@@ -728,8 +892,23 @@ actor TelegramEngine {
             ))
         case "updateMessageSendFailed":
             guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw) else { return }
-            upsert(message)
-            await eventHub.publish(ServerEvent(type: "message.failed", chatID: String(message.chatID), message: await messageDTO(message)))
+            // TDLib gives the failed message a new temporary identifier too.
+            // Without the swap the window kept the old spinner beside it.
+            let oldID = update.int64(forKey: "old_message_id")
+            if let oldID, oldID != message.id {
+                var history = histories[message.chatID] ?? ChatHistory()
+                _ = history.replace(id: oldID, with: message)
+                histories[message.chatID] = history
+            } else { upsert(message) }
+            SendTrace.log("td.updateMessageSendFailed", chat: message.chatID, [
+                "old": oldID.map(String.init) ?? "-", "new": String(message.id)
+            ])
+            await eventHub.publish(ServerEvent(
+                type: "message.failed",
+                chatID: String(message.chatID),
+                message: await messageDTO(message),
+                previousMessageID: oldID.flatMap { $0 != message.id ? String($0) : nil }
+            ))
         case "updateMessageContent":
             guard let chatID = update.int64(forKey: "chat_id"), let messageID = update.int64(forKey: "message_id"),
                   let content = update.dictionary(forKey: "new_content") else { return }
@@ -752,6 +931,10 @@ actor TelegramEngine {
             }
 
             let ids = Set((update.array(forKey: "message_ids") ?? []).compactMap(Self.int64Value))
+            let temporary = ids.filter { $0 < 0 }
+            if !temporary.isEmpty {
+                SendTrace.log("td.updateDeleteMessages", chat: chatID, ["temporary": temporary.map(String.init).joined(separator: ",")])
+            }
             var history = histories[chatID] ?? ChatHistory()
             _ = history.remove(ids: ids)
             histories[chatID] = history
@@ -1563,16 +1746,46 @@ actor TelegramEngine {
         }
     }
 
-    /// The reactions Telegram itself offers for this message, in Telegram's
-    /// own order. Never a hardcoded emoji row.
-    func availableReactions(chatID: Int64, messageID: Int64) async throws -> [String] {
+    /// Every standard reaction enabled by Telegram for this message's chat.
+    /// TDLib's message-specific answer remains the authority for an explicit
+    /// unavailability reason; otherwise an unrestricted chat gets the full
+    /// active catalogue, not only its top/recent suggestions.
+    func availableReactions(chatID: Int64, messageID: Int64) async throws -> [ReactionOptionDTO] {
         guard let body = TelegramReactionRequest.availableForMessage(chatID: chatID, messageID: messageID) else {
             throw EngineError.chatNotFound
         }
         let response = try await requestThrowing(body)
-        let ordered = TelegramAvailableMessageReactions.orderedTypes(from: response).map(\.displayEmoji)
-        if ordered.isEmpty, let cached = chatDetails[chatID]?.availableReactions, cached.isEmpty == false { return cached }
-        return ordered
+        guard TelegramAvailableMessageReactions.unavailabilityReason(from: response) == nil else {
+            return []
+        }
+
+        let messageSuggestions = TelegramAvailableMessageReactions.orderedTypes(from: response)
+        let chat = try await getChat(chatID)
+        let catalogue: [TelegramReactionType]
+
+        if let availability = chat.availableReactions {
+            switch availability {
+            case .some(let reactions, _):
+                catalogue = reactions
+            case .all:
+                catalogue = activeEmojiReactions
+            }
+        } else {
+            catalogue = []
+        }
+
+        return Self.uniqueStandardEmojiReactions(messageSuggestions + catalogue)
+            .map(ReactionOptionDTO.init)
+    }
+
+    private static func uniqueStandardEmojiReactions(
+        _ reactions: [TelegramReactionType]
+    ) -> [TelegramReactionType] {
+        var seen: Set<TelegramReactionType> = []
+        return reactions.filter {
+            guard case .emoji = $0 else { return false }
+            return seen.insert($0).inserted
+        }
     }
 
     // MARK: - Действия над сообщением
@@ -1793,5 +2006,37 @@ private struct HistoryDiagnostics: Sendable {
             newestID: history.newestLoadedMessageID.map(String.init),
             requests: requests
         )
+    }
+}
+
+
+enum AlbumSendRequest {
+    static func accepts(_ mimeTypes: [String]) -> Bool {
+        (2...10).contains(mimeTypes.count)
+            && mimeTypes.allSatisfy {
+                let mime = $0.lowercased()
+                return mime.hasPrefix("image/") || mime.hasPrefix("video/")
+            }
+    }
+
+    static func make(
+        chatID: Int64,
+        contents: [[String: Any]],
+        replyTo: Int64?
+    ) -> [String: Any] {
+        var body: [String: Any] = [
+            "@type": "sendMessageAlbum",
+            "chat_id": chatID,
+            "input_message_contents": contents
+        ]
+
+        if let replyTo {
+            body["reply_to"] = [
+                "@type": "inputMessageReplyToMessage",
+                "message_id": replyTo
+            ]
+        }
+
+        return body
     }
 }

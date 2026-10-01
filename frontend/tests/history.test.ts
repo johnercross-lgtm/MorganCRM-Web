@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isLateTemporaryMessage, markMessageFailed, mergeMessagePage, reconcileLiveMessage, upsertLiveMessage } from '@/lib/history';
+import { markMessageFailed, mergeMessagePage, reconcileLiveMessage, upsertLiveMessage } from '@/lib/history';
 import type { Message, MessagePage } from '@/lib/types';
 
 function message(id: string, second: number, text = id): Message {
@@ -140,25 +140,5 @@ describe('chat history window', () => {
     expect(result.hasOlder).toBe(true);
     expect(result.hasNewer).toBe(false);
     expect(result.newestID).toBe('207');
-  });
-});
-
-describe('late Telegram send events', () => {
-  it('ignores an old temporary ID after successful sending', () => {
-    const temp = { ...message('-321', 2), isOutgoing: true, sendingState: 'sending' };
-    const sent = { ...message('789', 2), isOutgoing: true, sendingState: 'sent' };
-    const finalized = new Set([temp.id]);
-
-    let current = reconcileLiveMessage(page([temp]), sent, [temp.id]);
-    if (!isLateTemporaryMessage(temp, 'message.created', finalized)) {
-      current = upsertLiveMessage(current, temp);
-    }
-
-    expect(current.messages.map(item => item.id)).toEqual(['789']);
-  });
-
-  it('allows a different pending message with identical text', () => {
-    const other = { ...message('-322', 2), isOutgoing: true, sendingState: 'sending' };
-    expect(isLateTemporaryMessage(other, 'message.created', new Set(['-321']))).toBe(false);
   });
 });

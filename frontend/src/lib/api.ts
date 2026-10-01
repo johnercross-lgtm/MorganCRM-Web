@@ -1,6 +1,6 @@
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask,
-  SystemSnapshot,
+  SystemSnapshot, ReactionOption,
     FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
 
@@ -59,6 +59,17 @@ export const api = {
     request<Message>(`/chats/${id(chatID)}/messages`, { method: 'POST', body: JSON.stringify({ text, replyToMessageID, scheduledFor }) }),
   sendMedia: (chatID: string, fileName: string, mimeType: string, dataBase64: string, caption: string, replyToMessageID?: string) =>
     request<Message>(`/chats/${id(chatID)}/media`, { method: 'POST', body: JSON.stringify({ fileName, mimeType, dataBase64, caption, replyToMessageID }) }),
+  sendAlbum: (
+    chatID: string,
+    files: { fileName: string; mimeType: string; dataBase64: string }[],
+    caption: string,
+    replyToMessageID?: string,
+  ) =>
+    request<Message[]>(`/chats/${id(chatID)}/media/album`, {
+      method: 'POST',
+      body: JSON.stringify({ files, caption, replyToMessageID }),
+    }),
+
 
   /** Asks Telegram what this one message allows. Never inferred locally. */
   messageActions: (chatID: string, messageID: string) =>
@@ -66,7 +77,7 @@ export const api = {
   messageContext: (chatID: string, messageID: string) =>
     request<MessagePage>(`/chats/${id(chatID)}/messages/${id(messageID)}/context`),
   availableReactions: (chatID: string, messageID: string) =>
-    request<{ emojis: string[] }>(`/chats/${id(chatID)}/messages/${id(messageID)}/available-reactions`),
+    request<ReactionOption[]>(`/chats/${id(chatID)}/messages/${id(messageID)}/available-reactions`),
   editMessage: (chatID: string, messageID: string, text: string) =>
     request<Message>(`/chats/${id(chatID)}/messages/${id(messageID)}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
   deleteMessage: (chatID: string, messageID: string, revoke: boolean) =>
@@ -149,16 +160,22 @@ export const api = {
   mediaURL: (fileID: string) => `/api/media/${id(fileID)}`,
 };
 
-export function subscribeToEvents(onEvent: (event: ServerEvent) => void): () => void {
+/** `onReconnect` runs when a socket opens after an earlier one closed: events sent in between were never delivered. */
+export function subscribeToEvents(onEvent: (event: ServerEvent) => void, onReconnect?: () => void): () => void {
   let socket: WebSocket | undefined;
   let retryTimer: number | undefined;
   let stopped = false;
   let retryDelay = 500;
+  let wasConnected = false;
 
   const connect = () => {
     if (stopped) return;
     socket = new WebSocket('ws://localhost:8081/api/events');
-    socket.addEventListener('open', () => { retryDelay = 500; });
+    socket.addEventListener('open', () => {
+      retryDelay = 500;
+      if (wasConnected) onReconnect?.();
+      wasConnected = true;
+    });
     socket.addEventListener('message', (message) => {
       try { onEvent(JSON.parse(String(message.data)) as ServerEvent); }
       catch { /* Malformed frames do not prevent later events from being handled. */ }

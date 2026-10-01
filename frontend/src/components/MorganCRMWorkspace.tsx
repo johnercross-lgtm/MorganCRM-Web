@@ -1,28 +1,32 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Archive, Clock3, CircleHelp, Crosshair, Folder, House, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, Settings, SlidersHorizontal, Sun,
 } from 'lucide-react';
 import { AuthScreen } from './AuthScreen';
 import { CRMInspector } from './CRMInspector';
 import { FocusDashboard } from './FocusDashboard';
+import { ChatHub } from './ChatHub';
 import { InstagramFormatter } from './InstagramFormatter';
 import { MessageTimeline } from './MessageTimeline';
+import { ChatOrbs } from './ChatOrbs';
+import { ProjectsWorkspace } from './ProjectsWorkspace';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
 import type { ChatActions } from './ChatMenu';
 import { api, subscribeToEvents } from '@/lib/api';
-import { isLateTemporaryMessage, markMessageFailed, mergeMessagePage, reconcileLiveMessage, removeMessages, upsertLiveMessage } from '@/lib/history';
+import { browserSendTrace, createConversationStore, type ConversationStore } from '@/lib/message-store';
 import { EMPTY_CATALOG, optimisticMessage, upsertChat } from '@/lib/crm';
 import type {
   Authorization, Chat, ChatContext, ChatDetails, CRMCatalog, CRMTask,
-  FocusData, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent,
+  FocusData, GoogleCalendarSnapshot, MessagePage, ServerEvent,
   MeetingLinkSettings,
 } from '@/lib/types';
 
-type PendingSend = { draftID: string; text: string; replyTo?: string; messageID?: string };
+const MINIMIZED_CHATS_KEY =
+  'morgancrm.minimizedChats.v1';
 
 export function MorganCRMWorkspace() {
   const [authorization, setAuthorization] = useState<Authorization>();
@@ -30,7 +34,11 @@ export function MorganCRMWorkspace() {
   const [chats, setChats] = useState<Chat[]>([]);
   const [allChats, setAllChats] = useState<Chat[]>([]);
   const [chatsLoading, setChatsLoading] = useState(false);
-  const [messages, setMessages] = useState<Record<string, MessagePage>>({});
+  /** Every message window and every send in flight, reconciled in one place. */
+  const conversationStore = useRef<ConversationStore | null>(null);
+  if (!conversationStore.current) conversationStore.current = createConversationStore(browserSendTrace);
+  const store = conversationStore.current;
+  const messages = useSyncExternalStore(store.subscribe, store.getPages, store.getPages);
   const [contexts, setContexts] = useState<Record<string, ChatContext>>({});
   const [details, setDetails] = useState<Record<string, ChatDetails>>({});
   const [typing, setTyping] = useState<Record<string, string>>({});
@@ -39,6 +47,8 @@ export function MorganCRMWorkspace() {
   const [meetingLink, setMeetingLink] = useState<MeetingLinkSettings>();
   const [activeChatID, setActiveChatID] = useState<string>();
   const [quickChatID, setQuickChatID] = useState<string>();
+  const [minimizedChatIDs, setMinimizedChatIDs] = useState<string[]>([]);
+  const [minimizedChatsReady, setMinimizedChatsReady] = useState(false);
   const [lane, setLane] = useState('all');
   const [sidebarAspect, setSidebarAspect] = useState<SidebarAspect>('chats');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -49,20 +59,20 @@ export function MorganCRMWorkspace() {
   const [search, setSearch] = useState('');
   const [serverError, setServerError] = useState('');
 
-  const messagesSnapshot = useRef(messages);
-  messagesSnapshot.current = messages;
   const viewportMemory = useRef(new Map<string, number>());
   const openRequests = useRef(new Map<string, Promise<void>>());
   const focusRefreshTimer = useRef<number | undefined>(undefined);
   const typingTimers = useRef(new Map<string, number>());
-  /** Bubbles waiting for the server, so an echo never draws a second copy. */
-  const pending = useRef(new Map<string, PendingSend[]>());
-  const finalizedTemporaryIDs = useRef(new Map<string, Set<string>>());
   const eventRef = useRef<(event: ServerEvent) => void>(() => undefined);
+  const reconnectRef = useRef<() => void>(() => undefined);
   const laneRef = useRef(lane);
   const searchRef = useRef(search);
+  const activeChatRef = useRef(activeChatID);
+  const quickChatRef = useRef(quickChatID);
   laneRef.current = lane;
   searchRef.current = search;
+  activeChatRef.current = activeChatID;
+  quickChatRef.current = quickChatID;
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem('morgancrm.theme');
@@ -73,6 +83,49 @@ export function MorganCRMWorkspace() {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem('morgancrm.theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(
+        MINIMIZED_CHATS_KEY,
+      );
+
+      if (raw) {
+        const parsed = JSON.parse(raw);
+
+        if (Array.isArray(parsed)) {
+          setMinimizedChatIDs(
+            parsed
+              .filter(
+                (value): value is string =>
+                  typeof value === 'string',
+              )
+              .slice(-8),
+          );
+        }
+      }
+    } catch {
+      // Свернутые чаты — локальное удобство.
+    }
+
+    setMinimizedChatsReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!minimizedChatsReady) return;
+
+    try {
+      window.localStorage.setItem(
+        MINIMIZED_CHATS_KEY,
+        JSON.stringify(minimizedChatIDs),
+      );
+    } catch {
+      // localStorage может быть заблокирован.
+    }
+  }, [
+    minimizedChatIDs,
+    minimizedChatsReady,
+  ]);
 
   const isReady = authorization?.state === 'ready';
 
@@ -122,7 +175,7 @@ export function MorganCRMWorkspace() {
     void api.status().then((status) => { if (mounted) setAuthorization(status); }).catch((error) => {
       if (mounted) setServerError(error instanceof Error ? error.message : 'Не удалось связаться с backend.');
     });
-    const unsubscribe = subscribeToEvents((event) => eventRef.current(event));
+    const unsubscribe = subscribeToEvents((event) => eventRef.current(event), () => reconnectRef.current());
     return () => {
       mounted = false;
       unsubscribe();
@@ -155,17 +208,42 @@ export function MorganCRMWorkspace() {
   }, [isReady, lane, search, reloadChats]);
 
   useEffect(() => {
+    const openProjectsRoot = () => {
+      if (activeChatID) {
+        void api.closeChat(activeChatID).catch(() => undefined);
+      }
+
+      setActiveChatID(undefined);
+      setTargetMessageID(undefined);
+      setSidebarAspect('projects');
+      setLane('all');
+    };
+
+    window.addEventListener(
+      'morgancrm-projects-root',
+      openProjectsRoot
+    );
+
+    return () => {
+      window.removeEventListener(
+        'morgancrm-projects-root',
+        openProjectsRoot
+      );
+    };
+  }, [activeChatID]);
+
+  useEffect(() => {
     if (!activeChatID) return undefined;
     const chatID = activeChatID;
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') void api.closeChat(chatID).catch(() => undefined);
       else void api.openChat(chatID).then((page) => {
-        setMessages((current) => ({ ...current, [chatID]: mergeMessagePage(current[chatID], page, 'replace') }));
+        store.dispatch({ type: 'page', chatID, page, direction: 'replace', origin: 'visibility' });
       }).catch(() => undefined);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [activeChatID]);
+  }, [activeChatID, store]);
 
   eventRef.current = (event) => {
     if (event.type === 'authorization.updated') {
@@ -224,11 +302,7 @@ export function MorganCRMWorkspace() {
       const message = event.message;
       applyLiveMessage(message, event);
     } else if (event.type === 'message.deleted' && event.chatID && event.messageID) {
-      const chatID = event.chatID;
-      setMessages((current) => ({
-        ...current,
-        [chatID]: removeMessages(current[chatID], new Set([event.messageID!])) ?? current[chatID],
-      }));
+      store.dispatch({ type: 'deleted', chatID: event.chatID, messageID: event.messageID });
     } else if (event.type === 'unread.updated' && event.chatID && typeof event.unreadCount === 'number') {
       setChats((current) => current.map((chat) => (chat.id === event.chatID ? { ...chat, unreadCount: event.unreadCount! } : chat)));
       setAllChats((current) => current.map((chat) => (chat.id === event.chatID ? { ...chat, unreadCount: event.unreadCount! } : chat)));
@@ -237,82 +311,45 @@ export function MorganCRMWorkspace() {
 
   /**
    * TDLib first gives an outgoing message a temporary negative id, then
-   * replaces it with its final id in updateMessageSendSucceeded. The browser
-   * needs the same replacement so the temporary spinner cannot outlive a
-   * successful send.
+   * replaces it with its final id in updateMessageSendSucceeded. The store
+   * applies that replacement against everything the HTTP answer and history
+   * pages already told it, so neither can bring the temporary copy back.
    */
-  const applyLiveMessage = (message: Message, event: ServerEvent) => {
-    const previousID = event.previousMessageID;
-    let finalized = finalizedTemporaryIDs.current.get(message.chatID);
-
-    if (event.type === 'message.updated' && previousID && message.isOutgoing) {
-      if (!finalized) {
-        finalized = new Set<string>();
-        finalizedTemporaryIDs.current.set(message.chatID, finalized);
-      }
-      finalized.add(previousID);
-
-      // Keep the cache bounded during long CRM sessions.
-      if (finalized.size > 256) {
-        const oldest = finalized.values().next().value;
-        if (oldest !== undefined) finalized.delete(oldest);
-      }
-    }
-
-    // A delayed Telegram event must not resurrect a sent message's spinner.
-    if (isLateTemporaryMessage(message, event.type, finalized)) {
-      return;
-    }
-
-    const queue = pending.current.get(message.chatID) ?? [];
-    let matchIndex = previousID
-      ? queue.findIndex((entry) => entry.messageID === previousID || entry.draftID === previousID)
-      : -1;
-    if (matchIndex < 0 && message.isOutgoing) {
-      matchIndex = queue.findIndex((entry) => entry.messageID === message.id);
-      if (matchIndex < 0) {
-        const awaitingTemporaryMessage = event.type === 'message.created' && message.sendingState === 'sending';
-        matchIndex = queue.findIndex((entry) => entry.text === message.text
-          && entry.replyTo === message.replyToMessageID
-          && (!awaitingTemporaryMessage || !entry.messageID));
-      }
-    }
-
-    let removeIDs: string[] = previousID ? [previousID] : [];
-    if (matchIndex >= 0) {
-      const matched = queue[matchIndex];
-      const waitingForFinalID = event.type === 'message.created' && message.sendingState === 'sending';
-      removeIDs = [...removeIDs, matched.draftID, matched.messageID].filter((id): id is string => Boolean(id));
-      if (waitingForFinalID) {
-        const next = [...queue];
-        next[matchIndex] = { ...matched, messageID: message.id };
-        pending.current.set(message.chatID, next);
-        // The server has acknowledged the temporary Telegram message; keep its mapping
-        // until the final-ID event arrives, but replace the local draft immediately.
-        removeIDs = [matched.draftID];
-      } else {
-        pending.current.set(message.chatID, queue.filter((_, index) => index !== matchIndex));
-      }
-    }
-    setMessages((current) => ({
-      ...current,
-      [message.chatID]: reconcileLiveMessage(current[message.chatID], message, removeIDs),
-    }));
+  const applyLiveMessage = (message: NonNullable<ServerEvent['message']>, event: ServerEvent) => {
+    store.dispatch({
+      type: 'live',
+      chatID: message.chatID,
+      event: event.type === 'message.created' ? 'created' : event.type === 'message.failed' ? 'failed' : 'updated',
+      message,
+      previousMessageID: event.previousMessageID,
+    });
   };
 
-  const ensureOpen = useCallback((chatID: string) => {
+  const ensureOpen = useCallback((chatID: string, origin = 'open') => {
     const existing = openRequests.current.get(chatID);
     if (existing) return existing;
     const promise = api.openChat(chatID).then((page) => {
-      setMessages((current) => ({ ...current, [chatID]: mergeMessagePage(current[chatID], page, 'replace') }));
+      store.dispatch({ type: 'page', chatID, page, direction: 'replace', origin });
     }).catch((error) => {
       setServerError(error instanceof Error ? error.message : 'Не удалось открыть диалог.');
     }).finally(() => openRequests.current.delete(chatID));
     openRequests.current.set(chatID, promise);
     return promise;
-  }, []);
+  }, [store]);
+
+  /**
+   * Events sent while the socket was down are gone. The open conversations are
+   * re-read so a missed confirmation cannot leave a spinner behind.
+   */
+  reconnectRef.current = () => {
+    const chatIDs = new Set([activeChatRef.current, quickChatRef.current].filter((id): id is string => Boolean(id)));
+    for (const chatID of chatIDs) void ensureOpen(chatID, 'resync');
+  };
 
   const openChat = useCallback((chatID: string, messageID?: string) => {
+    setMinimizedChatIDs((current) =>
+      current.filter((id) => id !== chatID)
+    );
     setCommandMode(undefined);
     setInstagramOpen(false);
     setSettingsOpen(false);
@@ -328,6 +365,27 @@ export function MorganCRMWorkspace() {
       setServerError(error instanceof Error ? error.message : 'Не удалось загрузить карточку клиента.');
     });
   }, [ensureOpen]);
+
+  const closeActiveChat = useCallback(() => {
+    if (!activeChatID) return;
+
+    /*
+     * Важно: lane и sidebarAspect намеренно НЕ меняем.
+     *
+     * Поэтому после закрытия:
+     * Focus    → снова FocusDashboard
+     * Chats    → снова Chat Hub
+     * Projects → снова текущая папка/Project Workspace
+     * Status   → снова текущий раздел
+     */
+    void api
+      .closeChat(activeChatID)
+      .catch(() => undefined);
+
+    setActiveChatID(undefined);
+    setTargetMessageID(undefined);
+    setServerError('');
+  }, [activeChatID]);
 
   const openQuickChat = useCallback((chatID: string) => {
     setQuickChatID((current) => {
@@ -372,6 +430,98 @@ export function MorganCRMWorkspace() {
     });
   }, []);
 
+  const minimizeChat = useCallback(
+    (chatID: string) => {
+      setMinimizedChatIDs((current) => {
+        if (current.includes(chatID)) {
+          return current;
+        }
+
+        return [
+          ...current,
+          chatID,
+        ].slice(-8);
+      });
+
+      /*
+       * Минимизированный чат больше не должен считаться
+       * открытым Telegram-диалогом. События при этом продолжат
+       * приходить через общий event stream.
+       */
+      void api
+        .closeChat(chatID)
+        .catch(() => undefined);
+
+      if (activeChatID === chatID) {
+        setActiveChatID(undefined);
+        setTargetMessageID(undefined);
+      }
+
+      if (quickChatID === chatID) {
+        setQuickChatID(undefined);
+      }
+    },
+    [
+      activeChatID,
+      quickChatID,
+    ],
+  );
+
+  const restoreMinimizedChat = useCallback(
+    (chatID: string) => {
+      /*
+       * Если сейчас развёрнут другой чат,
+       * превращаем его в orb автоматически.
+       */
+      if (
+        activeChatID
+        && activeChatID !== chatID
+      ) {
+        setMinimizedChatIDs((current) => {
+          const withoutTarget = current.filter(
+            (id) => id !== chatID,
+          );
+
+          if (
+            withoutTarget.includes(activeChatID)
+          ) {
+            return withoutTarget;
+          }
+
+          return [
+            ...withoutTarget,
+            activeChatID,
+          ].slice(-8);
+        });
+
+        void api
+          .closeChat(activeChatID)
+          .catch(() => undefined);
+      }
+
+      openChat(chatID);
+    },
+    [
+      activeChatID,
+      openChat,
+    ],
+  );
+
+  const closeMinimizedChat = useCallback(
+    (chatID: string) => {
+      setMinimizedChatIDs((current) =>
+        current.filter(
+          (id) => id !== chatID,
+        )
+      );
+
+      void api
+        .closeChat(chatID)
+        .catch(() => undefined);
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!quickChatID) return undefined;
 
@@ -388,8 +538,8 @@ export function MorganCRMWorkspace() {
 
 
   const handlePage = useCallback((chatID: string, page: MessagePage, direction: 'replace' | 'older' | 'newer') => {
-    setMessages((current) => ({ ...current, [chatID]: mergeMessagePage(current[chatID], page, direction) }));
-  }, []);
+    store.dispatch({ type: 'page', chatID, page, direction, origin: direction });
+  }, [store]);
 
   /**
    * Sending.
@@ -400,70 +550,53 @@ export function MorganCRMWorkspace() {
   */
   const handleSend = useCallback(async (chatID: string, text: string, replyTo?: string, scheduledFor?: string, retryMessageID?: string) => {
     const existingDraft = retryMessageID
-      ? messagesSnapshot.current[chatID]?.messages.find((message) => message.id === retryMessageID)
+      ? store.getPages()[chatID]?.messages.find((message) => message.id === retryMessageID)
       : undefined;
     if (retryMessageID && (!existingDraft || !existingDraft.sendingState.startsWith('failed'))) return;
     const draft = existingDraft
       ? { ...existingDraft, sendingState: 'sending', isOptimistic: true }
       : optimisticMessage(chatID, text, replyTo);
-    pending.current.set(chatID, [...(pending.current.get(chatID) ?? []), { draftID: draft.id, text, replyTo }]);
-    setMessages((current) => ({ ...current, [chatID]: upsertLiveMessage(current[chatID], draft) }));
+    store.dispatch({ type: 'send.started', chatID, draft, text, replyTo });
+    let message: Awaited<ReturnType<typeof api.sendMessage>>;
     try {
-      const message = await api.sendMessage(chatID, text, replyTo, scheduledFor);
-      const queue = pending.current.get(chatID) ?? [];
-      const match = queue.find((entry) => entry.draftID === draft.id);
-      // A WebSocket confirmation may win the race with the HTTP response. If
-      // that confirmation already finalized the message, don't reinsert an
-      // older temporary copy from this response.
-      if (!match) {
-        if (message.sendingState !== 'sending') {
-          setMessages((current) => ({ ...current, [chatID]: upsertLiveMessage(current[chatID], message) }));
-        }
-        return;
-      }
-      if (message.sendingState === 'sending') {
-        pending.current.set(chatID, queue.map((entry) => entry.draftID === draft.id ? { ...entry, messageID: message.id } : entry));
-        setMessages((current) => ({
-          ...current,
-          [chatID]: reconcileLiveMessage(
-            current[chatID], message,
-            [draft.id, match.messageID].filter((id): id is string => Boolean(id)),
-          ),
-        }));
-      } else {
-        pending.current.set(chatID, queue.filter((entry) => entry.draftID !== draft.id));
-        setMessages((current) => ({
-          ...current,
-          [chatID]: reconcileLiveMessage(
-            current[chatID], message,
-            [draft.id, match.messageID].filter((id): id is string => Boolean(id)),
-          ),
-        }));
-      }
+      message = await api.sendMessage(chatID, text, replyTo, scheduledFor);
     } catch (error) {
-      const queue = pending.current.get(chatID) ?? [];
-      const pendingSend = queue.find((entry) => entry.draftID === draft.id);
-      pending.current.set(chatID, queue.filter((entry) => entry.draftID !== draft.id));
       const reason = error instanceof Error ? error.message : 'Ошибка отправки';
       // Keep the bubble in place even when the backend could not acknowledge it.
-      setMessages((current) => ({
-        ...current,
-        [chatID]: markMessageFailed(current[chatID], pendingSend?.messageID ?? draft.id, reason) ?? current[chatID],
-      }));
+      store.dispatch({ type: 'send.rejected', chatID, draftID: draft.id, reason });
       throw error;
     }
-  }, []);
+    // The WebSocket may already have finalized this message; the store decides.
+    store.dispatch({ type: 'send.acknowledged', chatID, draftID: draft.id, message });
+  }, [store]);
 
   const retryMessage = useCallback((chatID: string, messageID: string) => {
-    const message = messagesSnapshot.current[chatID]?.messages.find((item) => item.id === messageID);
+    const message = store.getPages()[chatID]?.messages.find((item) => item.id === messageID);
     if (!message) return Promise.resolve();
     return handleSend(chatID, message.text, message.replyToMessageID, undefined, messageID).catch(() => undefined);
-  }, [handleSend]);
+  }, [handleSend, store]);
 
   const handleSendMedia = useCallback(async (chatID: string, file: File, caption: string, replyTo?: string) => {
     const dataBase64 = await fileAsBase64(file);
     const message = await api.sendMedia(chatID, file.name, file.type || 'application/octet-stream', dataBase64, caption, replyTo);
-    setMessages((current) => ({ ...current, [chatID]: upsertLiveMessage(current[chatID], message) }));
+    store.dispatch({ type: 'send.acknowledged', chatID, message });
+  }, [store]);
+
+  const handleSendAlbum = useCallback(async (
+    chatID: string,
+    files: File[],
+    caption: string,
+    replyTo?: string,
+  ) => {
+    const prepared = await Promise.all(files.map(async (file) => ({
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      dataBase64: await fileAsBase64(file),
+    })));
+
+    // Backend publishes album messages through the existing WebSocket.
+    // Do not insert the HTTP response again: it may contain temporary IDs.
+    await api.sendAlbum(chatID, prepared, caption, replyTo);
   }, []);
 
   const chatActions: ChatActions = useMemo(() => ({
@@ -615,6 +748,8 @@ export function MorganCRMWorkspace() {
   if (!isReady) return <AuthScreen status={authorization} onStatus={setAuthorization} />;
 
   const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen;
+  const showChatHub = sidebarAspect === 'chats' && !activeChat && !settingsOpen && !instagramOpen;
+  const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen;
 
   return (
     <div className={`app-shell ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
@@ -695,10 +830,15 @@ export function MorganCRMWorkspace() {
             onRetry={(messageID) => retryMessage(activeChat.id, messageID)}
             onSendToChat={handleSend}
             onSendMedia={(file, caption, replyTo) => handleSendMedia(activeChat.id, file, caption, replyTo)}
+            onSendAlbum={(files, caption, replyTo) =>
+              handleSendAlbum(activeChat.id, files, caption, replyTo)
+            }
             primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
             onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
             onReaction={async (messageID, emoji, isChosen) => { await api.reaction(activeChat.id, messageID, emoji, isChosen); }}
             viewportMemory={viewportMemory.current}
+            onClose={closeActiveChat}
+            onMinimize={() => minimizeChat(activeChat.id)}
           />
         ) : showFocus ? (
           <FocusDashboard
@@ -721,6 +861,27 @@ export function MorganCRMWorkspace() {
             onSaveMeetingLink={async (url) => {
               setMeetingLink(await api.configureMeetingLink(url));
             }}
+          />
+        ) : showProjects ? (
+          <ProjectsWorkspace
+            catalog={catalog}
+            chats={allChats}
+            lane={lane}
+            actions={catalogActions}
+            onOpenFolder={(folderID) =>
+              selectLane(`folder:${folderID}`)
+            }
+            onOpenRoot={() => selectSidebarAspect('projects')}
+            onOpenChat={openChat}
+          />
+        ) : showChatHub ? (
+          <ChatHub
+            catalog={catalog}
+            chats={allChats}
+            lane={lane}
+            actions={chatActions}
+            onOpenChat={openChat}
+            onLane={selectLane}
           />
         ) : (
           <div className="welcome-state">
@@ -795,6 +956,9 @@ export function MorganCRMWorkspace() {
                     replyTo,
                   )
                 }
+                onSendAlbum={(files, caption, replyTo) =>
+                  handleSendAlbum(quickChat.id, files, caption, replyTo)
+                }
                 primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
                 onSaveMeetingLink={async (url) => {
                   setMeetingLink(
@@ -814,6 +978,7 @@ export function MorganCRMWorkspace() {
                   );
                 }}
                 viewportMemory={viewportMemory.current}
+                onMinimize={() => minimizeChat(quickChat.id)}
               />
             </div>
           </section>
@@ -832,6 +997,15 @@ export function MorganCRMWorkspace() {
         onSendMeeting={(chatID, text, scheduledFor) => handleSend(chatID, text, undefined, scheduledFor)}
         onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
       />}
+      <ChatOrbs
+        chats={allChats}
+        catalog={catalog}
+        chatIDs={minimizedChatIDs}
+        onRestore={restoreMinimizedChat}
+        onPeek={openQuickChat}
+        onClose={closeMinimizedChat}
+      />
+
       {commandMode && (
         <WorkspaceCommandOverlay
           mode={commandMode}

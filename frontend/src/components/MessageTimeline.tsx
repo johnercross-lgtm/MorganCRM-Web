@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import dynamic from 'next/dynamic';
 import ReactMarkdown from 'react-markdown';
@@ -18,8 +18,9 @@ import { FloatingPanel, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } 
 import type { ChatActions } from './ChatMenu';
 import { api } from '@/lib/api';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
+import { groupMediaAlbums } from '@/lib/album-layout';
 import { isNearBottom, offsetAfterPrepend, rememberViewport, viewportFor } from '@/lib/timeline-behavior';
-import type { Chat, ChatDetails, CRMCatalog, DateValue, Message, MessagePage } from '@/lib/types';
+import type { Chat, ChatDetails, CRMCatalog, DateValue, Message, MessagePage, ReactionOption } from '@/lib/types';
 
 const EmojiPicker = dynamic(() => import('emoji-picker-react'), { ssr: false });
 
@@ -38,11 +39,14 @@ type Props = {
   onRetry: (messageID: string) => Promise<void>;
   onSendToChat?: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (file: File, caption: string, replyTo?: string) => Promise<void>;
+  onSendAlbum: (files: File[], caption: string, replyTo?: string) => Promise<void>;
   onReaction: (messageID: string, emoji: string, isChosen: boolean) => Promise<void>;
   primaryMeetURL?: string;
   onSaveMeetingLink?: (url: string) => Promise<void>;
   viewportMemory: Map<string, number>;
   settleScrollAfterOpen?: boolean;
+  onMinimize?: () => void;
+  onClose?: () => void;
 };
 
 /** What Telegram says may be done with one message. Asked, never assumed. */
@@ -52,6 +56,7 @@ export function MessageTimeline(props: Props) {
   const { chat, page } = props;
   const chatID = chat.id;
   const messages = page?.messages ?? [];
+  const entries = useMemo(() => groupMediaAlbums(messages), [messages]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const prependRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
   const newerRequestRef = useRef(false);
@@ -72,7 +77,7 @@ export function MessageTimeline(props: Props) {
   const [composerError, setComposerError] = useState('');
   const [quotedContext, setQuotedContext] = useState<{ target: string; page: MessagePage } | undefined>();
   const [capabilities, setCapabilities] = useState<Record<string, MessageCapabilities>>({});
-  const [availableReactions, setAvailableReactions] = useState<string[]>([]);
+  const [availableReactionsByChatID, setAvailableReactionsByChatID] = useState<Record<string, Record<string, ReactionOption[]>>>({});
   const [selectedIDs, setSelectedIDs] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<{ url: string; name: string }>();
   const [forwarding, setForwarding] = useState(false);
@@ -82,12 +87,12 @@ export function MessageTimeline(props: Props) {
   onPage.current = props.onPage;
 
   const virtualizer = useVirtualizer({
-    count: messages.length,
+    count: entries.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 96,
     initialRect: { width: 1200, height: 640 },
     overscan: 10,
-    getItemKey: (index) => messages[index]?.id ?? index,
+    getItemKey: (index) => entries[index]?.key ?? index,
   });
 
   const virtualRows = virtualizer.getVirtualItems();
@@ -97,6 +102,7 @@ export function MessageTimeline(props: Props) {
     ensureOpen.current(chatID);
     setSelectedIDs(new Set());
     setPreview(undefined);
+    setAvailableReactionsByChatID({});
   }, [chatID]);
 
   const toggleSelected = useCallback((messageID: string) => {
@@ -139,7 +145,7 @@ export function MessageTimeline(props: Props) {
       if (viewportFor(props.viewportMemory, chatID) !== undefined) {
         props.viewportMemory.delete(chatID);
       }
-      virtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
+      virtualizer.scrollToIndex(entries.length - 1, { align: 'end' });
       nearBottomRef.current = true;
       didInitializeScroll.current = true;
       previousLastID.current = messages.at(-1)?.id;
@@ -161,7 +167,7 @@ export function MessageTimeline(props: Props) {
 
     if (newerRequestRef.current) {
       newerRequestRef.current = false;
-      virtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
+      virtualizer.scrollToIndex(entries.length - 1, { align: 'end' });
       nearBottomRef.current = true;
       previousLastID.current = messages.at(-1)?.id;
       return;
@@ -171,7 +177,7 @@ export function MessageTimeline(props: Props) {
     if (lastID && previousLastID.current && lastID !== previousLastID.current) {
       const latestMessage = messages.at(-1);
       if (nearBottomRef.current || latestMessage?.isOutgoing) {
-        virtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
+        virtualizer.scrollToIndex(entries.length - 1, { align: 'end' });
         setUnseenCount(0);
       } else if (latestMessage?.isOutgoing === false) {
         setUnseenCount((count) => count + 1);
@@ -195,7 +201,7 @@ export function MessageTimeline(props: Props) {
     const pinToBottom = () => {
       if (stopped || quickOpenUserInteracted.current) return;
 
-      virtualizer.scrollToIndex(messages.length - 1, {
+      virtualizer.scrollToIndex(entries.length - 1, {
         align: 'end',
       });
 
@@ -304,7 +310,9 @@ export function MessageTimeline(props: Props) {
    */
   const openQuoted = async (messageID?: string) => {
     if (!messageID) return;
-    const index = messages.findIndex((message) => message.id === messageID);
+    const index = entries.findIndex((entry) =>
+      entry.members.some((message) => message.id === messageID)
+    );
     if (index >= 0) {
       virtualizer.scrollToIndex(index, { align: 'center' });
       const highlight = (add: boolean) => {
@@ -345,13 +353,32 @@ export function MessageTimeline(props: Props) {
     } catch { /* The menu then shows the actions as still being checked. */ }
   }, [capabilities, chatID]);
 
-  const loadReactions = useCallback(async (message: Message) => {
-    if (availableReactions.length > 0 || message.isOptimistic) return;
+  const loadReactions = useCallback(async (message: Message, refresh = false) => {
+    const reactionsForChat = availableReactionsByChatID[chatID] ?? {};
+    if (message.isOptimistic || (!refresh && Object.hasOwn(reactionsForChat, message.id))) return;
     try {
       const answer = await api.availableReactions(chatID, message.id);
-      setAvailableReactions(answer.emojis);
+      setAvailableReactionsByChatID((current) => ({
+        ...current,
+        [chatID]: {
+          ...current[chatID],
+          [message.id]: answer,
+        },
+      }));
     } catch { /* Without an answer the picker says so instead of guessing. */ }
-  }, [availableReactions.length, chatID]);
+  }, [availableReactionsByChatID, chatID]);
+
+  const handleReaction = async (message: Message, emoji: string, isChosen: boolean) => {
+    setComposerError('');
+    try {
+      await props.onReaction(message.id, emoji, isChosen);
+    } catch (error) {
+      setComposerError(
+        `${error instanceof Error ? error.message : 'Telegram не принял реакцию.'} Запрашиваем актуальный список реакций.`,
+      );
+      void loadReactions(message, true);
+    }
+  };
 
   const handleSend = async (text: string, replyTo?: string, scheduledFor?: string) => {
     setComposerError('');
@@ -371,6 +398,24 @@ export function MessageTimeline(props: Props) {
       setReply(undefined);
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : 'Не удалось отправить файл.');
+      throw error;
+    }
+  };
+
+  const handleSendAlbum = async (
+    files: File[],
+    caption: string,
+    replyTo?: string,
+  ) => {
+    setComposerError('');
+    try {
+      await props.onSendAlbum(files, caption, replyTo);
+    } catch (error) {
+      setComposerError(
+        error instanceof Error
+          ? error.message
+          : 'Не удалось отправить альбом.'
+      );
       throw error;
     }
   };
@@ -407,6 +452,16 @@ export function MessageTimeline(props: Props) {
     catch (error) { setComposerError(error instanceof Error ? error.message : 'Telegram не принял закрепление.'); }
   };
 
+  const firstUnreadID = initialUnreadCount.current > 0
+    ? messages[Math.max(0, messages.length - initialUnreadCount.current)]?.id
+    : undefined;
+
+  const unreadBoundaryRow = firstUnreadID
+    ? entries.findIndex((entry) =>
+        entry.members.some((message) => message.id === firstUnreadID)
+      )
+    : -1;
+
   return (
     <section className="chat-workspace">
       <ConversationHeader
@@ -415,6 +470,8 @@ export function MessageTimeline(props: Props) {
         details={props.details}
         typing={props.typing}
         actions={props.chatActions}
+        onClose={props.onClose}
+        onMinimize={props.onMinimize}
       />
 
       <div className="timeline-shell">
@@ -447,11 +504,11 @@ export function MessageTimeline(props: Props) {
           ) : (
             <div className="virtual-spacer" style={{ height: `${virtualizer.getTotalSize()}px` }}>
               {virtualRows.map((row) => {
-                const message = messages[row.index];
-                const previous = row.index > 0 ? messages[row.index - 1] : undefined;
-                const unreadBoundary = initialUnreadCount.current > 0
-                  ? Math.max(0, messages.length - initialUnreadCount.current)
-                  : -1;
+                const entry = entries[row.index];
+                const message = entry.message;
+                const previous = row.index > 0
+                  ? entries[row.index - 1].members.at(-1)
+                  : undefined;
                 return (
                   <div
                     key={row.key}
@@ -460,21 +517,23 @@ export function MessageTimeline(props: Props) {
                     className="virtual-message"
                     style={{ transform: `translateY(${row.start}px)` }}
                   >
-                    {row.index === unreadBoundary && <div className="unread-separator" role="separator"><span>Новые сообщения</span></div>}
+                    {row.index === unreadBoundaryRow && <div className="unread-separator" role="separator"><span>Новые сообщения</span></div>}
                     <MessageRow
                       message={message}
+                      albumMembers={entry.members}
+                      albumCaption={entry.caption}
                       previous={previous}
                       chatAvatarID={chat.id}
                       chatAvatarTitle={chat.title}
                       chatAvatarFileID={chat.avatarFileID}
                       isGroupChat={chat.kind === 'basicGroup' || chat.kind === 'supergroup'}
                       capabilities={capabilities[message.id]}
-                      availableReactions={availableReactions}
+                      availableReactions={availableReactionsByChatID[chatID]?.[message.id] ?? []}
                       isSelected={selectedIDs.has(message.id)}
                       isEditing={editing?.id === message.id}
                       onReply={() => setReply(message)}
                       onOpenQuoted={() => void openQuoted(message.replyToMessageID)}
-                      onReaction={(emoji, chosen) => void props.onReaction(message.id, emoji, chosen)}
+                      onReaction={(emoji, chosen) => void handleReaction(message, emoji, chosen)}
                       onLoadCapabilities={() => void loadCapabilities(message)}
                       onLoadReactions={() => void loadReactions(message)}
                       onStartEdit={() => setEditing(message)}
@@ -515,7 +574,7 @@ export function MessageTimeline(props: Props) {
           </div>
         )}
         {messages.length > 0 && (
-          <button className="jump-bottom" aria-label="Перейти в конец диалога" title="Перейти в конец диалога" onClick={() => { virtualizer.scrollToIndex(messages.length - 1, { align: 'end' }); setUnseenCount(0); }}>
+          <button className="jump-bottom" aria-label="Перейти в конец диалога" title="Перейти в конец диалога" onClick={() => { virtualizer.scrollToIndex(entries.length - 1, { align: 'end' }); setUnseenCount(0); }}>
             <ArrowDown size={15} /> {unseenCount > 0 ? 'Новые сообщения' : 'Вниз'} {unseenCount > 0 && <span>{unseenCount}</span>}
           </button>
         )}
@@ -545,6 +604,7 @@ export function MessageTimeline(props: Props) {
               : Promise.reject(new Error('Откройте рабочий список чатов, чтобы отправить приглашение в другой диалог.'))
         )}
         onSendMedia={handleSendMedia}
+        onSendAlbum={handleSendAlbum}
         onSaveMeetingLink={async (url) => {
           if (props.onSaveMeetingLink) await props.onSaveMeetingLink(url);
           else await api.configureMeetingLink(url);
@@ -557,13 +617,15 @@ export function MessageTimeline(props: Props) {
 
 function MessageRow(props: {
   message: Message;
+  albumMembers?: Message[];
+  albumCaption?: string;
   previous?: Message;
   chatAvatarID: string;
   chatAvatarTitle: string;
   chatAvatarFileID?: string;
   isGroupChat: boolean;
   capabilities?: MessageCapabilities;
-  availableReactions: string[];
+  availableReactions: ReactionOption[];
   isEditing: boolean;
   isSelected: boolean;
   onReply: () => void;
@@ -582,6 +644,10 @@ function MessageRow(props: {
   resolveQuoted: (id: string) => Message | undefined;
 }) {
   const { message, previous } = props;
+  const isAlbum = (props.albumMembers?.length ?? 0) > 1;
+  const displayText = isAlbum
+    ? (props.albumCaption ?? '')
+    : message.text;
   const menu = useAnchoredMenu();
   const picker = useAnchoredMenu();
   const [editText, setEditText] = useState(message.text);
@@ -643,7 +709,16 @@ function MessageRow(props: {
               <strong>{message.replyQuote || (quoted ? messagePreview(quoted) : 'Показать')}</strong>
             </button>
           )}
-          {message.media && <MessageMedia message={message} onPreview={props.onPreview} />}
+          {isAlbum && props.albumMembers ? (
+            <AlbumMediaGrid
+              members={props.albumMembers}
+              onPreview={props.onPreview}
+            />
+          ) : (
+            message.media && (
+              <MessageMedia message={message} onPreview={props.onPreview} />
+            )
+          )}
           {props.isEditing ? (
             <form
               className="message-edit"
@@ -669,7 +744,7 @@ function MessageRow(props: {
               </div>
             </form>
           ) : (
-            message.text && (
+            displayText && (
               <div className="message-text message-markdown">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
@@ -681,7 +756,7 @@ function MessageRow(props: {
                     ),
                   }}
                 >
-                  {message.text}
+                  {displayText}
                 </ReactMarkdown>
               </div>
             )
@@ -706,7 +781,7 @@ function MessageRow(props: {
               <button
                 key={`${reaction.key}-${index}`}
                 className={`reaction-chip ${reaction.isChosen ? 'chosen' : ''}`}
-                onClick={() => props.onReaction(reaction.key, reaction.isChosen)}
+                onClick={() => props.onReaction(reaction.value ?? reaction.key, reaction.isChosen)}
               >
                 {reaction.key}<span>{reaction.count}</span>
               </button>
@@ -739,15 +814,18 @@ function MessageRow(props: {
           <div className="reaction-picker">
             {props.availableReactions.length === 0 ? (
               <span className="menu-empty">Telegram не предложил реакции для этого чата</span>
-            ) : props.availableReactions.slice(0, 16).map((emoji, index) => {
-              const chosen = message.reactions.some((reaction) => reaction.key === emoji && reaction.isChosen);
+            ) : props.availableReactions.map((reaction) => {
+              const chosen = message.reactions.some((existing) =>
+                reactionIdentity(existing.value ?? existing.key) === reactionIdentity(reaction.value)
+                && existing.isChosen
+              );
               return (
                 <button
-                  key={`${emoji}-${index}`}
+                  key={reaction.value}
                   className={chosen ? 'chosen' : ''}
-                  onClick={() => { props.onReaction(emoji, chosen); picker.close(); }}
+                  onClick={() => { props.onReaction(reaction.value, chosen); picker.close(); }}
                 >
-                  {emoji}
+                  {reaction.emoji}
                 </button>
               );
             })}
@@ -799,6 +877,10 @@ function MessageRow(props: {
   );
 }
 
+function reactionIdentity(value: string): string {
+  return value.replaceAll('\uFE0F', '');
+}
+
 /**
  * The neighbourhood of an old quoted message, as its own small reader.
  *
@@ -822,6 +904,67 @@ function QuotedContextPanel({ target, page, onClose }: { target: string; page: M
         ))}
       </div>
     </aside>
+  );
+}
+
+
+function AlbumMediaGrid({
+  members,
+  onPreview,
+}: {
+  members: Message[];
+  onPreview: (url: string, name: string) => void;
+}) {
+  return (
+    <div
+      className={`album-grid count-${members.length} ${
+        members.length >= 6 ? 'many' : ''
+      }`}
+      aria-label={`Альбом: ${members.length} вложений`}
+    >
+      {members.map((message, index) => {
+        const media = message.media;
+        const url = media?.fileID ? api.mediaURL(media.fileID) : undefined;
+        const name = media?.name || `Фото ${index + 1}`;
+
+        if (!url) {
+          return (
+            <div
+              className="album-tile album-loading"
+              key={message.id}
+              data-message-id={message.id}
+            >
+              Загружается…
+            </div>
+          );
+        }
+
+        if (media?.kind === 'video') {
+          return (
+            <div
+              className="album-tile"
+              key={message.id}
+              data-message-id={message.id}
+            >
+              <video src={url} controls preload="metadata" />
+            </div>
+          );
+        }
+
+        return (
+          <button
+            className="album-tile"
+            type="button"
+            key={message.id}
+            data-message-id={message.id}
+            aria-label={`Открыть фото ${index + 1}`}
+            onClick={() => onPreview(url, name)}
+          >
+            <img src={url} alt={`Фото ${index + 1}`} loading="lazy" />
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1026,7 +1169,7 @@ function secondsOf(value: DateValue): number {
   return typeof value === 'number' ? value : Math.floor(new Date(value).valueOf() / 1000);
 }
 
-function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, onCancelReply, onSend, onSendToChat, onSendMedia, onSaveMeetingLink }: {
+function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, onCancelReply, onSend, onSendToChat, onSendMedia, onSendAlbum, onSaveMeetingLink }: {
   chat: Chat;
   chatChoices: Chat[];
   primaryMeetURL: string;
@@ -1036,6 +1179,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendToChat: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (file: File, caption: string, replyTo?: string) => Promise<void>;
+  onSendAlbum: (files: File[], caption: string, replyTo?: string) => Promise<void>;
   onSaveMeetingLink: (url: string) => Promise<void>;
 }) {
   const [text, setText] = useState('');
@@ -1047,9 +1191,10 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [emojiTheme, setEmojiTheme] = useState<Theme>(Theme.DARK);
   const [recorderKind, setRecorderKind] = useState<'audio' | 'video'>();
+  const [attachments, setAttachments] = useState<File[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const canSubmit = text.trim().length > 0 && canSend;
+  const canSubmit = (text.trim().length > 0 || attachments.length > 0) && canSend && !busy;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1075,18 +1220,80 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
 
   const submit = async (scheduledISO?: string) => {
     if (!canSubmit) return;
+
+    if (attachments.length > 0 && scheduledISO) {
+      setScheduleError('Отложенная отправка нескольких вложений пока не поддерживается.');
+      return;
+    }
+
     const value = text;
-    // Cleared straight away: the bubble is already on screen optimistically,
-    // so leaving the text in the box would read as a failed send.
-    setText('');
-    if (textarea.current) textarea.current.style.height = 'auto';
+    const queuedFiles = [...attachments];
+    const isAttachmentBatch = queuedFiles.length > 0;
+
+    // Для обычного текста сохраняем прежнее optimistic-поведение.
+    if (!isAttachmentBatch) {
+      setText('');
+      if (textarea.current) textarea.current.style.height = 'auto';
+    }
+
     setBusy(true);
+
     try {
-      await onSend(value, reply?.id, scheduledISO);
+      if (isAttachmentBatch) {
+        let caption = value;
+        let replyTo = reply?.id;
+
+        const albumEligible =
+          queuedFiles.length >= 2 &&
+          queuedFiles.length <= 10 &&
+          queuedFiles.reduce((sum, file) => sum + file.size, 0)
+            <= 48 * 1024 * 1024 &&
+          queuedFiles.every(
+            (file) =>
+              file.type.startsWith('image/') ||
+              file.type.startsWith('video/')
+          );
+
+        if (albumEligible) {
+          // Одна операция TDLib вместо нескольких sendMessage.
+          await onSendAlbum(queuedFiles, caption, replyTo);
+
+          setAttachments((current) =>
+            current.filter((file) => !queuedFiles.includes(file))
+          );
+          setText('');
+          if (textarea.current) textarea.current.style.height = 'auto';
+        } else {
+          // Документы, одиночные фото и неподходящие наборы
+          // продолжают использовать существующую отправку.
+          for (const file of queuedFiles) {
+            await onSendMedia(file, caption, replyTo);
+
+            setAttachments((current) =>
+              current.filter((item) => item !== file)
+            );
+
+            if (caption) {
+              caption = '';
+              setText('');
+              if (textarea.current) textarea.current.style.height = 'auto';
+            }
+
+            replyTo = undefined;
+          }
+        }
+
+        onCancelReply();
+      } else {
+        await onSend(value, reply?.id, scheduledISO);
+      }
+
       setScheduledFor('');
       setScheduleOpen(false);
     } catch {
-      setText(value);
+      // Для обычного текста возвращаем draft.
+      // Для вложений оставляем в очереди только ещё не отправленные файлы.
+      if (!isAttachmentBatch) setText(value);
     } finally {
       setBusy(false);
     }
@@ -1102,26 +1309,30 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
     void submit(date.toISOString());
   };
 
-  const sendFile = async (file?: File) => {
-    if (!file) return;
-    if (file.size > 64 * 1024 * 1024) {
-      window.alert('Размер файла не должен превышать 64 МБ.');
-      if (fileInput.current) fileInput.current.value = '';
-      return;
+  const queueFiles = (files?: FileList | null) => {
+    if (!files?.length) return;
+
+    const selected = Array.from(files);
+    const tooLarge = selected.filter((file) => file.size > 64 * 1024 * 1024);
+    const valid = selected.filter((file) => file.size > 0 && file.size <= 64 * 1024 * 1024);
+
+    if (tooLarge.length > 0) {
+      window.alert(
+        `Не добавлены файлы больше 64 МБ:\n${tooLarge.map((file) => file.name).join('\n')}`,
+      );
     }
-    setBusy(true);
-    try {
-      await onSendMedia(file, text, reply?.id);
-      setText('');
-      onCancelReply();
-      if (textarea.current) textarea.current.style.height = 'auto';
-    } catch {
-      // The timeline owns the visible error. Keeping the draft lets the user
-      // retry after correcting the file or connection.
-    } finally {
-      setBusy(false);
-      if (fileInput.current) fileInput.current.value = '';
+
+    if (valid.length > 0) {
+      setAttachments((current) => [...current, ...valid]);
     }
+
+    // Разрешает повторно выбрать тот же самый файл.
+    if (fileInput.current) fileInput.current.value = '';
+  };
+
+  const removeAttachment = (file: File) => {
+    if (busy) return;
+    setAttachments((current) => current.filter((item) => item !== file));
   };
 
   if (!canSend) {
@@ -1140,8 +1351,49 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
           <button onClick={onCancelReply} aria-label="Отменить ответ"><X size={14} /></button>
         </div>
       )}
+      {attachments.length > 0 && (
+        <div className="attachment-drafts" aria-label="Прикрепленные файлы">
+          {attachments.map((file, index) => (
+            <div
+              className="attachment-draft"
+              key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+            >
+              <span className="attachment-draft-icon" aria-hidden>
+                {file.type.startsWith('image/') ? '🖼️' : file.type.startsWith('video/') ? '🎬' : '📎'}
+              </span>
+
+              <span className="attachment-draft-info">
+                <strong>{file.name}</strong>
+                <small>
+                  {file.size >= 1024 * 1024
+                    ? `${(file.size / 1024 / 1024).toFixed(1)} МБ`
+                    : `${Math.max(1, Math.round(file.size / 1024))} КБ`}
+                </small>
+              </span>
+
+              <button
+                type="button"
+                onClick={() => removeAttachment(file)}
+                disabled={busy}
+                aria-label={`Убрать ${file.name}`}
+                title="Убрать вложение"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="composer">
-        <input ref={fileInput} type="file" hidden onChange={(event) => void sendFile(event.target.files?.[0])} />
+        <input
+          ref={fileInput}
+          type="file"
+          hidden
+          multiple
+          aria-label="Вложения"
+          onChange={(event) => queueFiles(event.target.files)}
+        />
         <button className="composer-action attach-button" onClick={() => fileInput.current?.click()} title="Прикрепить фото или файл" disabled={busy}>
           <span>+</span>
         </button>

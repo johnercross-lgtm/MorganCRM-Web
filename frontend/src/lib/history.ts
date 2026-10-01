@@ -66,17 +66,6 @@ export function upsertLiveMessage(page: MessagePage | undefined, message: Messag
   };
 }
 
-export function isLateTemporaryMessage(
-  message: Message,
-  eventType: string,
-  finalizedIDs: ReadonlySet<string> | undefined,
-): boolean {
-  return eventType === 'message.created'
-    && message.isOutgoing
-    && message.sendingState === 'sending'
-    && (finalizedIDs?.has(message.id) ?? false);
-}
-
 /** Replaces transient identities before upserting one canonical live message. */
 export function reconcileLiveMessage(page: MessagePage | undefined, message: Message, replacedIDs: Iterable<string> = []): MessagePage {
   const ids = new Set([...replacedIDs].filter((id) => id !== message.id));

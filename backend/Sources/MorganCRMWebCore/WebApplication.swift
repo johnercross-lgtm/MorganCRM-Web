@@ -15,7 +15,7 @@ extension TaskDTO: ResponseCodable {}
 extension ClientAccessDTO: ResponseCodable {}
 extension UsefulLinkDTO: ResponseCodable {}
 extension SecretValueDTO: ResponseCodable {}
-extension EmojiListDTO: ResponseCodable {}
+extension ReactionOptionDTO: ResponseCodable {}
 extension FocusDTO: ResponseCodable {}
 extension FocusNoteDTO: ResponseCodable {}
 extension GoogleCalendarSnapshotDTO: ResponseCodable {}
@@ -193,6 +193,12 @@ public enum WebApplication {
             do { return try await telegram.sendMedia(chatID: chatID, input: input) }
             catch { throw httpError(error) }
         }
+        router.post("/api/chats/{chatID}/media/album") { request, context async throws -> [MessageDTO] in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: SendAlbumInput.self, context: context)
+            do { return try await telegram.sendAlbum(chatID: chatID, input: input) }
+            catch { throw httpError(error) }
+        }
         router.get("/api/chats/{chatID}/details") { _, context async throws -> ChatDetailsDTO in
             let chatID = try requireChatID(context)
             guard let details = await telegram.details(chatID: chatID) else {
@@ -217,10 +223,10 @@ public enum WebApplication {
             do { return try await telegram.messageContext(chatID: chatID, messageID: messageID) }
             catch { throw httpError(error) }
         }
-        router.get("/api/chats/{chatID}/messages/{messageID}/available-reactions") { _, context async throws -> EmojiListDTO in
+        router.get("/api/chats/{chatID}/messages/{messageID}/available-reactions") { _, context async throws -> [ReactionOptionDTO] in
             let chatID = try requireChatID(context)
             let messageID = try requireMessageID(context)
-            do { return EmojiListDTO(emojis: try await telegram.availableReactions(chatID: chatID, messageID: messageID)) }
+            do { return try await telegram.availableReactions(chatID: chatID, messageID: messageID) }
             catch { throw httpError(error) }
         }
         router.patch("/api/chats/{chatID}/messages/{messageID}") { request, context async throws -> MessageDTO in

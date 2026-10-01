@@ -21,6 +21,7 @@ function renderTimeline(page: MessagePage, overrides: Partial<TimelineProps> = {
     onSend: vi.fn().mockResolvedValue(undefined),
     onRetry: vi.fn().mockResolvedValue(undefined),
     onSendMedia: vi.fn().mockResolvedValue(undefined),
+    onSendAlbum: vi.fn().mockResolvedValue(undefined),
     onReaction: vi.fn().mockResolvedValue(undefined),
     viewportMemory: new Map<string, number>(),
     ...overrides,
@@ -59,6 +60,49 @@ describe('virtualized message timeline', () => {
     const { props } = renderTimeline(pageOf(messages));
     expect(props.onPage).not.toHaveBeenCalled();
     expect(document.querySelector('.virtual-spacer')).toBeInTheDocument();
+  });
+});
+
+describe('album rendering', () => {
+  it('renders three photos in one grid with one caption', () => {
+    const photos = ['1', '2', '3'].map((id) =>
+      makeMessage({
+        id,
+        text: id === '3' ? 'Общая подпись' : '',
+        mediaAlbumID: 'album-77',
+        media: { kind: 'photo', fileID: id, name: 'Фото' },
+      })
+    );
+
+    renderTimeline(pageOf(photos));
+
+    expect(document.querySelectorAll('.album-grid')).toHaveLength(1);
+    expect(document.querySelectorAll('.album-tile')).toHaveLength(3);
+    expect(screen.getAllByText('Общая подпись')).toHaveLength(1);
+    expect(document.querySelectorAll('.message-bubble')).toHaveLength(1);
+  });
+
+  it('keeps unrelated photos outside the album', () => {
+    const photos = ['1', '2'].map((id) =>
+      makeMessage({
+        id,
+        text: '',
+        mediaAlbumID: 'album-77',
+        media: { kind: 'photo', fileID: id, name: 'Фото' },
+      })
+    );
+
+    const separate = makeMessage({
+      id: '3',
+      text: '',
+      media: { kind: 'photo', fileID: '3', name: 'Фото' },
+    });
+
+    renderTimeline(pageOf([...photos, separate]));
+
+    expect(document.querySelectorAll('.album-grid')).toHaveLength(1);
+    expect(document.querySelectorAll('.album-tile')).toHaveLength(2);
+    expect(document.querySelectorAll('.message-bubble')).toHaveLength(2);
   });
 });
 
@@ -149,12 +193,68 @@ describe('message actions', () => {
   });
 
   it('asks Telegram which reactions this message allows instead of guessing', async () => {
-    const available = vi.spyOn(api, 'availableReactions').mockResolvedValue({ emojis: ['👍', '🔥'] });
+    const available = vi.spyOn(api, 'availableReactions').mockResolvedValue([
+      { value: '👍', emoji: '👍' },
+      { value: '🔥', emoji: '🔥' },
+    ]);
     const { props } = renderTimeline(pageOf([makeMessage({ id: '1' })]));
     await userEvent.click(screen.getByRole('button', { name: 'Реакция' }));
     await waitFor(() => expect(available).toHaveBeenCalledWith('chat-1', '1'));
     await userEvent.click(await screen.findByRole('button', { name: '🔥' }));
     expect(props.onReaction).toHaveBeenCalledWith('1', '🔥', false);
+  });
+
+  it('keeps Telegram reaction availability scoped to the selected message', async () => {
+    const available = vi.spyOn(api, 'availableReactions').mockImplementation(async (_chatID, messageID) => (
+      messageID === '1'
+        ? [{ value: '👍', emoji: '👍' }]
+        : [{ value: '❤', emoji: '❤️' }]
+    ));
+    const { props } = renderTimeline(pageOf([
+      makeMessage({ id: '1' }),
+      makeMessage({ id: '2' }),
+    ]));
+
+    const user = userEvent.setup();
+    const reactionButtons = screen.getAllByRole('button', { name: 'Реакция' });
+
+    await user.click(reactionButtons[0]);
+    await user.click(await screen.findByRole('button', { name: '👍' }));
+    await user.click(reactionButtons[1]);
+    await user.click(await screen.findByRole('button', { name: '❤️' }));
+
+    expect(available).toHaveBeenNthCalledWith(1, 'chat-1', '1');
+    expect(available).toHaveBeenNthCalledWith(2, 'chat-1', '2');
+    expect(props.onReaction).toHaveBeenNthCalledWith(1, '1', '👍', false);
+    expect(props.onReaction).toHaveBeenNthCalledWith(2, '2', '❤', false);
+  });
+
+  it('shows Telegram reaction refusal and refreshes this message instead of throwing', async () => {
+    const available = vi.spyOn(api, 'availableReactions').mockResolvedValue([{ value: '👍', emoji: '👍' }]);
+    const onReaction = vi.fn().mockRejectedValue(new Error("The reaction isn't available for the message"));
+    renderTimeline(pageOf([makeMessage({ id: '1' })]), { onReaction });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Реакция' }));
+    await user.click(await screen.findByRole('button', { name: '👍' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/запрашиваем актуальный список реакций/i);
+    });
+    await waitFor(() => expect(available).toHaveBeenCalledTimes(2));
+  });
+
+  it('renders every reaction Telegram returned instead of truncating the picker', async () => {
+    const reactions = Array.from({ length: 24 }, (_, index) => ({
+      value: `reaction-${index}`,
+      emoji: `R${index}`,
+    }));
+    vi.spyOn(api, 'availableReactions').mockResolvedValue(reactions);
+    renderTimeline(pageOf([makeMessage({ id: '1' })]));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Реакция' }));
+
+    expect(await screen.findByRole('button', { name: 'R23' })).toBeInTheDocument();
   });
 
   it('edits a message through Telegram and waits for its answer', async () => {
@@ -209,6 +309,92 @@ describe('composer', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
     await waitFor(() => expect(field).toHaveValue('Привет'));
     expect(screen.getByRole('alert')).toHaveTextContent('Нет сети');
+  });
+
+  it('queues several attachments and sends them with one submit', async () => {
+    const { props } = renderTimeline(pageOf([makeMessage({ id: '1' })]));
+
+    const first = new File(['photo'], 'photo.jpg', { type: 'image/jpeg' });
+    const second = new File(['document'], 'brief.pdf', { type: 'application/pdf' });
+
+    await userEvent.upload(screen.getByLabelText('Вложения'), [first, second]);
+
+    expect(screen.getByText('photo.jpg')).toBeInTheDocument();
+    expect(screen.getByText('brief.pdf')).toBeInTheDocument();
+
+    const field = screen.getByLabelText('Сообщение');
+    await userEvent.type(field, 'Общий комментарий');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
+
+    await waitFor(() => expect(props.onSendMedia).toHaveBeenCalledTimes(2));
+
+    expect(props.onSendMedia).toHaveBeenNthCalledWith(
+      1,
+      first,
+      'Общий комментарий',
+      undefined,
+    );
+
+    expect(props.onSendMedia).toHaveBeenNthCalledWith(
+      2,
+      second,
+      '',
+      undefined,
+    );
+
+    expect(props.onSend).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(screen.queryByText('photo.jpg')).not.toBeInTheDocument();
+      expect(screen.queryByText('brief.pdf')).not.toBeInTheDocument();
+      expect(field).toHaveValue('');
+    });
+  });
+
+  it('sends multiple photos as one Telegram album', async () => {
+    const { props } = renderTimeline(
+      pageOf([makeMessage({ id: '1' })])
+    );
+
+    const first = new File(
+      ['first'], 'first.jpg', { type: 'image/jpeg' }
+    );
+    const second = new File(
+      ['second'], 'second.jpg', { type: 'image/jpeg' }
+    );
+
+    await userEvent.upload(
+      screen.getByLabelText('Вложения'),
+      [first, second]
+    );
+
+    await userEvent.type(
+      screen.getByLabelText('Сообщение'),
+      'Общая подпись'
+    );
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Отправить сообщение' })
+    );
+
+    await waitFor(() => {
+      expect(props.onSendAlbum).toHaveBeenCalledTimes(1);
+    });
+
+    expect(props.onSendAlbum).toHaveBeenCalledWith(
+      [first, second],
+      'Общая подпись',
+      undefined
+    );
+
+    expect(props.onSendMedia).not.toHaveBeenCalled();
+    expect(props.onSend).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(screen.queryByText('first.jpg')).not.toBeInTheDocument();
+      expect(screen.queryByText('second.jpg')).not.toBeInTheDocument();
+    });
   });
 
   it('says so instead of offering a composer where Telegram forbids writing', () => {

@@ -172,6 +172,26 @@ struct MediaDTO: Codable, Sendable {
 }
 
 struct MessageDTO: Codable, Identifiable, Sendable {
+    // Generic media labels belong in chat previews, not below an attachment.
+    private static func visibleText(for message: TelegramMessage) -> String {
+        guard let media = message.media else { return message.text }
+
+        let label: String
+        switch media {
+        case .photo: label = "Фото"
+        case .video: label = "Видео"
+        case .document: label = "Файл"
+        default: return message.text
+        }
+
+        if message.text == label { return "" }
+
+        let prefix = label + ": "
+        if message.text.hasPrefix(prefix) {
+            return String(message.text.dropFirst(prefix.count))
+        }
+        return message.text
+    }
     let id: String
     let chatID: String
     let text: String
@@ -184,6 +204,7 @@ struct MessageDTO: Codable, Identifiable, Sendable {
     let senderID: String?
     let senderName: String?
     let media: MediaDTO?
+    let mediaAlbumID: String?
     let reactions: [ReactionDTO]
     /// A membership or title event, already written as a sentence. Such a
     /// message is drawn as a light centred line, not as a bubble.
@@ -199,7 +220,7 @@ struct MessageDTO: Codable, Identifiable, Sendable {
     init(_ message: TelegramMessage, senderName: String? = nil, serviceText: String? = nil, forwardedFrom: String? = nil) {
         id = String(message.id)
         chatID = String(message.chatID)
-        text = message.text
+        text = Self.visibleText(for: message)
         date = message.date
         isOutgoing = message.isOutgoing
         switch message.sendingState {
@@ -213,6 +234,7 @@ struct MessageDTO: Codable, Identifiable, Sendable {
         senderID = message.senderUserID.map(String.init) ?? message.senderChatID.map(String.init)
         self.senderName = senderName ?? message.authorSignature
         media = MediaDTO.from(message.media)
+        mediaAlbumID = message.mediaAlbumID.map(String.init)
         reactions = message.reactions.map(ReactionDTO.init)
         self.serviceText = serviceText
         self.forwardedFrom = forwardedFrom
@@ -225,11 +247,18 @@ struct MessageDTO: Codable, Identifiable, Sendable {
 
 struct ReactionDTO: Codable, Sendable {
     let key: String
+    /// The exact TDLib spelling. `key` is allowed to carry a display selector.
+    let value: String?
     let count: Int
     let isChosen: Bool
 
     init(_ reaction: TelegramMessageReaction) {
         key = reaction.type.displayEmoji
+        if case .emoji(let emoji) = reaction.type {
+            value = emoji
+        } else {
+            value = nil
+        }
         count = reaction.count
         isChosen = reaction.isChosen
     }
@@ -531,6 +560,18 @@ struct SendMessageInput: Decodable, Sendable {
     let scheduledFor: String?
 }
 
+struct SendAlbumFileInput: Decodable, Sendable {
+    let fileName: String
+    let mimeType: String
+    let dataBase64: String
+}
+
+struct SendAlbumInput: Decodable, Sendable {
+    let files: [SendAlbumFileInput]
+    let caption: String?
+    let replyToMessageID: String?
+}
+
 struct SendMediaInput: Decodable, Sendable {
     let fileName: String
     let mimeType: String
@@ -624,7 +665,16 @@ struct HistoryRequestDiagnosticsDTO: Codable, Sendable {
     let newestID: String?
 }
 
-/// A plain list of emoji, for the reaction picker.
-struct EmojiListDTO: Codable, Sendable {
-    let emojis: [String]
+/// An emoji reaction keeps its TDLib spelling separate from its rendered form.
+struct ReactionOptionDTO: Codable, Sendable {
+    let value: String
+    let emoji: String
+
+    init(_ reaction: TelegramReactionType) {
+        guard case .emoji(let value) = reaction else {
+            preconditionFailure("Only standard emoji reactions can be rendered by the web picker.")
+        }
+        self.value = value
+        emoji = reaction.displayEmoji
+    }
 }

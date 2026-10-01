@@ -137,27 +137,32 @@ export function WorkspaceSidebar(props: Props) {
           />
         )}
 
-        {aspect === 'projects' && (lane.startsWith('folder:') ? (
-          <ChatPane
-            {...props}
-            searchInput={searchInput}
-            title={laneHeading(lane, catalog)}
-            backLabel="Проекты"
-            onBack={() => goToAspect('projects')}
-          />
-        ) : (
+        {aspect === 'projects' && (
           <section className="context-panel context-tree-panel">
-            <ContextHeading title="Проекты" icon={<Folder size={15} />} onAdd={() => setCreating({ kind: 'folder' })} addHint="Новая папка" />
-            <p className="context-description">Откройте папку, чтобы увидеть её диалоги.</p>
+            <ContextHeading
+              title="Проекты"
+              icon={<Folder size={15} />}
+              onAdd={() => setCreating({ kind: 'folder' })}
+              addHint="Новая папка"
+            />
+
+            <p className="context-description">
+              Структура проектов и подпапок.
+            </p>
+
             <div className="tree context-tree">
               {creating?.kind === 'folder' && !creating.parentID && (
                 <InlineTextForm
                   placeholder="Название папки"
                   submitLabel="Создать"
-                  onSubmit={(value) => { void props.catalogActions.createFolder(value); setCreating(undefined); }}
+                  onSubmit={(value) => {
+                    void props.catalogActions.createFolder(value);
+                    setCreating(undefined);
+                  }}
                   onCancel={() => setCreating(undefined)}
                 />
               )}
+
               {tree.map((node) => (
                 <FolderRow
                   key={node.folder.id}
@@ -168,18 +173,38 @@ export function WorkspaceSidebar(props: Props) {
                   onLane={onLane}
                   onToggleExpanded={() => {
                     const next = new Set(collapsed);
-                    if (next.has(node.folder.id)) next.delete(node.folder.id); else next.add(node.folder.id);
+
+                    if (next.has(node.folder.id)) {
+                      next.delete(node.folder.id);
+                    } else {
+                      next.add(node.folder.id);
+                    }
+
                     persistCollapsed(next);
                   }}
-                  creatingChildOf={creating?.kind === 'folder' ? creating.parentID : undefined}
-                  onCreateChild={(parentID) => setCreating({ kind: 'folder', parentID })}
+                  creatingChildOf={
+                    creating?.kind === 'folder'
+                      ? creating.parentID
+                      : undefined
+                  }
+                  onCreateChild={(parentID) =>
+                    setCreating({
+                      kind: 'folder',
+                      parentID,
+                    })
+                  }
                   onCancelCreate={() => setCreating(undefined)}
                 />
               ))}
-              {tree.length === 0 && !creating && <div className="tree-empty">Папок пока нет</div>}
+
+              {tree.length === 0 && !creating && (
+                <div className="tree-empty">
+                  Папок пока нет
+                </div>
+              )}
             </div>
           </section>
-        ))}
+        )}
 
         {aspect === 'statuses' && (isScopedLane && /^(status|tag|label):/.test(lane) ? (
           <ChatPane

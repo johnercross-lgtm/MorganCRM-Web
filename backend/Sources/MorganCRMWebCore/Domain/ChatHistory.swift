@@ -28,6 +28,10 @@ struct ChatHistory: Equatable {
     private(set) var messages: [TelegramMessage] = []
     private var knownIDs: Set<Int64> = []
 
+    // Telegram temporary IDs that have already been finalized.
+    private var finalizedTemporaryIDs: Set<Int64> = []
+    private var finalizedTemporaryIDOrder: [Int64] = []
+
     // MARK: - Pagination cursor
 
     private(set) var oldestLoadedMessageID: Int64?
@@ -76,7 +80,9 @@ struct ChatHistory: Equatable {
     mutating func replaceForReplyNavigation(_ page: [TelegramMessage]) -> Bool {
         guard page.isEmpty == false else { return false }
         var byID: [Int64: TelegramMessage] = [:]
-        for message in page { byID[message.id] = message }
+        for message in page where !finalizedTemporaryIDs.contains(message.id) {
+            byID[message.id] = message
+        }
         let replacement = byID.values.sorted(by: Self.isOrderedBefore)
         guard replacement != messages else { return false }
 
@@ -94,6 +100,10 @@ struct ChatHistory: Equatable {
     /// `false` means the window already held exactly this message.
     @discardableResult
     mutating func upsert(_ message: TelegramMessage) -> Bool {
+        guard !finalizedTemporaryIDs.contains(message.id) else {
+            return false
+        }
+
         if let index = messages.firstIndex(where: { $0.id == message.id }) {
             guard messages[index] != message else { return false }
             messages[index] = message
@@ -126,7 +136,18 @@ struct ChatHistory: Equatable {
     /// twice: two rows, one identifier, and the later rename only ever found
     /// the first of them.
     mutating func replace(id oldID: Int64, with message: TelegramMessage) -> Bool {
-        guard let index = messages.firstIndex(where: { $0.id == oldID }) else { return false }
+        if oldID < 0 && finalizedTemporaryIDs.insert(oldID).inserted {
+            finalizedTemporaryIDOrder.append(oldID)
+
+            if finalizedTemporaryIDOrder.count > 512 {
+                let expired = finalizedTemporaryIDOrder.removeFirst()
+                finalizedTemporaryIDs.remove(expired)
+            }
+        }
+
+        guard let index = messages.firstIndex(where: { $0.id == oldID }) else {
+            return upsert(message)
+        }
         knownIDs.remove(oldID)
 
         if let existing = messages.firstIndex(where: { $0.id == message.id }), existing != index {
@@ -172,6 +193,10 @@ struct ChatHistory: Equatable {
 
     func contains(_ id: Int64) -> Bool { knownIDs.contains(id) }
 
+    /// A temporary identifier Telegram has already replaced. Anything still
+    /// carrying it is a late copy of a message this window already shows.
+    func isFinalizedTemporaryID(_ id: Int64) -> Bool { finalizedTemporaryIDs.contains(id) }
+
     /// Makes the window exactly the run of history one page chain traversed.
     ///
     /// A chain that starts at the newest message and continues each request
@@ -204,7 +229,9 @@ struct ChatHistory: Equatable {
     private mutating func merge(_ page: [TelegramMessage]) -> Bool {
         guard page.isEmpty == false else { return false }
         var byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
-        for message in page { byID[message.id] = message }
+        for message in page where !finalizedTemporaryIDs.contains(message.id) {
+            byID[message.id] = message
+        }
         let merged = byID.values.sorted(by: Self.isOrderedBefore)
         let changed = merged != messages
         messages = merged

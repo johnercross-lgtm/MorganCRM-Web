@@ -467,6 +467,7 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
     var entities: [TelegramTextEntity]
     let replyQuote: TelegramTextQuote?
     var media: TelegramMessageMedia? = nil
+    var mediaAlbumID: Int64? = nil
     /// Live TDLib state only; reactions are not copied into CRM persistence.
     var reactions: [TelegramMessageReaction] = []
     /// Set only while Telegram is holding this message to send later. Such a
@@ -499,6 +500,7 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
         entities: [TelegramTextEntity] = [],
         replyQuote: TelegramTextQuote? = nil,
         media: TelegramMessageMedia? = nil,
+        mediaAlbumID: Int64? = nil,
         scheduledSendDate: Date? = nil,
         reactions: [TelegramMessageReaction] = [],
         forwardInfo: TelegramForwardInfo? = nil,
@@ -520,6 +522,7 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
         self.entities = entities
         self.replyQuote = replyQuote
         self.media = media
+        self.mediaAlbumID = mediaAlbumID
         self.scheduledSendDate = scheduledSendDate
         self.forwardInfo = forwardInfo
         self.serviceEvent = serviceEvent
@@ -591,6 +594,8 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
             entities: formattedText?.entities ?? [],
             replyQuote: TelegramTextQuote.from(reply?.dictionary(forKey: "quote")),
             media: content.flatMap(TelegramMessageMedia.fromContent),
+            mediaAlbumID: object.int64(forKey: "media_album_id")
+                .flatMap { $0 == 0 ? nil : $0 },
             scheduledSendDate: scheduledSendDate,
             reactions: TelegramMessageReaction.parse(interactionInfo?.dictionary(forKey: "reactions")?.array(forKey: "reactions")),
             forwardInfo: TelegramForwardInfo.from(object.dictionary(forKey: "forward_info")),
