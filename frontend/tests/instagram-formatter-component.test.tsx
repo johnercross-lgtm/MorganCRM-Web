@@ -48,6 +48,8 @@ describe('Instagram Formatter component export', () => {
           imageSmoothingQuality: 'low',
           fillRect: vi.fn(),
           drawImage: (...args: unknown[]) => drawCalls.push({ canvas: this, args }),
+          fillText: vi.fn(),
+          measureText: (text: string) => ({ width: text.length * 10 }),
           save: vi.fn(),
           restore: vi.fn(),
         };
@@ -101,6 +103,32 @@ describe('Instagram Formatter component export', () => {
     expect(exportDraw?.args[0]).toBeInstanceOf(TestImage);
     expect(exportDraw?.args[0]).not.toBe(preview);
     expect(container.querySelector('.instagram-message.is-success')).toHaveTextContent('Готово: studio-test-instagram.jpg');
+  });
+
+  it('composites an overlay and text as a lossless PNG export', async () => {
+    const { container } = render(<InstagramFormatter />);
+    const fileInputs = container.querySelectorAll('input[type="file"]');
+    const base = new File([new Uint8Array([1])], 'base.png', { type: 'image/png' });
+    const layer = new File([new Uint8Array([2])], 'texture.webp', { type: 'image/webp' });
+    fireEvent.change(fileInputs[0], { target: { files: [base] } });
+
+    await waitFor(() => expect(screen.getByLabelText('Предпросмотр подготовленного кадра')).toHaveAttribute('width'));
+    fireEvent.change(fileInputs[1], { target: { files: [layer] } });
+    fireEvent.change(screen.getByLabelText('Способ наложения'), { target: { value: 'overlay' } });
+    fireEvent.change(screen.getByLabelText('Текст на изображении'), { target: { value: 'Новый слой' } });
+
+    const pngButton = await screen.findByRole('button', { name: 'Скачать PNG с оверлеем' });
+    expect(screen.getByLabelText('Формат файла')).toBeDisabled();
+    fireEvent.click(pngButton);
+
+    await waitFor(() => expect(encodeCalls).toHaveLength(1));
+    expect(encodeCalls[0]).toMatchObject({ mime: 'image/png' });
+
+    const exportDraws = drawCalls.filter(({ canvas }) => canvas === encodeCalls[0].canvas);
+    expect(exportDraws).toHaveLength(2);
+    const exportContext = contextRecords.find(({ canvas }) => canvas === encodeCalls[0].canvas)?.context;
+    expect(exportContext?.globalCompositeOperation).toBe('overlay');
+    expect(exportContext?.fillText).toHaveBeenCalled();
   });
 });
 

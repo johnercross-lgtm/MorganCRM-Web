@@ -3,8 +3,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import dynamic from 'next/dynamic';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { EmojiStyle, Theme, type EmojiClickData } from 'emoji-picker-react';
 import {
   ArrowDown, ArrowUp, CalendarClock, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
@@ -12,6 +10,13 @@ import {
 } from 'lucide-react';
 import { ChatAvatar } from './ChatAvatar';
 import { ConversationHeader } from './ConversationHeader';
+import { DocumentAttachment } from './DocumentAttachment';
+import { MessageText } from './MessageText';
+import { usePeople } from '@/lib/people-context';
+import {
+  activeMentionQuery, insertMention, matchParticipants, placeMentions, type PendingMention,
+} from '@/lib/mentions';
+import { loadChatParticipants } from '@/lib/participants';
 import { MediaRecorderDialog } from './MediaRecorderDialog';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { FloatingPanel, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
@@ -20,7 +25,9 @@ import { api } from '@/lib/api';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
 import { groupMediaAlbums } from '@/lib/album-layout';
 import { isNearBottom, offsetAfterPrepend, rememberViewport, viewportFor } from '@/lib/timeline-behavior';
-import type { Chat, ChatDetails, CRMCatalog, DateValue, Message, MessagePage, ReactionOption } from '@/lib/types';
+import type {
+  Chat, ChatDetails, ChatParticipant, ComposerMention, CRMCatalog, DateValue, Message, MessagePage, ReactionOption,
+} from '@/lib/types';
 
 const EmojiPicker = dynamic(() => import('emoji-picker-react'), { ssr: false });
 
@@ -35,7 +42,7 @@ type Props = {
   initialTargetMessageID?: string;
   onEnsureOpen: (chatID: string) => void;
   onPage: (page: MessagePage, direction: 'replace' | 'older' | 'newer') => void;
-  onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
+  onSend: (text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[]) => Promise<void>;
   onRetry: (messageID: string) => Promise<void>;
   onSendToChat?: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (
@@ -425,10 +432,10 @@ export function MessageTimeline(props: Props) {
     }
   };
 
-  const handleSend = async (text: string, replyTo?: string, scheduledFor?: string) => {
+  const handleSend = async (text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[]) => {
     setComposerError('');
     try {
-      await props.onSend(text, replyTo, scheduledFor);
+      await props.onSend(text, replyTo, scheduledFor, mentions);
       setReply(undefined);
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : 'Не удалось отправить сообщение.');
@@ -697,6 +704,7 @@ function MessageRow(props: {
     : message.text;
   const menu = useAnchoredMenu();
   const picker = useAnchoredMenu();
+  const people = usePeople();
   const [editText, setEditText] = useState(message.text);
 
   if (message.serviceText) {
@@ -726,24 +734,50 @@ function MessageRow(props: {
   return (
     <article
       data-message-id={message.id}
-      className={`message-row ${message.isOutgoing ? 'outgoing' : ''} ${failed ? 'failed' : ''} ${continues ? 'continues' : ''} ${props.isSelected ? 'selected' : ''}`}
+      className={`message-row ${message.isOutgoing ? 'outgoing' : ''} ${failed ? 'failed' : ''} ${continues ? 'continues' : ''} ${props.isSelected ? 'selected' : ''} ${message.mentionsMe ? 'mentions-me' : ''}`}
       onContextMenu={openMenu}
     >
       {!message.isOutgoing && (
         continues ? (
           <span className="message-avatar" aria-hidden />
         ) : (
-          <ChatAvatar
-            id={message.senderID || props.chatAvatarID}
-            title={message.senderName || props.chatAvatarTitle}
-            fileID={props.isGroupChat ? undefined : props.chatAvatarFileID}
-            className="message-avatar"
-          />
+          props.isGroupChat && message.senderUserID ? (
+            <button
+              type="button"
+              className="message-avatar-button"
+              title={`Написать лично: ${message.senderName || 'участник'}`}
+              onClick={() => void people.openPerson({ userID: message.senderUserID, name: message.senderName })}
+            >
+              <ChatAvatar
+                id={message.senderID || props.chatAvatarID}
+                title={message.senderName || props.chatAvatarTitle}
+                className="message-avatar"
+              />
+            </button>
+          ) : (
+            <ChatAvatar
+              id={message.senderID || props.chatAvatarID}
+              title={message.senderName || props.chatAvatarTitle}
+              fileID={props.isGroupChat ? undefined : props.chatAvatarFileID}
+              className="message-avatar"
+            />
+          )
         )
       )}
       <div className="message-content-wrap">
         {!message.isOutgoing && !continues && props.isGroupChat && (
-          <span className="message-sender">{message.senderName || 'Участник'}</span>
+          message.senderUserID ? (
+            <button
+              type="button"
+              className="message-sender message-sender-button"
+              title="Открыть личный чат"
+              onClick={() => void people.openPerson({ userID: message.senderUserID, name: message.senderName })}
+            >
+              {message.senderName || 'Участник'}
+            </button>
+          ) : (
+            <span className="message-sender">{message.senderName || 'Участник'}</span>
+          )
         )}
         <div className={`message-bubble ${message.isOutgoing ? 'outgoing' : ''} ${isRoundVideoMessage(message) ? 'video-note-bubble' : ''}`}>
           {message.forwardedFrom && (
@@ -792,20 +826,11 @@ function MessageRow(props: {
             </form>
           ) : (
             displayText && (
-              <div className="message-text message-markdown">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    a: ({ children, href }) => (
-                      <a href={href} target="_blank" rel="noreferrer">
-                        {children}
-                      </a>
-                    ),
-                  }}
-                >
-                  {displayText}
-                </ReactMarkdown>
-              </div>
+              <MessageText
+                text={displayText}
+                mentions={isAlbum ? undefined : message.mentions}
+                chatID={message.chatID}
+              />
             )
           )}
           <div className="message-meta">
@@ -1511,6 +1536,33 @@ function VoiceMessagePlayer({
   );
 }
 
+/**
+ * A video in its own proportions. Telegram's numbers are used up front; once
+ * the file itself reports its frame (videos sent without geometry arrive as
+ * 0×0) on play, that wins, so a portrait clip is never squeezed into a
+ * 16:9 box.
+ */
+function MessageVideo({ url, width, height }: { url: string; width?: number; height?: number }) {
+  const [frame, setFrame] = useState<{ width: number; height: number }>();
+  const ratio = frame ?? (width && height ? { width, height } : undefined);
+  const portrait = ratio ? ratio.height > ratio.width : false;
+  return (
+    <video
+      className={`message-video ${portrait ? 'portrait' : ''}`}
+      src={url}
+      controls
+      playsInline
+      // Not "metadata": that would fetch every video in the history at once.
+      preload="none"
+      style={{ aspectRatio: ratio ? `${ratio.width}/${ratio.height}` : '16/9' }}
+      onLoadedMetadata={(event) => {
+        const { videoWidth, videoHeight } = event.currentTarget;
+        if (videoWidth > 0 && videoHeight > 0) setFrame({ width: videoWidth, height: videoHeight });
+      }}
+    />
+  );
+}
+
 function MessageMedia({ message, onPreview }: { message: Message; onPreview: (url: string, name: string) => void }) {
   const media = message.media;
   if (!media?.fileID) return <div className="media-placeholder">{media?.name || 'Вложение'}</div>;
@@ -1539,21 +1591,7 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
   }
 
   if (media.kind === 'video') {
-    return (
-      <video
-        className="message-video"
-        src={url}
-        controls
-        playsInline
-        preload="none"
-        style={{
-          aspectRatio:
-            media.width && media.height
-              ? `${media.width}/${media.height}`
-              : '16/9',
-        }}
-      />
-    );
+    return <MessageVideo url={url} width={media.width} height={media.height} />;
   }
   if (media.kind === 'voice') {
     return (
@@ -1563,12 +1601,7 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
       />
     );
   }
-  return (
-    <a className="document-attachment" href={url} target="_blank" rel="noreferrer" download={media.name || 'attachment'}>
-      <span className="document-icon">↧</span>
-      <span><strong>{media.name || 'Файл'}</strong><small>{media.mimeType || 'Вложение'}</small></span>
-    </a>
-  );
+  return <DocumentAttachment fileID={media.fileID} name={media.name} mimeType={media.mimeType} size={media.size} />;
 }
 
 function imageMimeFromName(name: string, declared: string): string {
@@ -1749,7 +1782,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   reply?: Message;
   canSend: boolean;
   onCancelReply: () => void;
-  onSend: (text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
+  onSend: (text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[]) => Promise<void>;
   onSendToChat: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (
     file: File,
@@ -1788,6 +1821,61 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const canSubmit = (text.trim().length > 0 || attachments.length > 0) && canSend && !busy;
+  const people = usePeople();
+  const isGroupChat = chat.kind === 'basicGroup' || chat.kind === 'supergroup';
+  /** Name-mentions of people without a @username, placed in the text at send time. */
+  const [pendingMentions, setPendingMentions] = useState<PendingMention[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<{ start: number; query: string }>();
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [participants, setParticipants] = useState<ChatParticipant[]>([]);
+  const suggestions = mentionQuery ? matchParticipants(participants, mentionQuery.query, people.me?.userID) : [];
+
+  const loadParticipants = useCallback(() => {
+    if (!isGroupChat) return;
+    void loadChatParticipants(chat.id).then(setParticipants).catch(() => undefined);
+  }, [chat.id, isGroupChat]);
+
+  const refreshMentionQuery = (value: string, caret: number | null) => {
+    if (!isGroupChat || caret === null) { setMentionQuery(undefined); return; }
+    const next = activeMentionQuery(value, caret);
+    setMentionQuery(next);
+    if (next) { setMentionIndex(0); loadParticipants(); }
+  };
+
+  const chooseMention = (participant: ChatParticipant) => {
+    if (!mentionQuery) return;
+    const caret = textarea.current?.selectionStart ?? text.length;
+    const result = insertMention(text, mentionQuery.start, caret, participant);
+    setText(result.text);
+    if (result.pending) setPendingMentions((current) => [...current, result.pending!]);
+    setMentionQuery(undefined);
+    requestAnimationFrame(() => {
+      textarea.current?.focus();
+      textarea.current?.setSelectionRange(result.caret, result.caret);
+    });
+  };
+
+  // «Упомянуть» from the participants list lands here, at the caret.
+  useEffect(() => {
+    const onMention = (event: Event) => {
+      const detail = (event as CustomEvent<{ chatID: string; participant: ChatParticipant }>).detail;
+      if (detail?.chatID !== chat.id) return;
+      const input = textarea.current;
+      const caret = input?.selectionStart ?? text.length;
+      const before = text.slice(0, caret);
+      const spacer = before && !/\s$/.test(before) ? ' ' : '';
+      const withAt = `${before}${spacer}@`;
+      const result = insertMention(withAt + text.slice(caret), withAt.length - 1, withAt.length, detail.participant);
+      setText(result.text);
+      if (result.pending) setPendingMentions((current) => [...current, result.pending!]);
+      requestAnimationFrame(() => {
+        input?.focus();
+        input?.setSelectionRange(result.caret, result.caret);
+      });
+    };
+    window.addEventListener('morgancrm:mention', onMention);
+    return () => window.removeEventListener('morgancrm:mention', onMention);
+  }, [chat.id, text]);
 
   useEffect(() => {
     const remote = {
@@ -1988,7 +2076,9 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
 
         onCancelReply();
       } else {
-        await onSend(value, reply?.id, scheduledISO);
+        const mentions = placeMentions(value, pendingMentions);
+        await onSend(value, reply?.id, scheduledISO, mentions);
+        setPendingMentions([]);
       }
 
       setScheduledFor('');
@@ -2135,6 +2225,29 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
         </div>
       )}
 
+      {suggestions.length > 0 && (
+        <div className="mention-suggestions" role="listbox" aria-label="Кого упомянуть">
+          {suggestions.map((participant, index) => (
+            <button
+              key={participant.id}
+              type="button"
+              role="option"
+              aria-selected={index === mentionIndex}
+              className={index === mentionIndex ? 'active' : undefined}
+              // mousedown, not click: the textarea must not lose its caret first.
+              onMouseDown={(event) => { event.preventDefault(); chooseMention(participant); }}
+              onMouseEnter={() => setMentionIndex(index)}
+            >
+              <ChatAvatar id={participant.id} title={participant.name} fileID={participant.avatarFileID} />
+              <span>
+                <b>{participant.name}</b>
+                <small>{participant.username ? `@${participant.username}` : 'без @username — упоминание по имени'}{participant.isBot ? ' · бот' : ''}</small>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="composer">
         <input
           ref={fileInput}
@@ -2159,12 +2272,35 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
           value={text}
           onChange={(event) => {
             setText(event.target.value);
+            refreshMentionQuery(event.target.value, event.target.selectionStart);
             if (textarea.current) {
               textarea.current.style.height = 'auto';
               textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, 132)}px`;
             }
           }}
+          onClick={(event) => refreshMentionQuery(text, event.currentTarget.selectionStart)}
+          onBlur={() => window.setTimeout(() => setMentionQuery(undefined), 120)}
+          aria-autocomplete={isGroupChat ? 'list' : undefined}
+          aria-expanded={suggestions.length > 0}
           onKeyDown={(event) => {
+            if (suggestions.length > 0 && !event.nativeEvent.isComposing) {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                setMentionIndex((current) => (current + step + suggestions.length) % suggestions.length);
+                return;
+              }
+              if (event.key === 'Enter' || event.key === 'Tab') {
+                event.preventDefault();
+                chooseMention(suggestions[Math.min(mentionIndex, suggestions.length - 1)]);
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setMentionQuery(undefined);
+                return;
+              }
+            }
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               void submit();

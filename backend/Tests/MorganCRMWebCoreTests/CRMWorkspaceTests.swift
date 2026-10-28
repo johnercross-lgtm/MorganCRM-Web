@@ -35,6 +35,25 @@ final class CRMProjectionTests: XCTestCase {
         )
     }
 
+    func testFocusListsNextActionsOfWorkingClientsByDueDate() {
+        var dated = chat(1, nextActionDueAt: Date(timeIntervalSince1970: 2_000))
+        dated.nextAction = "Отправить счёт"
+        var sooner = chat(2, nextActionDueAt: Date(timeIntervalSince1970: 1_000))
+        sooner.nextAction = "Позвонить"
+        var undated = chat(3)
+        undated.nextAction = "Уточнить ТЗ"
+        var empty = chat(4)
+        empty.nextAction = "   "
+        var archived = chat(5, archived: true)
+        archived.nextAction = "Не показывать"
+        var excluded = chat(6, visibility: .excluded)
+        excluded.nextAction = "Не показывать"
+
+        let list = FocusNextActionDTO.list(from: [undated, dated, empty, archived, excluded, sooner])
+        XCTAssertEqual(list.map(\.chatID), ["2", "1", "3"])
+        XCTAssertEqual(list.first?.text, "Позвонить")
+    }
+
     private let roles = [
         "needs-action": "needsAction", "in-progress": "inProgress",
         "waiting-client": "waiting", "done": "done", "archived": "archived"
@@ -395,5 +414,48 @@ final class CRMRepositoryTests: XCTestCase {
         try await repository.deleteTask(id: task.id)
         let remaining = try await repository.tasks(telegramID: 13)
         XCTAssertTrue(remaining.isEmpty)
+    }
+    func testTaskPanelFieldsPersistAndUpdate() async throws {
+        let repository = try await makeRepository()
+        _ = try await repository.syncTelegramChat(telegramChat(14))
+        let due = Date(timeIntervalSince1970: 1_800_000_000)
+        let task = try await repository.createTask(
+            telegramID: 14, title: "Созвон по КП", dueDate: due,
+            hasExplicitTime: true, note: "  взять цифры  ", priority: .high
+        )
+        XCTAssertTrue(task.hasExplicitTime)
+        XCTAssertEqual(task.note, "взять цифры")
+        XCTAssertEqual(task.priority, .high)
+        XCTAssertNotNil(task.createdAt)
+        XCTAssertNil(task.completedAt)
+
+        let edited = try await repository.updateTask(
+            id: task.id, title: nil, dueDate: nil, clearDueDate: nil,
+            hasExplicitTime: false, note: "", priority: .low
+        )
+        XCTAssertFalse(edited.hasExplicitTime)
+        XCTAssertEqual(edited.note, "")
+        XCTAssertEqual(edited.priority, .low)
+        XCTAssertEqual(edited.dueDate, due, "Fields left out of the patch stay as they were.")
+
+        let done = try await repository.toggleTask(id: task.id)
+        XCTAssertNotNil(done.completedAt)
+        let reopened = try await repository.toggleTask(id: task.id)
+        XCTAssertNil(reopened.completedAt)
+
+        let undated = try await repository.updateTask(
+            id: task.id, title: nil, dueDate: nil, clearDueDate: true, hasExplicitTime: true
+        )
+        XCTAssertNil(undated.dueDate)
+        XCTAssertFalse(undated.hasExplicitTime, "A task without a deadline has no time of day either.")
+    }
+
+    func testOldStyleTaskKeepsDefaultsForNewFields() async throws {
+        let repository = try await makeRepository()
+        _ = try await repository.syncTelegramChat(telegramChat(15))
+        let task = try await repository.createTask(telegramID: 15, title: "Старая задача", dueDate: nil)
+        XCTAssertEqual(task.priority, .none)
+        XCTAssertEqual(task.note, "")
+        XCTAssertFalse(task.hasExplicitTime)
     }
 }

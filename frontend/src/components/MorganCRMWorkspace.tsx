@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Archive, Clock3, CircleHelp, Crosshair, Folder, House, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, Settings, SlidersHorizontal, Sun,
+  Archive, Clock3, CircleHelp, Crosshair, Folder, House, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, PanelRight, Settings, SlidersHorizontal, Sun,
 } from 'lucide-react';
 import { AuthScreen } from './AuthScreen';
 import { CRMInspector } from './CRMInspector';
@@ -12,21 +12,26 @@ import { InstagramFormatter } from './InstagramFormatter';
 import { MessageTimeline } from './MessageTimeline';
 import { ChatOrbs } from './ChatOrbs';
 import { ProjectsWorkspace } from './ProjectsWorkspace';
+import { FOCUS_LINKS_EVENT } from './FocusLinks';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
 import type { ChatActions } from './ChatMenu';
 import { api, subscribeToEvents } from '@/lib/api';
+import { publishFileProgress } from '@/lib/file-progress';
+import { PeopleProvider, type PeopleActions } from '@/lib/people-context';
 import { browserSendTrace, createConversationStore, type ConversationStore } from '@/lib/message-store';
 import { EMPTY_CATALOG, optimisticMessage, upsertChat } from '@/lib/crm';
 import type {
-  Authorization, Chat, ChatContext, ChatDetails, CRMCatalog, CRMTask,
+  Authorization, Chat, ChatContext, ChatDetails, ComposerMention, CRMCatalog, CRMTask, CRMTaskInput,
+  MentionFeedItem, PersonTarget,
   FocusData, GoogleCalendarSnapshot, MessagePage, ServerEvent,
   MeetingLinkSettings,
 } from '@/lib/types';
 
 const MINIMIZED_CHATS_KEY =
   'morgancrm.minimizedChats.v1';
+const QUICK_CRM_KEY = 'morgancrm.quickChat.crmOpen';
 
 export function MorganCRMWorkspace() {
   const [authorization, setAuthorization] = useState<Authorization>();
@@ -43,6 +48,9 @@ export function MorganCRMWorkspace() {
   const [details, setDetails] = useState<Record<string, ChatDetails>>({});
   const [typing, setTyping] = useState<Record<string, string>>({});
   const [focus, setFocus] = useState<FocusData>();
+  /** Messages where you were mentioned, newest first. */
+  /** `undefined` while the first pass over the groups is still running. */
+  const [mentions, setMentions] = useState<MentionFeedItem[]>();
   const [googleCalendar, setGoogleCalendar] = useState<GoogleCalendarSnapshot>();
   const [meetingLink, setMeetingLink] = useState<MeetingLinkSettings>();
   const [activeChatID, setActiveChatID] = useState<string>();
@@ -69,6 +77,19 @@ export function MorganCRMWorkspace() {
   const searchRef = useRef(search);
   const activeChatRef = useRef(activeChatID);
   const quickChatRef = useRef(quickChatID);
+  // The client card beside a quick chat; remembered, because it is a habit.
+  const [quickCRMOpen, setQuickCRMOpen] = useState(true);
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(QUICK_CRM_KEY) === '0') setQuickCRMOpen(false);
+    } catch { /* Storage may be blocked; the card then just starts open. */ }
+  }, []);
+  const toggleQuickCRM = useCallback(() => {
+    setQuickCRMOpen((current) => {
+      try { window.localStorage.setItem(QUICK_CRM_KEY, current ? '0' : '1'); } catch { /* not essential */ }
+      return !current;
+    });
+  }, []);
   laneRef.current = lane;
   searchRef.current = search;
   activeChatRef.current = activeChatID;
@@ -150,6 +171,7 @@ export function MorganCRMWorkspace() {
 
   const reloadFocus = useCallback(() => {
     void api.focus().then(setFocus).catch(() => undefined);
+    void api.mentionFeed().then(setMentions).catch(() => undefined);
   }, []);
 
   const reloadGoogleCalendar = useCallback(() => {
@@ -251,6 +273,28 @@ export function MorganCRMWorkspace() {
         setAuthorization(status);
         if (status.state === 'ready') void reloadChats(laneRef.current, searchRef.current);
       }).catch(() => undefined);
+      return;
+    }
+    if (event.type === 'mention.created' && event.mention) {
+      const mention = event.mention;
+      setMentions((current) => [mention, ...(current ?? []).filter((item) => item.id !== mention.id)].slice(0, 40));
+      return;
+    }
+    if (event.type === 'mention.read' && event.chatID && event.messageID) {
+      const key = `${event.chatID}:${event.messageID}`;
+      setMentions((current) => current?.map((item) => (item.id === key ? { ...item, isUnread: false } : item)));
+      return;
+    }
+    if (event.type === 'focus.links') {
+      window.dispatchEvent(new Event(FOCUS_LINKS_EVENT));
+      return;
+    }
+    if (event.type === 'mentions.updated') {
+      void api.mentionFeed().then(setMentions).catch(() => undefined);
+      return;
+    }
+    if (event.type === 'media.progress') {
+      if (event.file) publishFileProgress(event.file);
       return;
     }
     if (event.type === 'catalog.updated' || event.type === 'crm.updated') {
@@ -548,18 +592,26 @@ export function MorganCRMWorkspace() {
    * answer replaces it in place. Nothing waits for TDLib to draw something,
    * and the echo of our own message cannot become a second copy.
   */
-  const handleSend = useCallback(async (chatID: string, text: string, replyTo?: string, scheduledFor?: string, retryMessageID?: string) => {
+  const handleSend = useCallback(async (
+    chatID: string, text: string, replyTo?: string, scheduledFor?: string, retryMessageID?: string,
+    mentions?: ComposerMention[],
+  ) => {
     const existingDraft = retryMessageID
       ? store.getPages()[chatID]?.messages.find((message) => message.id === retryMessageID)
       : undefined;
     if (retryMessageID && (!existingDraft || !existingDraft.sendingState.startsWith('failed'))) return;
+    // A retry resends the mentions its bubble already carries.
+    const sentMentions: ComposerMention[] = mentions
+      ?? (existingDraft?.mentions ?? []).flatMap((mention) => (
+        mention.userID ? [{ offset: mention.offset, length: mention.length, userID: mention.userID }] : []
+      ));
     const draft = existingDraft
       ? { ...existingDraft, sendingState: 'sending', isOptimistic: true }
-      : optimisticMessage(chatID, text, replyTo);
+      : { ...optimisticMessage(chatID, text, replyTo), mentions: sentMentions };
     store.dispatch({ type: 'send.started', chatID, draft, text, replyTo });
     let message: Awaited<ReturnType<typeof api.sendMessage>>;
     try {
-      message = await api.sendMessage(chatID, text, replyTo, scheduledFor);
+      message = await api.sendMessage(chatID, text, replyTo, scheduledFor, sentMentions);
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Ошибка отправки';
       // Keep the bubble in place even when the backend could not acknowledge it.
@@ -677,10 +729,18 @@ export function MorganCRMWorkspace() {
     };
   }, [reloadChats, reloadFocus]);
 
-  const addTask = useCallback(async (chatID: string, title: string) => {
-    await api.createTask(chatID, title);
+  const addTask = useCallback(async (chatID: string, input: CRMTaskInput & { title: string }) => {
+    await api.createTask(chatID, input);
     const context = await api.context(chatID);
     setContexts((current) => ({ ...current, [chatID]: context }));
+    reloadFocus();
+  }, [reloadFocus]);
+
+  const editTask = useCallback(async (task: CRMTask, input: CRMTaskInput) => {
+    const updated = await api.updateTask(task.id, input);
+    setContexts((current) => Object.fromEntries(Object.entries(current).map(([id, context]) => [
+      id, { ...context, tasks: context.tasks.map((item) => (item.id === task.id ? { ...item, ...updated } : item)) },
+    ])));
     reloadFocus();
   }, [reloadFocus]);
 
@@ -751,6 +811,31 @@ export function MorganCRMWorkspace() {
   }, [activeChatID]);
 
   const activeChat = contexts[activeChatID ?? '']?.chat ?? chats.find((chat) => chat.id === activeChatID);
+
+  /**
+   * Opening a person from anywhere — a participant, a sender's name, an
+   * @-mention, a t.me link. Inside the quick chat the person replaces the
+   * conversation there, so the quick window stays where the user is working;
+   * otherwise it becomes the main conversation.
+   */
+  const peopleActions: PeopleActions = useMemo(() => ({
+    me: authorization?.userID ? { userID: authorization.userID, username: authorization.username } : undefined,
+    openPerson: async (target: PersonTarget) => {
+      try {
+        const chat = target.userID
+          ? await api.openPrivateChat(target.userID)
+          : target.username ? await api.openPublicChat(target.username) : undefined;
+        if (!chat) return;
+        if (quickChatRef.current) openQuickChat(chat.id);
+        else openChat(chat.id);
+      } catch (error) {
+        setServerError(error instanceof Error ? error.message : `Не удалось открыть чат${target.name ? ` с ${target.name}` : ''}.`);
+      }
+    },
+    saveLink: async (chatID: string, title: string, url: string) => {
+      await api.createUsefulLink(chatID, { title, url });
+    },
+  }), [authorization?.userID, authorization?.username, openChat, openQuickChat]);
   const activeContext = contexts[activeChatID ?? ''];
 
   const quickChat =
@@ -775,6 +860,7 @@ export function MorganCRMWorkspace() {
   const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen;
 
   return (
+    <PeopleProvider value={peopleActions}>
     <div className={`app-shell ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация">
         <button className="rail-logo" aria-label="Чаты" title="Чаты" onClick={() => selectSidebarAspect('chats')}><House size={18} /></button>
@@ -847,8 +933,8 @@ export function MorganCRMWorkspace() {
             initialTargetMessageID={targetMessageID}
             onEnsureOpen={ensureOpen}
             onPage={(page, direction) => handlePage(activeChat.id, page, direction)}
-            onSend={(text, replyTo, scheduledFor) =>
-              handleSend(activeChat.id, text, replyTo, scheduledFor)
+            onSend={(text, replyTo, scheduledFor, mentions) =>
+              handleSend(activeChat.id, text, replyTo, scheduledFor, undefined, mentions)
             }
             onRetry={(messageID) => retryMessage(activeChat.id, messageID)}
             onSendToChat={handleSend}
@@ -873,6 +959,12 @@ export function MorganCRMWorkspace() {
           />
         ) : showFocus ? (
           <FocusDashboard
+            mentions={mentions}
+            onOpenMention={(item) => openChat(item.chatID, item.messageID)}
+            onReadMentions={(chatIDs) => {
+              setMentions((current) => current?.map((item) => (chatIDs.includes(item.chatID) ? { ...item, isUnread: false } : item)));
+              void Promise.all(chatIDs.map((chatID) => api.readMentions(chatID))).catch(() => reloadFocus());
+            }}
             data={focus}
             calendar={googleCalendar}
             catalog={catalog}
@@ -904,6 +996,8 @@ export function MorganCRMWorkspace() {
             }
             onOpenRoot={() => selectSidebarAspect('projects')}
             onOpenChat={openChat}
+            chatActions={chatActions}
+            activeChatID={activeChatID}
           />
         ) : showChatHub ? (
           <ChatHub
@@ -938,7 +1032,7 @@ export function MorganCRMWorkspace() {
           onMouseDown={closeQuickChat}
         >
           <section
-            className="quick-chat-dialog"
+            className={`quick-chat-dialog ${quickCRMOpen ? 'with-crm' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-label={`Диалог с ${quickChat.title}`}
@@ -947,6 +1041,16 @@ export function MorganCRMWorkspace() {
             <div className="quick-chat-toolbar">
               <span>Быстрый чат</span>
 
+              <span className="quick-chat-toolbar-actions">
+              <button
+                type="button"
+                className={`quick-chat-crm-toggle ${quickCRMOpen ? 'active' : ''}`}
+                aria-pressed={quickCRMOpen}
+                title={quickCRMOpen ? 'Скрыть карточку CRM' : 'Показать карточку CRM: статус, папки, задачи'}
+                onClick={toggleQuickCRM}
+              >
+                <PanelRight size={14} /> CRM
+              </button>
               <button
                 type="button"
                 aria-label="Закрыть быстрый чат"
@@ -955,6 +1059,7 @@ export function MorganCRMWorkspace() {
               >
                 ×
               </button>
+              </span>
             </div>
 
             <div className="quick-chat-content">
@@ -972,8 +1077,8 @@ export function MorganCRMWorkspace() {
                 onPage={(page, direction) =>
                   handlePage(quickChat.id, page, direction)
                 }
-                onSend={(text, replyTo, scheduledFor) =>
-                  handleSend(quickChat.id, text, replyTo, scheduledFor)
+                onSend={(text, replyTo, scheduledFor, mentions) =>
+                  handleSend(quickChat.id, text, replyTo, scheduledFor, undefined, mentions)
                 }
                 onRetry={(messageID) =>
                   retryMessage(quickChat.id, messageID)
@@ -1012,6 +1117,23 @@ export function MorganCRMWorkspace() {
                 viewportMemory={viewportMemory.current}
                 onMinimize={() => minimizeChat(quickChat.id)}
               />
+              {quickCRMOpen && (
+                <div className="quick-chat-crm" aria-label="Карточка CRM">
+                  <CRMInspector
+                    context={contexts[quickChat.id]}
+                    actions={chatActions}
+                    catalogActions={catalogActions}
+                    onAddTask={(input) => addTask(quickChat.id, input)}
+                    onUpdateTask={editTask}
+                    onToggleTask={toggleTask}
+                    onDeleteTask={deleteTask}
+                    chatChoices={allChats}
+                    primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
+                    onSendMeeting={(chatID, text, scheduledFor) => handleSend(chatID, text, undefined, scheduledFor)}
+                    onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
+                  />
+                </div>
+              )}
             </div>
           </section>
         </div>
@@ -1021,7 +1143,8 @@ export function MorganCRMWorkspace() {
         context={activeContext}
         actions={chatActions}
         catalogActions={catalogActions}
-        onAddTask={(title) => (activeChatID ? addTask(activeChatID, title) : Promise.resolve())}
+        onAddTask={(input) => (activeChatID ? addTask(activeChatID, input) : Promise.resolve())}
+        onUpdateTask={editTask}
         onToggleTask={toggleTask}
         onDeleteTask={deleteTask}
         chatChoices={allChats}
@@ -1048,6 +1171,7 @@ export function MorganCRMWorkspace() {
         />
       )}
     </div>
+    </PeopleProvider>
   );
 }
 

@@ -1,5 +1,5 @@
 import type {
-  Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask,
+  Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask, CRMTaskInput,
   SystemSnapshot, ReactionOption,
     FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
@@ -71,8 +71,25 @@ export const api = {
       },
     ),
 
-  sendMessage: (chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string) =>
-    request<Message>(`/chats/${id(chatID)}/messages`, { method: 'POST', body: JSON.stringify({ text, replyToMessageID, scheduledFor }) }),
+  sendMessage: (chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string, mentions?: import('./types').ComposerMention[]) =>
+    request<Message>(`/chats/${id(chatID)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text, replyToMessageID, scheduledFor, mentions: mentions?.length ? mentions : undefined }),
+    }),
+  /** Working bookmarks pinned to the Focus sidebar. */
+  focusLinks: () => request<import('./types').FocusLink[]>('/focus/links'),
+  createFocusLink: (input: UsefulLinkInput) =>
+    request<import('./types').FocusLink>('/focus/links', { method: 'POST', body: JSON.stringify(input) }),
+  updateFocusLink: (linkID: string, input: UsefulLinkInput & { sortOrder?: number }) =>
+    request<import('./types').FocusLink>(`/focus/links/${id(linkID)}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteFocusLink: (linkID: string) => request<{ status: string }>(`/focus/links/${id(linkID)}`, { method: 'DELETE' }),
+  /** Messages where you were mentioned, across working groups and unread mentions. */
+  mentionFeed: () => request<import('./types').MentionFeedItem[]>('/focus/mentions'),
+  readMentions: (chatID: string) => request<{ status: string }>(`/chats/${id(chatID)}/mentions/read`, { method: 'POST' }),
+  /** The private chat with a person; created in Telegram if it does not exist yet. Sends nothing. */
+  openPrivateChat: (userID: string) => request<Chat>(`/users/${id(userID)}/chat`, { method: 'POST' }),
+  /** Whatever a public @username points at — a person, a group or a channel. */
+  openPublicChat: (username: string) => request<Chat>(`/usernames/${id(username.replace(/^@/, ''))}/chat`, { method: 'POST' }),
   sendMedia: (
     chatID: string,
     fileName: string,
@@ -156,9 +173,9 @@ export const api = {
   deleteVocabulary: (kind: 'tags' | 'labels', entryID: string) =>
     request<CRMCatalog>(`/catalog/${kind}/${id(entryID)}`, { method: 'DELETE' }),
 
-  createTask: (chatID: string, title: string, dueDate?: number) =>
-    request<CRMTask>(`/chats/${id(chatID)}/tasks`, { method: 'POST', body: JSON.stringify({ title, dueDate }) }),
-  updateTask: (taskID: string, body: Record<string, unknown> = { toggle: true }) =>
+  createTask: (chatID: string, input: CRMTaskInput & { title: string }) =>
+    request<CRMTask>(`/chats/${id(chatID)}/tasks`, { method: 'POST', body: JSON.stringify(input) }),
+  updateTask: (taskID: string, body: CRMTaskInput | { toggle: true } = { toggle: true }) =>
     request<CRMTask>(`/tasks/${id(taskID)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteTask: (taskID: string) => request<{ status: string }>(`/tasks/${id(taskID)}`, { method: 'DELETE' }),
 
@@ -199,6 +216,13 @@ export const api = {
     ),
   deleteFocusNote: (noteID: string) => request<{ status: string }>(`/focus/notes/${id(noteID)}`, { method: 'DELETE' }),
   mediaURL: (fileID: string) => `/api/media/${id(fileID)}`,
+  /** Where a file stands, without downloading anything. */
+  fileStatus: (fileID: string) => request<import('./types').FileProgress>(`/media/${id(fileID)}/status`),
+  /** Starts a download and returns at once; progress follows as `media.progress` events. */
+  startDownload: (fileID: string) =>
+    request<import('./types').FileProgress>(`/media/${id(fileID)}/download`, { method: 'POST' }),
+  cancelDownload: (fileID: string) =>
+    request<import('./types').FileProgress>(`/media/${id(fileID)}/download`, { method: 'DELETE' }),
 };
 
 /** `onReconnect` runs when a socket opens after an earlier one closed: events sent in between were never delivered. */

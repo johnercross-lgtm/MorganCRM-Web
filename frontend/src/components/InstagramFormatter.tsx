@@ -43,19 +43,52 @@ type Photo = {
 };
 
 type Background = 'white' | 'black' | 'neutral' | 'custom' | 'blur';
+type BlendMode = 'source-over' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'hard-light' | 'color-dodge' | 'color-burn' | 'darken' | 'lighten' | 'difference';
+
+type OverlayLayer = {
+  file: File;
+  url: string;
+};
+
+type TextLayer = {
+  content: string;
+  color: string;
+  size: number;
+  x: number;
+  y: number;
+  align: CanvasTextAlign;
+  weight: 'normal' | 'bold';
+};
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const PREVIEW_MAX_DIMENSION = 1100;
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const BACKGROUND_COLORS: Record<Exclude<Background, 'custom' | 'blur'>, string> = {
   white: '#ffffff',
   black: '#000000',
   neutral: '#dedbd5',
 };
 
+const BLEND_MODES: Array<{ value: BlendMode; label: string; hint: string }> = [
+  { value: 'source-over', label: 'Обычный', hint: 'Верхний слой без смешивания' },
+  { value: 'multiply', label: 'Умножение', hint: 'Затемняет изображение' },
+  { value: 'screen', label: 'Экран', hint: 'Осветляет изображение' },
+  { value: 'overlay', label: 'Перекрытие', hint: 'Усиливает контраст' },
+  { value: 'soft-light', label: 'Мягкий свет', hint: 'Мягкий контраст' },
+  { value: 'hard-light', label: 'Жёсткий свет', hint: 'Контрастное смешивание' },
+  { value: 'color-dodge', label: 'Осветление основы', hint: 'Яркий световой эффект' },
+  { value: 'color-burn', label: 'Затемнение основы', hint: 'Глубокие тени' },
+  { value: 'darken', label: 'Темнее', hint: 'Оставляет тёмные участки' },
+  { value: 'lighten', label: 'Светлее', hint: 'Оставляет светлые участки' },
+  { value: 'difference', label: 'Разница', hint: 'Инвертирует различия слоёв' },
+];
+
 export function InstagramFormatter() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const overlayInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const photosRef = useRef<Photo[]>([]);
+  const overlayRef = useRef<OverlayLayer | undefined>(undefined);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [selectedID, setSelectedID] = useState<string>();
   const [presetID, setPresetID] = useState<InstagramPresetId>('feed-3-4');
@@ -78,19 +111,34 @@ export function InstagramFormatter() {
   const [success, setSuccess] = useState('');
   const [decoded, setDecoded] = useState<{ id: string; width: number; height: number }>();
   const [previewFrame, setPreviewFrame] = useState<{ width: number; height: number }>();
+  const [overlay, setOverlay] = useState<OverlayLayer>();
+  const [blendMode, setBlendMode] = useState<BlendMode>('source-over');
+  const [overlayOpacity, setOverlayOpacity] = useState(100);
+  const [overlayScale, setOverlayScale] = useState(100);
+  const [overlayX, setOverlayX] = useState(50);
+  const [overlayY, setOverlayY] = useState(50);
+  const [textLayer, setTextLayer] = useState<TextLayer>({
+    content: '', color: '#ffffff', size: 8, x: 50, y: 50, align: 'center', weight: 'bold',
+  });
 
   const selectedPhoto = photos.find((photo) => photo.id === selectedID);
   const selectedPreset = INSTAGRAM_PRESETS.find((preset) => preset.id === presetID) ?? INSTAGRAM_PRESETS[0];
   const availableQualities = selectedPreset.qualityOptions ?? [];
   const selectedOutputMime = selectedPhoto ? resolveOutputMime(exportFormat, selectedPhoto.file.type) : '';
   const backgroundColor = background === 'custom' ? customColor : background === 'blur' ? '#303030' : BACKGROUND_COLORS[background];
+  const hasComposition = Boolean(overlay || textLayer.content.trim());
 
   useEffect(() => {
     photosRef.current = photos;
   }, [photos]);
 
+  useEffect(() => {
+    overlayRef.current = overlay;
+  }, [overlay]);
+
   useEffect(() => () => {
     for (const photo of photosRef.current) URL.revokeObjectURL(photo.url);
+    if (overlayRef.current) URL.revokeObjectURL(overlayRef.current.url);
   }, []);
 
   const addFiles = useCallback((fileList: FileList | File[]) => {
@@ -112,6 +160,28 @@ export function InstagramFormatter() {
       setPhotos((current) => [...current, ...additions]);
     }
   }, [selectedID]);
+
+  const setOverlayFile = useCallback((file?: File) => {
+    if (!file) return;
+    if (!ALLOWED_TYPES.has(file.type)) {
+      setError('Для оверлея поддерживаются JPEG, PNG и WebP.');
+      return;
+    }
+    setOverlay((current) => {
+      if (current) URL.revokeObjectURL(current.url);
+      return { file, url: URL.createObjectURL(file) };
+    });
+    setError('');
+    setSuccess('');
+  }, []);
+
+  const removeOverlay = useCallback(() => {
+    setOverlay((current) => {
+      if (current) URL.revokeObjectURL(current.url);
+      return undefined;
+    });
+    setSuccess('');
+  }, []);
 
   const currentImageDimensions = selectedPhoto?.width && selectedPhoto.height
     ? { width: selectedPhoto.width, height: selectedPhoto.height }
@@ -142,7 +212,7 @@ export function InstagramFormatter() {
       : `Экспорт увеличит фото примерно до ${Math.round(scale * 100)}% от его исходного масштаба.`;
   }, [cropX, cropY, cropZoom, currentImageDimensions, horizontalPadding, mode, outputQuality, preventUpscaling, selectedPreset, verticalPadding]);
 
-  const drawPhoto = useCallback((image: HTMLImageElement, canvas: HTMLCanvasElement, preset: InstagramPresetId) => {
+  const drawPhoto = useCallback((image: HTMLImageElement, canvas: HTMLCanvasElement, preset: InstagramPresetId, overlayImage?: HTMLImageElement) => {
     const presetDefinition = INSTAGRAM_PRESETS.find((item) => item.id === preset) ?? INSTAGRAM_PRESETS[0];
     const dimensions = getPresetDimensions(presetDefinition, image.naturalWidth, image.naturalHeight, outputQuality);
     const geometry = calculateRenderGeometry({
@@ -164,9 +234,18 @@ export function InstagramFormatter() {
     canvas.height = Math.max(1, Math.round(geometry.canvasHeight * previewScale));
     const context = canvas.getContext('2d', { colorSpace: 'srgb' });
     if (!context) throw new Error('Браузер не смог подготовить предпросмотр.');
-    drawCanvasFrame(context, image, geometry, background, backgroundColor, previewScale);
+    drawCanvasFrame(context, image, geometry, background, backgroundColor, {
+      overlay: overlayImage,
+      blendMode,
+      overlayOpacity,
+      overlayScale,
+      overlayX,
+      overlayY,
+      text: textLayer,
+      scale: previewScale,
+    });
     return geometry;
-  }, [background, backgroundColor, cropX, cropY, cropZoom, horizontalPadding, mode, outputQuality, preventUpscaling, verticalPadding]);
+  }, [background, backgroundColor, blendMode, cropX, cropY, cropZoom, horizontalPadding, mode, outputQuality, overlayOpacity, overlayScale, overlayX, overlayY, preventUpscaling, textLayer, verticalPadding]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -180,14 +259,16 @@ export function InstagramFormatter() {
     let cancelled = false;
     const image = new Image();
     image.decoding = 'async';
-    image.onload = () => {
+    image.onload = async () => {
       if (cancelled) return;
       const width = image.naturalWidth;
       const height = image.naturalHeight;
       setDecoded({ id: selectedPhoto.id, width, height });
       setPhotos((current) => current.map((photo) => photo.id === selectedPhoto.id ? { ...photo, width, height } : photo));
       try {
-        const geometry = drawPhoto(image, canvas, presetID);
+        const overlayImage = overlay ? await loadImage(overlay.url) : undefined;
+        if (cancelled) return;
+        const geometry = drawPhoto(image, canvas, presetID, overlayImage);
         setPreviewFrame({ width: geometry.canvasWidth, height: geometry.canvasHeight });
         setError('');
       } catch (cause) {
@@ -203,10 +284,11 @@ export function InstagramFormatter() {
       image.onload = null;
       image.onerror = null;
     };
-  }, [drawPhoto, presetID, selectedPhoto?.id, selectedPhoto?.url]);
+  }, [drawPhoto, overlay?.url, presetID, selectedPhoto?.id, selectedPhoto?.url]);
 
   const renderSelected = useCallback(async (photo: Photo): Promise<{ blob: Blob; geometry: RenderGeometry; mime: string }> => {
     const image = await loadImage(photo.url);
+    const overlayImage = overlay ? await loadImage(overlay.url) : undefined;
     const dimensions = getPresetDimensions(selectedPreset, image.naturalWidth, image.naturalHeight, outputQuality);
     const geometry = calculateRenderGeometry({
       sourceWidth: image.naturalWidth,
@@ -221,9 +303,10 @@ export function InstagramFormatter() {
       cropZoom,
       preventUpscaling,
     });
-    const mime = resolveOutputMime(exportFormat, photo.file.type);
+    const mime = hasComposition ? 'image/png' : resolveOutputMime(exportFormat, photo.file.type);
     const canPassThrough = horizontalPadding === 0
       && verticalPadding === 0
+      && !hasComposition
       && mime === photo.file.type
       && isGeometryIdentity(geometry, image.naturalWidth, image.naturalHeight);
     if (canPassThrough) return { blob: photo.file, geometry, mime };
@@ -233,10 +316,18 @@ export function InstagramFormatter() {
     canvas.height = geometry.canvasHeight;
     const context = canvas.getContext('2d', { colorSpace: 'srgb' });
     if (!context) throw new Error('Браузер не смог подготовить изображение для экспорта.');
-    drawCanvasFrame(context, image, geometry, background, backgroundColor);
+    drawCanvasFrame(context, image, geometry, background, backgroundColor, {
+      overlay: overlayImage,
+      blendMode,
+      overlayOpacity,
+      overlayScale,
+      overlayX,
+      overlayY,
+      text: textLayer,
+    });
     const blob = await canvasToBlob(canvas, mime, jpegQuality);
     return { blob, geometry, mime: blob.type || 'image/png' };
-  }, [background, backgroundColor, cropX, cropY, cropZoom, exportFormat, horizontalPadding, jpegQuality, mode, outputQuality, preventUpscaling, selectedPreset, verticalPadding]);
+  }, [background, backgroundColor, blendMode, cropX, cropY, cropZoom, exportFormat, hasComposition, horizontalPadding, jpegQuality, mode, outputQuality, overlay, overlayOpacity, overlayScale, overlayX, overlayY, preventUpscaling, selectedPreset, textLayer, verticalPadding]);
 
   const exportOne = useCallback(async (photo: Photo) => {
     setExporting(true);
@@ -323,11 +414,12 @@ export function InstagramFormatter() {
   };
 
   const formatLabel = useMemo(() => {
+    if (hasComposition) return 'PNG · без потерь';
     if (exportFormat === 'jpeg' || (exportFormat === 'source' && selectedPhoto?.file.type === 'image/jpeg')) return `JPEG · ${Math.round(jpegQuality * 100)}% при обработке`;
     if (exportFormat === 'webp' || (exportFormat === 'source' && selectedPhoto?.file.type === 'image/webp')) return `WebP · ${Math.round(jpegQuality * 100)}% при обработке`;
     if (exportFormat === 'png') return 'PNG · без потерь';
     return 'Исходный формат';
-  }, [exportFormat, jpegQuality, selectedPhoto?.file.type]);
+  }, [exportFormat, hasComposition, jpegQuality, selectedPhoto?.file.type]);
 
   return (
     <main className="instagram-workspace">
@@ -482,23 +574,81 @@ export function InstagramFormatter() {
             </label>
           </div>
 
-          <div className="instagram-control-card instagram-export-card">
+          <div className="instagram-control-card">
             <div className="instagram-card-heading">
               <span className="instagram-step">04</span>
+              <div><h2>Оверлей</h2><p>Наложите вторую фотографию на выбранный кадр</p></div>
+            </div>
+            <input
+              ref={overlayInputRef}
+              className="instagram-file-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onChange={(event) => {
+                setOverlayFile(event.currentTarget.files?.[0]);
+                event.currentTarget.value = '';
+              }}
+            />
+            {overlay ? (
+              <div className="instagram-layer-file">
+                <img src={overlay.url} alt="Выбранный оверлей" />
+                <div><strong>{overlay.file.name}</strong><small>{formatBytes(overlay.file.size)}</small></div>
+                <button type="button" className="instagram-icon-action" aria-label="Удалить оверлей" title="Удалить оверлей" onClick={removeOverlay}><X size={15} /></button>
+              </div>
+            ) : (
+              <button type="button" className="instagram-secondary-button instagram-layer-upload" onClick={() => overlayInputRef.current?.click()}><ImagePlus size={15} /> Выбрать вторую фотографию</button>
+            )}
+            {overlay && (
+              <div className="instagram-layer-controls">
+                <label className="instagram-select-label" htmlFor="instagram-blend-mode">Способ наложения</label>
+                <select id="instagram-blend-mode" className="instagram-select" value={blendMode} onChange={(event) => setBlendMode(event.target.value as BlendMode)}>
+                  {BLEND_MODES.map((option) => <option key={option.value} value={option.value}>{option.label} · {option.hint}</option>)}
+                </select>
+                <RangeControl label="Прозрачность" value={overlayOpacity} min={0} max={100} onChange={setOverlayOpacity} />
+                <RangeControl label="Размер оверлея" value={overlayScale} min={10} max={200} onChange={setOverlayScale} />
+                <RangeControl label="Положение по горизонтали" value={overlayX} min={0} max={100} onChange={setOverlayX} valueText={overlayX === 50 ? 'Центр' : `${overlayX}%`} />
+                <RangeControl label="Положение по вертикали" value={overlayY} min={0} max={100} onChange={setOverlayY} valueText={overlayY === 50 ? 'Центр' : `${overlayY}%`} />
+              </div>
+            )}
+          </div>
+
+          <div className="instagram-control-card">
+            <div className="instagram-card-heading">
+              <span className="instagram-step">05</span>
+              <div><h2>Текст</h2><p>Добавьте подпись поверх выбранного кадра</p></div>
+            </div>
+            <label className="instagram-select-label" htmlFor="instagram-text-content">Текст на изображении</label>
+            <textarea id="instagram-text-content" className="instagram-textarea" value={textLayer.content} maxLength={500} placeholder="Напишите текст…" onChange={(event) => { setTextLayer((current) => ({ ...current, content: event.target.value })); setSuccess(''); }} />
+            <div className="instagram-text-options">
+              <label className="instagram-select-label">Цвет<input className="instagram-color-input instagram-text-color-input" type="color" value={textLayer.color} onChange={(event) => setTextLayer((current) => ({ ...current, color: event.target.value }))} aria-label="Цвет текста" /></label>
+              <label className="instagram-select-label" htmlFor="instagram-text-align">Выравнивание</label>
+              <select id="instagram-text-align" className="instagram-select" value={textLayer.align} onChange={(event) => setTextLayer((current) => ({ ...current, align: event.target.value as CanvasTextAlign }))}>
+                <option value="left">По левому краю</option><option value="center">По центру</option><option value="right">По правому краю</option>
+              </select>
+              <label className="instagram-check-row instagram-text-weight"><input type="checkbox" checked={textLayer.weight === 'bold'} onChange={(event) => setTextLayer((current) => ({ ...current, weight: event.target.checked ? 'bold' : 'normal' }))} /><span><strong>Полужирный текст</strong></span></label>
+            </div>
+            <RangeControl label="Размер текста" value={textLayer.size} min={3} max={22} onChange={(value) => setTextLayer((current) => ({ ...current, size: value }))} valueText={`${textLayer.size}% ширины`} />
+            <RangeControl label="Положение по горизонтали" value={textLayer.x} min={0} max={100} onChange={(value) => setTextLayer((current) => ({ ...current, x: value }))} valueText={textLayer.x === 50 ? 'Центр' : `${textLayer.x}%`} />
+            <RangeControl label="Положение по вертикали" value={textLayer.y} min={0} max={100} onChange={(value) => setTextLayer((current) => ({ ...current, y: value }))} valueText={textLayer.y === 50 ? 'Центр' : `${textLayer.y}%`} />
+          </div>
+
+          <div className="instagram-control-card instagram-export-card">
+            <div className="instagram-card-heading">
+              <span className="instagram-step">06</span>
               <div><h2>Экспорт</h2><p>Максимальное качество · {formatLabel}</p></div>
             </div>
             <label className="instagram-select-label" htmlFor="instagram-export-format">Формат файла</label>
-            <select id="instagram-export-format" className="instagram-select" value={exportFormat} onChange={(event) => setExportFormat(event.target.value as ExportFormat)}>
+            <select id="instagram-export-format" className="instagram-select" value={hasComposition ? 'png' : exportFormat} disabled={hasComposition} onChange={(event) => setExportFormat(event.target.value as ExportFormat)}>
               <option value="source">Исходный формат</option>
               <option value="jpeg">JPEG</option>
               <option value="png">PNG · без потерь</option>
               <option value="webp">WebP</option>
             </select>
-            {(selectedOutputMime === 'image/jpeg' || selectedOutputMime === 'image/webp') && (
+            {!hasComposition && (selectedOutputMime === 'image/jpeg' || selectedOutputMime === 'image/webp') && (
               <RangeControl label="Качество JPEG / WebP" value={Math.round(jpegQuality * 100)} min={85} max={100} onChange={(value) => setJpegQuality(value / 100)} valueText={`${Math.round(jpegQuality * 100)}%`} />
             )}
-            <p className="instagram-export-hint">JPEG по умолчанию — 95%. Браузер использует сглаживание высокого качества и sRGB; цвет и резкость не корректируются. При неизменённом кадре исходник сохраняется без перекодирования.</p>
-            {photos.length > 1 ? (
+            <p className="instagram-export-hint">{hasComposition ? 'Оверлей и текст требуют новой композиции, поэтому финальный файл будет PNG без потерь.' : 'JPEG по умолчанию — 95%. Браузер использует сглаживание высокого качества и sRGB; цвет и резкость не корректируются. При неизменённом кадре исходник сохраняется без перекодирования.'}</p>
+            {photos.length > 1 && !hasComposition ? (
               <button type="button" className="instagram-primary-button" disabled={exporting} onClick={() => void exportCarousel()}>
                 {exporting ? <LoaderCircle size={16} className="instagram-spin" /> : <Download size={16} />}
                 {exporting ? exportProgress || 'Экспортируем…' : `Скачать карусель · ${photos.length} фото`}
@@ -506,7 +656,7 @@ export function InstagramFormatter() {
             ) : (
               <button type="button" className="instagram-primary-button" disabled={!selectedPhoto || exporting} onClick={() => selectedPhoto && void exportOne(selectedPhoto)}>
                 {exporting ? <LoaderCircle size={16} className="instagram-spin" /> : <Download size={16} />}
-                {exporting ? exportProgress || 'Экспортируем…' : 'Скачать фото'}
+                {exporting ? exportProgress || 'Экспортируем…' : hasComposition ? 'Скачать PNG с оверлеем' : 'Скачать фото'}
               </button>
             )}
             {error && <p className="instagram-message is-error" role="alert">{error}</p>}
@@ -589,8 +739,18 @@ function drawCanvasFrame(
   geometry: RenderGeometry,
   background: Background,
   backgroundColor: string,
-  scale = 1,
+  composition: {
+    overlay?: HTMLImageElement;
+    blendMode: BlendMode;
+    overlayOpacity: number;
+    overlayScale: number;
+    overlayX: number;
+    overlayY: number;
+    text: TextLayer;
+    scale?: number;
+  },
 ) {
+  const scale = composition.scale ?? 1;
   const width = geometry.canvasWidth * scale;
   const height = geometry.canvasHeight * scale;
   context.fillStyle = backgroundColor;
@@ -610,6 +770,65 @@ function drawCanvasFrame(
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = 'high';
   context.drawImage(image, geometry.drawX * scale, geometry.drawY * scale, geometry.drawWidth * scale, geometry.drawHeight * scale);
+
+  if (composition.overlay) {
+    const overlay = composition.overlay;
+    const overlayWidth = width * clamp(composition.overlayScale, 10, 200) / 100;
+    const overlayHeight = overlayWidth * overlay.naturalHeight / overlay.naturalWidth;
+    const x = width * clamp(composition.overlayX, 0, 100) / 100 - overlayWidth / 2;
+    const y = height * clamp(composition.overlayY, 0, 100) / 100 - overlayHeight / 2;
+    context.save();
+    context.globalAlpha = clamp(composition.overlayOpacity, 0, 100) / 100;
+    context.globalCompositeOperation = composition.blendMode;
+    context.drawImage(overlay, x, y, overlayWidth, overlayHeight);
+    context.restore();
+  }
+
+  drawTextLayer(context, width, height, composition.text, scale);
+}
+
+function drawTextLayer(context: CanvasRenderingContext2D, width: number, height: number, text: TextLayer, scale: number) {
+  const content = text.content.trim();
+  if (!content) return;
+
+  const fontSize = Math.max(12 * scale, width * clamp(text.size, 3, 22) / 100);
+  const lineHeight = Math.round(fontSize * 1.2);
+  const maxWidth = width * 0.86;
+  const x = width * clamp(text.x, 0, 100) / 100;
+  const y = height * clamp(text.y, 0, 100) / 100;
+  context.save();
+  context.fillStyle = text.color;
+  context.font = `${text.weight} ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  context.textAlign = text.align;
+  context.textBaseline = 'top';
+
+  const lines = wrapCanvasText(context, content, maxWidth);
+  const blockHeight = lines.length * lineHeight;
+  const startY = Math.max(0, Math.min(height - blockHeight, y - blockHeight / 2));
+  for (const [index, line] of lines.entries()) context.fillText(line, x, startY + index * lineHeight, maxWidth);
+  context.restore();
+}
+
+function wrapCanvasText(context: CanvasRenderingContext2D, content: string, maxWidth: number): string[] {
+  const lines: string[] = [];
+  for (const paragraph of content.split(/\r?\n/)) {
+    const words = paragraph.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      lines.push('');
+      continue;
+    }
+    let line = words.shift()!;
+    for (const word of words) {
+      const candidate = `${line} ${word}`;
+      if (context.measureText(candidate).width <= maxWidth) line = candidate;
+      else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality: number): Promise<Blob> {

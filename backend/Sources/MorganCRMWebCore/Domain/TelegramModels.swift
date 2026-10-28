@@ -29,6 +29,9 @@ struct TelegramChat: Identifiable, Equatable {
     /// TDLib's chat metadata is the startup source for scheduled queues. `nil`
     /// means this object did not include the field; false is an explicit empty state.
     var hasScheduledMessages: Bool? = nil
+    /// Unread messages in this chat that mention the current user — or reply
+    /// to them — as Telegram counts them.
+    var unreadMentionCount: Int = 0
 
     /// Telegram cloud draft for this conversation.
     var draftText: String = ""
@@ -61,6 +64,7 @@ struct TelegramChat: Identifiable, Equatable {
             canReactToMessages: object.dictionary(forKey: "permissions")?.bool(forKey: "can_react_to_messages"),
             availableReactions: TelegramChatReactionAvailability.from(object.dictionary(forKey: "available_reactions")),
             hasScheduledMessages: object.bool(forKey: "has_scheduled_messages"),
+            unreadMentionCount: object.int(forKey: "unread_mention_count") ?? 0,
             draftText: draft.text,
             draftReplyToMessageID: draft.replyToMessageID
         )
@@ -307,6 +311,8 @@ extension Dictionary where Key == String, Value == Any {
         case "messageText":
             let text = dictionary(forKey: "text")?.string(forKey: "text") ?? ""
             return text.isEmpty ? TelegramContentLabel.fallback : text
+        case "messageRichMessage":
+            return TelegramFormattedText.fromMessageContent(self)?.text ?? TelegramContentLabel.fallback
         case "messagePhoto": return caption(default: "Фото")
         case "messageVideo": return caption(default: "Видео")
         case "messageVideoNote": return "Видеосообщение"

@@ -1,22 +1,24 @@
 'use client';
 
 import { createPortal } from 'react-dom';
+import { FocusMentions } from './FocusMentions';
+import { usePeople } from '@/lib/people-context';
 import { GoogleCalendarDescription } from './GoogleCalendarDescription';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock, ArrowUpRight, CalendarClock, Check, ChevronDown,
-  ExternalLink, Flag, Folder, Hash, LoaderCircle, MapPin, MessageCircle, NotebookPen, Pin, Plus, Tag, Trash2, TriangleAlert, Video,
+  ExternalLink, Flag, Folder, Hash, LoaderCircle, MapPin, MessageCircle, NotebookPen, Pin, Plus, Sparkles, Tag, Trash2, TriangleAlert, Video,
 } from 'lucide-react';
 import {
-  avatarTone, chatFolders, formatDueDate, formatListTime, initials, isOverdue, lookup,
+  avatarTone, chatFolders, formatDueDate, formatListTime, initials, isOverdue, isTaskOverdue, lookup,
   previewText, statusOf, vocabularyTitle,
 } from '@/lib/crm';
 import { ChatAvatar } from './ChatAvatar';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { api } from '@/lib/api';
 import { formatAgendaDate, formatAgendaTime, kyivDateKey } from '@/lib/google-calendar';
-import type { Chat, CRMCatalog, CRMTask, FocusData, FocusNote, GoogleCalendar, GoogleCalendarEvent, GoogleCalendarSnapshot } from '@/lib/types';
+import type { Chat, CRMCatalog, CRMTask, FocusData, FocusNote, GoogleCalendar, MentionFeedItem, GoogleCalendarEvent, GoogleCalendarSnapshot } from '@/lib/types';
 
 
 type Props = {
@@ -35,6 +37,9 @@ type Props = {
   chatChoices: Chat[];
   onSendMeeting: (chatID: string, text: string, scheduledFor?: string) => Promise<void>;
   onSaveMeetingLink: (url: string) => Promise<void>;
+  mentions?: MentionFeedItem[];
+  onOpenMention?: (item: MentionFeedItem) => void;
+  onReadMentions?: (chatIDs: string[]) => void;
 };
 
 /**
@@ -45,7 +50,9 @@ export function FocusDashboard({
   data, calendar, catalog, onOpenChat, onOpenQuickChat, onOpenFolder, onToggleTask,
   onCreateWorkspaceNote, onUpdateWorkspaceNote, onDeleteWorkspaceNote, onConnectGoogleCalendar,
   primaryMeetURL, chatChoices, onSendMeeting, onSaveMeetingLink,
+  mentions, onOpenMention, onReadMentions,
 }: Props) {
+  const people = usePeople();
   const [calendarDate, setCalendarDate] = useState(() => kyivDateKey());
   const [monthEvents, setMonthEvents] = useState<GoogleCalendarEvent[]>([]);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -67,6 +74,7 @@ export function FocusDashboard({
   const todayChats = data?.todayChats ?? [];
   const todayTasks = data?.todayTasks ?? [];
   const openTasks = data?.openTasks ?? [];
+  const nextActions = data?.nextActions ?? [];
   const scheduledMessages = data?.scheduledMessages ?? [];
 
   const chatByID = useMemo(
@@ -78,12 +86,8 @@ export function FocusDashboard({
     entry.kinds.some((kind) => kind.startsWith('overdue'))
   );
 
-  const todayTaskIDs = new Set(todayTasks.map((task) => task.id));
-  const laterTasks = openTasks.filter((task) => !todayTaskIDs.has(task.id));
-
-  const taskPreview = todayTasks.length
-    ? todayTasks.slice(0, 5)
-    : openTasks.slice(0, 5);
+  const taskGroups = useMemo(() => focusTaskGroups(openTasks, todayTasks), [openTasks, todayTasks]);
+  const taskTotal = nextActions.length + taskGroups.reduce((total, group) => total + group.tasks.length, 0);
 
   return (
     <main className="focus-dashboard focus-bento-dashboard">
@@ -144,6 +148,12 @@ export function FocusDashboard({
       </header>
 
       <div className="focus-bento-grid">
+        <FocusMentions
+          items={mentions}
+          me={people.me}
+          onOpen={(item) => onOpenMention ? onOpenMention(item) : onOpenChat(item.chatID)}
+          onReadAll={(chatIDs) => onReadMentions?.(chatIDs)}
+        />
 
         <section className="focus-bento-card focus-bento-calendar">
           <BentoHeader
@@ -323,61 +333,66 @@ export function FocusDashboard({
         <section className="focus-bento-card focus-bento-tasks">
           <BentoHeader
             title="Задачи"
-            subtitle="План на сегодня"
-            count={todayTasks.length}
+            subtitle={taskGroups.some((group) => group.key === 'overdue') ? 'Сначала просроченные' : 'Сегодня и дальше'}
+            count={taskTotal}
           />
 
-          {taskPreview.length ? (
-            <div className="task-board bento-task-list">
-              {taskPreview.map((task) => (
-                <div
-                  key={task.id}
-                  className={`focus-task ${
-                    task.isCompleted ? 'complete' : ''
-                  }`}
-                >
-                  <button
-                    type="button"
-                    className="task-check"
-                    aria-label="Выполнено"
-                    onClick={() => onToggleTask(task)}
-                  >
-                    {task.isCompleted && <Check size={12} />}
-                  </button>
+          {taskTotal > 0 ? (
+            <div className="task-board bento-task-list focus-task-scroll" aria-label="Задачи">
+              {nextActions.length > 0 && (
+                <div className="focus-task-group" aria-label="Следующие действия">
+                  <div className="focus-task-group-title">Следующие действия · {nextActions.length}</div>
+                  {nextActions.map((action) => (
+                    <div key={action.chatID} className="focus-task focus-next-action">
+                      <span className="focus-next-action-icon" aria-hidden="true"><Sparkles size={12} /></span>
+                      <button type="button" className="task-main" onClick={() => onOpenChat(action.chatID)}>
+                        <span>{action.text}</span>
+                        <small>
+                          {action.chatTitle} · Следующее действие
+                          {action.dueAt && <> · <em className={isTaskOverdue({ dueDate: action.dueAt, isCompleted: false }) ? 'overdue' : ''}>{formatDueDate(action.dueAt)}</em></>}
+                        </small>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
 
-                  <button
-                    type="button"
-                    className="task-main"
-                    onClick={() =>
-                      task.chatID && onOpenChat(task.chatID)
-                    }
-                    disabled={!task.chatID}
-                  >
-                    <span>{task.title}</span>
-
-                    <small>
-                      {task.chatTitle
-                        ? `${task.chatTitle} · `
-                        : ''}
-
-                      <em
-                        className={
-                          isOverdue(task.dueDate) &&
-                          !task.isCompleted
-                            ? 'overdue'
-                            : ''
-                        }
+              {taskGroups.map((group) => (
+                <div key={group.key} className={`focus-task-group ${group.key}`} aria-label={group.title}>
+                  <div className="focus-task-group-title">{group.title} · {group.tasks.length}</div>
+                  {group.tasks.map((task) => (
+                    <div key={task.id} className={`focus-task ${task.isCompleted ? 'complete' : ''}`}>
+                      <button
+                        type="button"
+                        className="task-check"
+                        aria-label="Выполнено"
+                        onClick={() => onToggleTask(task)}
                       >
-                        {formatDueDate(task.dueDate)}
-                      </em>
-                    </small>
-                  </button>
+                        {task.isCompleted && <Check size={12} />}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="task-main"
+                        onClick={() => task.chatID && onOpenChat(task.chatID)}
+                        disabled={!task.chatID}
+                      >
+                        <span>{task.title}</span>
+                        <small>
+                          {task.chatTitle ? `${task.chatTitle} · ` : ''}
+                          <em className={isOverdue(task.dueDate) && !task.isCompleted ? 'overdue' : ''}>
+                            {task.dueDate ? formatDueDate(task.dueDate) : 'Без срока'}
+                          </em>
+                        </small>
+                      </button>
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
           ) : (
             <div className="bento-soft-empty">
-              Задач на сегодня нет
+              Открытых задач нет
             </div>
           )}
         </section>
@@ -500,6 +515,51 @@ export function FocusDashboard({
       )}
     </main>
   );
+}
+
+export type FocusTaskGroup = {
+  key: 'overdue' | 'today' | 'upcoming' | 'undated';
+  title: string;
+  tasks: CRMTask[];
+};
+
+/**
+ * Every open task, in the order a workday wants them: what is already late,
+ * what is due today, what comes next by date, and finally the undated ones.
+ * Focus used to show only five of them; now the card scrolls instead.
+ */
+export function focusTaskGroups(openTasks: CRMTask[], todayTasks: CRMTask[], now = new Date()): FocusTaskGroup[] {
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayIDs = new Set(todayTasks.map((task) => task.id));
+  const byDue = (left: CRMTask, right: CRMTask) =>
+    new Date(left.dueDate!).getTime() - new Date(right.dueDate!).getTime();
+
+  const seen = new Set<string>();
+  const unique = [...todayTasks, ...openTasks].filter((task) => {
+    if (task.isCompleted || seen.has(task.id)) return false;
+    seen.add(task.id);
+    return true;
+  });
+
+  const overdue: CRMTask[] = [];
+  const today: CRMTask[] = [];
+  const upcoming: CRMTask[] = [];
+  const undated: CRMTask[] = [];
+  for (const task of unique) {
+    if (todayIDs.has(task.id)) today.push(task);
+    else if (!task.dueDate) undated.push(task);
+    else if (new Date(task.dueDate).getTime() < startOfToday.getTime()) overdue.push(task);
+    else upcoming.push(task);
+  }
+
+  const groups: FocusTaskGroup[] = [
+    { key: 'overdue', title: 'Просрочено', tasks: overdue.sort(byDue) },
+    { key: 'today', title: 'Сегодня', tasks: today },
+    { key: 'upcoming', title: 'Дальше', tasks: upcoming.sort(byDue) },
+    { key: 'undated', title: 'Без срока', tasks: undated },
+  ];
+  return groups.filter((group) => group.tasks.length > 0);
 }
 
 function BentoHeader({
@@ -817,7 +877,7 @@ function CalendarPanel({
         </div>}
       </div>
     </div>
-    {(calendar.error || error) && <div className="calendar-state calendar-state-error" role="status"><b>Не удалось загрузить календарь</b><small>{error || calendar.error}</small></div>}
+    {(calendar.error || error) && <div className="calendar-state calendar-state-error" role="status"><b>Не удалось загрузить календарь</b><small>{error || calendar.error}</small><button type="button" onClick={onConnect}>Авторизоваться повторно</button></div>}
     {!error && !calendar.error && events.length === 0 && !loading ? <div className="calendar-state"><span>На эту дату событий нет.</span></div> : null}
     <div key={`${date}:${calendarID}`} className="calendar-events-list">
       {events.map((event) => <CalendarEventRow key={event.id} event={event} />)}

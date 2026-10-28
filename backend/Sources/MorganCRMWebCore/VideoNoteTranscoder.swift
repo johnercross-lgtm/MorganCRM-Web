@@ -278,7 +278,7 @@ enum VideoNoteTranscoder {
         }
     }
 
-    private static func makeThumbnail(asset: AVAsset, destination: URL) async throws -> Thumbnail {
+    static func makeThumbnail(asset: AVAsset, destination: URL) async throws -> Thumbnail {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 320, height: 320)

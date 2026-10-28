@@ -29,6 +29,16 @@ actor TelegramEngine {
     /// Last known presence per user, so a private chat's header can be built
     /// without asking TDLib again on every render.
     private var userPresence: [Int64: (state: String, lastSeen: Date?)] = [:]
+    /// Files a user started downloading from the browser. Their `updateFile`
+    /// progress is forwarded; every other file's is not.
+    private var watchedDownloads: Set<Int64> = []
+    /// The signed-in account, for telling a mention of *you* from any other.
+    private var myIdentity: TelegramIdentity?
+    /// One search pass over many chats is not free; Focus reuses it briefly.
+    private var mentionFeedCache: (at: Date, items: [MentionFeedItemDTO])?
+    /// The one rebuild in flight; every caller waits on it rather than
+    /// starting a second pass over the same chats.
+    private var mentionFeedTask: Task<[MentionFeedItemDTO], Error>?
     private let encoder = JSONEncoder()
 
     init(repository: CRMRepository, eventHub: EventHub) {
@@ -251,7 +261,8 @@ actor TelegramEngine {
         ]
     }
 
-    func sendText(chatID: Int64, text: String, replyTo: Int64?, scheduledFor: Date? = nil) async throws -> MessageDTO {
+    func sendText(chatID: Int64, text: String, replyTo: Int64?, scheduledFor: Date? = nil,
+                  mentions: [MentionInput] = []) async throws -> MessageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw EngineError.emptyMessage }
@@ -260,7 +271,7 @@ actor TelegramEngine {
             "chat_id": chatID,
             "input_message_content": [
                 "@type": "inputMessageText",
-                "text": ["@type": "formattedText", "text": text, "entities": []],
+                "text": ["@type": "formattedText", "text": text, "entities": Self.mentionEntities(mentions, in: text)],
                 "link_preview_options": NSNull(),
                 "clear_draft": true
             ]
@@ -355,10 +366,8 @@ actor TelegramEngine {
                 "added_sticker_file_ids": [], "width": 0, "height": 0
             ], "caption": ["@type": "formattedText", "text": caption, "entities": []]]
         } else if normalizedMimeType.hasPrefix("video/") {
-            content = ["@type": "inputMessageVideo", "video": ["@type": "inputVideo", "video": file,
-                       "thumbnail": NSNull(), "cover": NSNull(), "start_timestamp": 0,
-                       "added_sticker_file_ids": [], "duration": 0, "width": 0, "height": 0,
-                       "supports_streaming": false],
+            let info = await VideoProbe.inspect(fileURL)
+            content = ["@type": "inputMessageVideo", "video": VideoProbe.inputVideo(file: file, info: info),
                        "caption": ["@type": "formattedText", "text": caption, "entities": []]]
         } else if normalizedMimeType.hasPrefix("audio/") {
             content = ["@type": "inputMessageVoiceNote", "voice_note": [
@@ -474,20 +483,10 @@ actor TelegramEngine {
                     "caption": formatted
                 ]
             } else {
+                let info = await VideoProbe.inspect(fileURL)
                 content = [
                     "@type": "inputMessageVideo",
-                    "video": [
-                        "@type": "inputVideo",
-                        "video": file,
-                        "thumbnail": NSNull(),
-                        "cover": NSNull(),
-                        "start_timestamp": 0,
-                        "added_sticker_file_ids": [],
-                        "duration": 0,
-                        "width": 0,
-                        "height": 0,
-                        "supports_streaming": false
-                    ],
+                    "video": VideoProbe.inputVideo(file: file, info: info),
                     "caption": formatted
                 ]
             }
@@ -545,6 +544,38 @@ actor TelegramEngine {
         }
         _ = try await requestThrowing(request)
         await refreshMessage(chatID: chatID, messageID: messageID)
+    }
+
+    /// Where one file stands, straight from TDLib.
+    func fileStatus(fileID: Int64) async throws -> FileProgressDTO {
+        guard authorization.state == "ready", fileID > 0 else { throw EngineError.telegramNotReady }
+        let response = try await requestThrowing(["@type": "getFile", "file_id": fileID])
+        return FileProgressDTO(try parseFile(response))
+    }
+
+    /// Starts a download and returns at once. Progress then arrives as
+    /// `media.progress` events, so the browser can draw it instead of waiting
+    /// silently on one long request.
+    func startDownload(fileID: Int64) async throws -> FileProgressDTO {
+        guard authorization.state == "ready", fileID > 0 else { throw EngineError.telegramNotReady }
+        let current = try parseFile(try await requestThrowing(["@type": "getFile", "file_id": fileID]))
+        if current.isDownloaded { return FileProgressDTO(current) }
+        guard current.canBeDownloaded else { throw EngineError.mediaUnavailable }
+        watchedDownloads.insert(fileID)
+        let response = try await requestThrowing([
+            "@type": "downloadFile", "file_id": fileID, "priority": 32,
+            "offset": 0, "limit": 0, "synchronous": false
+        ])
+        return FileProgressDTO(try parseFile(response))
+    }
+
+    /// Stops a download the user no longer wants. What was already fetched
+    /// stays in TDLib's cache, so starting again resumes rather than restarts.
+    func cancelDownload(fileID: Int64) async throws -> FileProgressDTO {
+        guard authorization.state == "ready", fileID > 0 else { throw EngineError.telegramNotReady }
+        _ = try await requestThrowing(["@type": "cancelDownloadFile", "file_id": fileID, "only_if_pending": false])
+        watchedDownloads.remove(fileID)
+        return FileProgressDTO(try parseFile(try await requestThrowing(["@type": "getFile", "file_id": fileID])))
     }
 
     func media(fileID: Int64) async throws -> MediaFileResponse {
@@ -781,7 +812,10 @@ actor TelegramEngine {
     }
 
     func createTask(chatID: Int64?, input: CreateTaskInput) async throws -> TaskDTO {
-        let task = try await repository.createTask(telegramID: chatID, title: input.title, dueDate: input.dueDate)
+        let task = try await repository.createTask(
+            telegramID: chatID, title: input.title, dueDate: input.dueDate,
+            hasExplicitTime: input.hasExplicitTime ?? false, note: input.note ?? "", priority: input.priority ?? .none
+        )
         await eventHub.publish(ServerEvent(type: "crm.updated", chatID: chatID.map(String.init)))
         return TaskDTO(task, chatTitle: chatID.flatMap { chats[$0]?.title })
     }
@@ -790,8 +824,12 @@ actor TelegramEngine {
         var task = input.toggle == true
             ? try await repository.toggleTask(id: id)
             : try await repository.task(id: id)
-        if input.title != nil || input.dueDate != nil || input.clearDueDate == true {
-            task = try await repository.updateTask(id: id, title: input.title, dueDate: input.dueDate, clearDueDate: input.clearDueDate)
+        if input.title != nil || input.dueDate != nil || input.clearDueDate == true
+            || input.hasExplicitTime != nil || input.note != nil || input.priority != nil {
+            task = try await repository.updateTask(
+                id: id, title: input.title, dueDate: input.dueDate, clearDueDate: input.clearDueDate,
+                hasExplicitTime: input.hasExplicitTime, note: input.note, priority: input.priority
+            )
         }
         guard let task else { throw EngineError.chatNotFound }
         await eventHub.publish(ServerEvent(type: "crm.updated", chatID: task.telegramChatID.map(String.init)))
@@ -868,6 +906,36 @@ actor TelegramEngine {
 
     func deleteUsefulLink(id: String) async throws {
         try await repository.deleteUsefulLink(id: id)
+    }
+
+    func focusLinks() async throws -> [FocusLinkDTO] {
+        try await repository.focusLinks().map(FocusLinkDTO.init)
+    }
+
+    /// A bookmark without a title is named after its site, so pasting a bare
+    /// address is enough.
+    func createFocusLink(input: FocusLinkInput) async throws -> FocusLinkDTO {
+        guard let rawURL = input.url else { throw EngineError.invalidInput }
+        let url = try Self.validWebURL(rawURL, allowEmpty: false)
+        let typed = (input.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = typed.isEmpty ? Self.siteName(of: url) : typed
+        return FocusLinkDTO(try await repository.createFocusLink(title: title, url: url))
+    }
+
+    func updateFocusLink(id: String, input: FocusLinkInput) async throws -> FocusLinkDTO {
+        let url = try input.url.map { try Self.validWebURL($0, allowEmpty: false) }
+        return FocusLinkDTO(try await repository.updateFocusLink(
+            id: id, title: input.title, url: url, sortOrder: input.sortOrder
+        ))
+    }
+
+    func deleteFocusLink(id: String) async throws {
+        try await repository.deleteFocusLink(id: id)
+    }
+
+    static func siteName(of url: String) -> String {
+        guard let host = URL(string: url)?.host, host.isEmpty == false else { return url }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
     func deleteTask(id: String) async throws {
@@ -982,7 +1050,10 @@ actor TelegramEngine {
             },
             todayTasks: snapshot.todayTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) },
             openTasks: snapshot.openTasks.map { TaskDTO($0, chatTitle: $0.telegramChatID.flatMap { titles[$0] }) },
-            scheduledMessages: focusScheduledMessages
+            scheduledMessages: focusScheduledMessages,
+            nextActions: FocusNextActionDTO.list(from: records) { [chats] record in
+                chats[record.telegramID]?.title ?? record.title
+            }
         )
     }
 
@@ -1037,6 +1108,14 @@ actor TelegramEngine {
             }
             await updateChatSummary(with: message, unreadCount: nil)
             if didInsert { await eventHub.publish(ServerEvent(type: "message.created", chatID: String(message.chatID), message: await messageDTO(message))) }
+            if message.isOutgoing == false, raw.bool(forKey: "contains_unread_mention") == true {
+                let item = await mentionFeedItem(message, isUnread: true)
+                // Kept, not dropped: rebuilding means one search per group.
+                if let cache = mentionFeedCache {
+                    mentionFeedCache = (cache.at, [item] + cache.items.filter { $0.id != item.id })
+                }
+                await eventHub.publish(ServerEvent(type: "mention.created", chatID: String(message.chatID), mention: item))
+            }
             if openChatID == message.chatID, message.isOutgoing == false {
                 let response = await request([
                     "@type": "viewMessages", "chat_id": message.chatID,
@@ -1140,6 +1219,21 @@ actor TelegramEngine {
                 )
             )
 
+        case "updateMessageMentionRead":
+            guard let chatID = update.int64(forKey: "chat_id"), let messageID = update.int64(forKey: "message_id") else { return }
+            markMentionsRead { $0.chatID == String(chatID) && $0.messageID == String(messageID) }
+            if var chat = chats[chatID] {
+                chat.unreadMentionCount = update.int(forKey: "unread_mention_count") ?? chat.unreadMentionCount
+                chats[chatID] = chat
+            }
+            await eventHub.publish(ServerEvent(type: "mention.read", chatID: String(chatID), messageID: String(messageID)))
+        case "updateChatUnreadMentionCount":
+            guard let chatID = update.int64(forKey: "chat_id") else { return }
+            if update.int(forKey: "unread_mention_count") == 0 { markMentionsRead { $0.chatID == String(chatID) } }
+            if var chat = chats[chatID] {
+                chat.unreadMentionCount = update.int(forKey: "unread_mention_count") ?? 0
+                chats[chatID] = chat
+            }
         case "updateChatTitle", "updateChatLastMessage", "updateChatPosition", "updateChatPermissions", "updateChatAvailableReactions", "updateChatDraftMessage":
             guard let chatID = update.int64(forKey: "chat_id") else { return }
             await refreshChat(chatID, unreadCount: nil)
@@ -1176,10 +1270,18 @@ actor TelegramEngine {
             await eventHub.publish(ServerEvent(type: isCancel ? "chat.typing.stopped" : "chat.typing",
                                                chatID: String(chatID), actor: actor))
         case "updateFile":
-            guard let file = update.dictionary(forKey: "file"),
-                  let id = file.int64(forKey: "id"),
-                  let local = file.dictionary(forKey: "local") else { return }
-            await eventHub.publish(ServerEvent(type: "media.progress", chatID: nil, messageID: String(id), unreadCount: local.int(forKey: "downloaded_size")))
+            guard let raw = update.dictionary(forKey: "file"),
+                  let file = TelegramMediaFile.fromFileObject(raw) else { return }
+            // Avatars and thumbnails stream in constantly; only a file someone
+            // explicitly asked for is worth a frame on every browser socket.
+            guard watchedDownloads.contains(file.id) else { return }
+            if file.isDownloaded || (file.isDownloading == false && file.downloadedSize == 0) {
+                watchedDownloads.remove(file.id)
+            }
+            await eventHub.publish(ServerEvent(
+                type: "media.progress", messageID: String(file.id),
+                unreadCount: Int(clamping: file.downloadedSize), file: FileProgressDTO(file)
+            ))
         default:
             break
         }
@@ -1284,6 +1386,8 @@ actor TelegramEngine {
         let firstName = me.string(forKey: "first_name") ?? ""
         let lastName = me.string(forKey: "last_name") ?? ""
         authorization.accountName = [firstName, lastName].filter { !$0.isEmpty }.joined(separator: " ")
+        applyIdentity(me)
+        refreshMentionFeed()
         await eventHub.publish(ServerEvent(type: "authorization.updated"))
     }
 
@@ -1587,6 +1691,22 @@ actor TelegramEngine {
         return url.absoluteString
     }
 
+    /// Like `request`, but stops waiting after `seconds`. TDLib still answers
+    /// later; that late answer is simply dropped.
+    private func request(_ body: [String: Any], within seconds: Double) async -> [String: Any] {
+        let gate = ResumeOnce()
+        return await withCheckedContinuation { continuation in
+            Task {
+                let response = await self.request(body)
+                if gate.claim() { continuation.resume(returning: response) }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                if gate.claim() { continuation.resume(returning: ["@type": "error", "code": 408, "message": "TDLib не ответила вовремя."]) }
+            }
+        }
+    }
+
     private func request(_ request: [String: Any]) async -> [String: Any] {
         guard let client else { return ["@type": "error", "code": -1, "message": "TDLib ещё не запущена."] }
         return await withCheckedContinuation { continuation in
@@ -1607,6 +1727,176 @@ actor TelegramEngine {
         if let engineError = error as? EngineError { return engineError.localizedDescription }
         if error is KeychainStore.KeychainError { return "Не удалось безопасно сохранить настройки Telegram в Keychain." }
         return "Не удалось выполнить действие. Проверьте соединение и повторите попытку."
+    }
+
+
+    // MARK: - Упоминания и люди
+
+    private func applyIdentity(_ me: [String: Any]) {
+        guard me.string(forKey: "@type") == "user", let userID = me.int64(forKey: "id") else { return }
+        let usernames = me.dictionary(forKey: "usernames")
+        let username = (usernames?.array(forKey: "active_usernames")?.first as? String)
+            ?? usernames?.string(forKey: "editable_username")
+        myIdentity = TelegramIdentity(userID: userID, username: username?.isEmpty == false ? username : nil)
+        authorization.userID = String(userID)
+        authorization.username = myIdentity?.username
+    }
+
+    private func ensureIdentity() async {
+        guard myIdentity == nil else { return }
+        applyIdentity(await request(["@type": "getMe"]))
+    }
+
+    /// Mentions of people without a username. `@username` needs nothing:
+    /// Telegram recognises it in plain text on its own.
+    private static func mentionEntities(_ mentions: [MentionInput], in text: String) -> [[String: Any]] {
+        let length = (text as NSString).length
+        return mentions.compactMap { mention in
+            guard let userID = Int64(mention.userID), mention.offset >= 0, mention.length > 0,
+                  mention.offset + mention.length <= length else { return nil }
+            return [
+                "@type": "textEntity", "offset": mention.offset, "length": mention.length,
+                "type": ["@type": "textEntityTypeMentionName", "user_id": userID]
+            ]
+        }
+    }
+
+    private func mentionFeedItem(_ message: TelegramMessage, isUnread: Bool) async -> MentionFeedItemDTO {
+        let dto = await messageDTO(message)
+        let chat = chats[message.chatID]
+        return MentionFeedItemDTO(
+            id: "\(message.chatID):\(message.id)",
+            chatID: String(message.chatID),
+            chatTitle: chat?.title ?? "Чат Telegram",
+            chatAvatarFileID: chat?.avatarFileID.map(String.init),
+            messageID: String(message.id),
+            senderUserID: dto.senderUserID,
+            senderName: dto.senderName,
+            text: dto.text.isEmpty ? (dto.media?.name ?? "Вложение") : dto.text,
+            mentions: dto.text.isEmpty ? [] : dto.mentions,
+            date: message.date,
+            isUnread: isUnread,
+            kind: dto.mentionsMe ? "mention" : "reply"
+        )
+    }
+
+    /// Recent messages that mention you, across the working groups and every
+    /// group where Telegram still holds an unread mention for you.
+    ///
+    /// Telegram has no account-wide mention search, so this asks each group
+    /// once with `searchMessagesFilterMention` — the same list Telegram's own
+    /// «@» button walks — and keeps the newest.
+    func mentionFeed() async throws -> [MentionFeedItemDTO] {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        // Stale-while-revalidate: Focus never waits on a pass it already has
+        // an answer for. Live mentions keep the cached list current between
+        // rebuilds; the rebuild only catches what arrived while offline.
+        if let cache = mentionFeedCache {
+            if Date().timeIntervalSince(cache.at) > 120 { _ = refreshMentionFeed() }
+            return cache.items
+        }
+        return try await refreshMentionFeed().value
+    }
+
+    /// Starts a rebuild, or joins the one already running. Called once at
+    /// startup too, so the list is usually ready before Focus is opened.
+    @discardableResult
+    private func refreshMentionFeed() -> Task<[MentionFeedItemDTO], Error> {
+        if let running = mentionFeedTask { return running }
+        let task = Task { () throws -> [MentionFeedItemDTO] in
+            defer { self.mentionFeedTask = nil }
+            let items = try await self.buildMentionFeed(limit: 40)
+            self.mentionFeedCache = (Date(), items)
+            await self.eventHub.publish(ServerEvent(type: "mentions.updated"))
+            return items
+        }
+        mentionFeedTask = task
+        return task
+    }
+
+    private func buildMentionFeed(limit: Int) async throws -> [MentionFeedItemDTO] {
+        await ensureIdentity()
+        let included = Set(try await repository.allChats().filter(\.isIncluded).map(\.telegramID))
+        let sources = chats.values
+            .filter { $0.kind == .basicGroup || $0.kind == .supergroup }
+            .filter { included.contains($0.id) || $0.unreadMentionCount > 0 }
+            .map(\.id)
+
+        var found: [(message: TelegramMessage, isUnread: Bool)] = []
+        for batchStart in stride(from: 0, to: sources.count, by: 12) {
+            let batch = Array(sources[batchStart..<min(batchStart + 12, sources.count)])
+            let pages = await withTaskGroup(of: [[String: Any]].self) { group -> [[[String: Any]]] in
+                for chatID in batch {
+                    group.addTask {
+                        // One slow group must not hold the whole list back.
+                        let response = await self.request([
+                            "@type": "searchChatMessages", "chat_id": chatID, "topic_id": NSNull(), "query": "",
+                            "sender_id": NSNull(), "from_message_id": 0, "offset": 0, "limit": 12,
+                            "filter": ["@type": "searchMessagesFilterMention"]
+                        ], within: 8)
+                        return (response.array(forKey: "messages") ?? []).compactMap { $0 as? [String: Any] }
+                    }
+                }
+                var all: [[[String: Any]]] = []
+                for await page in group { all.append(page) }
+                return all
+            }
+            for raw in pages.joined() {
+                guard let message = TelegramMessage.fromMessageObject(raw), message.isOutgoing == false,
+                      message.isScheduled == false else { continue }
+                found.append((message, raw.bool(forKey: "contains_unread_mention") == true))
+            }
+        }
+
+        let newest = found.sorted { $0.message.date > $1.message.date }.prefix(limit)
+        var items: [MentionFeedItemDTO] = []
+        for entry in newest { items.append(await mentionFeedItem(entry.message, isUnread: entry.isUnread)) }
+        return items
+    }
+
+    private func markMentionsRead(where matches: (MentionFeedItemDTO) -> Bool) {
+        guard let cache = mentionFeedCache else { return }
+        mentionFeedCache = (cache.at, cache.items.map { item in
+            guard item.isUnread, matches(item) else { return item }
+            return MentionFeedItemDTO(
+                id: item.id, chatID: item.chatID, chatTitle: item.chatTitle, chatAvatarFileID: item.chatAvatarFileID,
+                messageID: item.messageID, senderUserID: item.senderUserID, senderName: item.senderName,
+                text: item.text, mentions: item.mentions, date: item.date, isUnread: false, kind: item.kind
+            )
+        })
+    }
+
+    /// Marks every mention in a chat as read, as Telegram's own «@» does.
+    func readMentions(chatID: Int64) async throws {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        _ = try await requestThrowing(["@type": "readAllChatMentions", "chat_id": chatID])
+        markMentionsRead { $0.chatID == String(chatID) }
+    }
+
+    /// The private chat with one person, created on the Telegram side if it
+    /// does not exist yet. Nothing is sent: an empty chat is only opened.
+    func openPrivateChat(userID: Int64) async throws -> ChatDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        let response = try await requestThrowing(["@type": "createPrivateChat", "user_id": userID, "force": false])
+        return try await storeOpened(response)
+    }
+
+    /// Whatever a public @username points at: a person, a group or a channel.
+    func openPublicChat(username: String) async throws -> ChatDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        let clean = username.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).lowercased()
+        guard clean.isEmpty == false else { throw EngineError.chatNotFound }
+        let response = try await requestThrowing(["@type": "searchPublicChat", "username": clean])
+        return try await storeOpened(response)
+    }
+
+    private func storeOpened(_ response: [String: Any]) async throws -> ChatDTO {
+        guard response.string(forKey: "@type") == "chat", let chat = TelegramChat.fromChatObject(response) else {
+            throw EngineError.chatNotFound
+        }
+        await store(chat)
+        let record = try await repository.syncTelegramChat(chats[chat.id] ?? chat)
+        return ChatDTO(telegram: chats[chat.id] ?? chat, crm: record)
     }
 
     // MARK: - Каталог CRM
@@ -1770,7 +2060,7 @@ actor TelegramEngine {
         }
 
         return MessageDTO(message, senderName: senderName ?? message.authorSignature,
-                          serviceText: serviceText, forwardedFrom: forwardedFrom)
+                          serviceText: serviceText, forwardedFrom: forwardedFrom, me: myIdentity)
     }
 
     private func resolveUserName(_ userID: Int64) async -> String? {
@@ -2214,5 +2504,19 @@ enum AlbumSendRequest {
         }
 
         return body
+    }
+}
+
+/// Lets exactly one of several racers resume a continuation.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }

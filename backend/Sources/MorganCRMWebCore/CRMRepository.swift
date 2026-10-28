@@ -469,17 +469,28 @@ actor CRMRepository {
 
     // MARK: - Задачи
 
-    func createTask(telegramID: Int64?, title: String, dueDate: Date?) throws -> CRMTaskRecord {
+    func createTask(
+        telegramID: Int64?,
+        title: String,
+        dueDate: Date?,
+        hasExplicitTime: Bool = false,
+        note: String = "",
+        priority: CRMTaskPriority = .none
+    ) throws -> CRMTaskRecord {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name.isEmpty == false else { throw RepositoryError.emptyTask }
         if let telegramID { guard try chat(telegramID: telegramID) != nil else { throw RepositoryError.recordMissing } }
         let id = UUID().uuidString.lowercased()
         let order = (try allTasks().map(\.sortOrder).max() ?? -1) + 1
         try execute("""
-            INSERT INTO crm_tasks(id, title, due_date, is_completed, telegram_chat_id, sort_order)
-            VALUES (?, ?, ?, 0, ?, ?)
+            INSERT INTO crm_tasks(id, title, due_date, is_completed, telegram_chat_id, sort_order,
+                                  has_explicit_time, note, priority, created_at)
+            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
             """, values: [.text(id), .text(name), .real(dueDate?.timeIntervalSince1970),
-                          .text(telegramID.map(String.init)), .integer(Int64(order))])
+                          .text(telegramID.map(String.init)), .integer(Int64(order)),
+                          .integer(dueDate != nil && hasExplicitTime ? 1 : 0),
+                          .text(note.trimmingCharacters(in: .whitespacesAndNewlines)), .text(priority.rawValue),
+                          .real(Date().timeIntervalSince1970)])
         guard let task = try task(id: id) else { throw RepositoryError.recordMissing }
         return task
     }
@@ -489,12 +500,24 @@ actor CRMRepository {
     }
 
     func toggleTask(id: String) throws -> CRMTaskRecord {
-        try execute("UPDATE crm_tasks SET is_completed = 1 - is_completed WHERE id = ?", values: [.text(id)])
+        try execute("""
+            UPDATE crm_tasks SET is_completed = 1 - is_completed,
+                completed_at = CASE WHEN is_completed = 0 THEN ? ELSE NULL END
+            WHERE id = ?
+            """, values: [.real(Date().timeIntervalSince1970), .text(id)])
         guard let task = try task(id: id) else { throw RepositoryError.recordMissing }
         return task
     }
 
-    func updateTask(id: String, title: String?, dueDate: Date?, clearDueDate: Bool?) throws -> CRMTaskRecord {
+    func updateTask(
+        id: String,
+        title: String?,
+        dueDate: Date?,
+        clearDueDate: Bool?,
+        hasExplicitTime: Bool? = nil,
+        note: String? = nil,
+        priority: CRMTaskPriority? = nil
+    ) throws -> CRMTaskRecord {
         guard try task(id: id) != nil else { throw RepositoryError.recordMissing }
         if let title {
             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -505,7 +528,18 @@ actor CRMRepository {
             try execute("UPDATE crm_tasks SET due_date = ? WHERE id = ?",
                         values: [.real(dueDate.timeIntervalSince1970), .text(id)])
         } else if clearDueDate == true {
-            try execute("UPDATE crm_tasks SET due_date = NULL WHERE id = ?", values: [.text(id)])
+            try execute("UPDATE crm_tasks SET due_date = NULL, has_explicit_time = 0 WHERE id = ?", values: [.text(id)])
+        }
+        if let hasExplicitTime, clearDueDate != true {
+            try execute("UPDATE crm_tasks SET has_explicit_time = ? WHERE id = ?",
+                        values: [.integer(hasExplicitTime ? 1 : 0), .text(id)])
+        }
+        if let note {
+            try execute("UPDATE crm_tasks SET note = ? WHERE id = ?",
+                        values: [.text(note.trimmingCharacters(in: .whitespacesAndNewlines)), .text(id)])
+        }
+        if let priority {
+            try execute("UPDATE crm_tasks SET priority = ? WHERE id = ?", values: [.text(priority.rawValue), .text(id)])
         }
         guard let task = try task(id: id) else { throw RepositoryError.recordMissing }
         return task
@@ -626,6 +660,47 @@ actor CRMRepository {
         try execute("DELETE FROM crm_useful_links WHERE id = ?", values: [.text(id)])
     }
 
+    // MARK: - Ссылки Фокуса
+
+    func focusLinks() throws -> [CRMFocusLink] {
+        try query("SELECT * FROM crm_focus_links ORDER BY sort_order, rowid").map(makeFocusLink)
+    }
+
+    @discardableResult
+    func createFocusLink(title: String, url: String) throws -> CRMFocusLink {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.isEmpty == false else { throw RepositoryError.emptyName }
+        let id = UUID().uuidString.lowercased()
+        let order = (try focusLinks().map(\.sortOrder).max() ?? -1) + 1
+        try execute(
+            "INSERT INTO crm_focus_links(id, title, url, sort_order) VALUES (?, ?, ?, ?)",
+            values: [.text(id), .text(name), .text(url), .integer(Int64(order))]
+        )
+        guard let link = try focusLinks().first(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+        return link
+    }
+
+    @discardableResult
+    func updateFocusLink(id: String, title: String?, url: String?, sortOrder: Int? = nil) throws -> CRMFocusLink {
+        guard try focusLinks().contains(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+        if let title {
+            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.isEmpty == false else { throw RepositoryError.emptyName }
+            try execute("UPDATE crm_focus_links SET title = ? WHERE id = ?", values: [.text(name), .text(id)])
+        }
+        if let url { try execute("UPDATE crm_focus_links SET url = ? WHERE id = ?", values: [.text(url), .text(id)]) }
+        if let sortOrder {
+            try execute("UPDATE crm_focus_links SET sort_order = ? WHERE id = ?", values: [.integer(Int64(sortOrder)), .text(id)])
+        }
+        guard let link = try focusLinks().first(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+        return link
+    }
+
+    func deleteFocusLink(id: String) throws {
+        guard try focusLinks().contains(where: { $0.id == id }) else { throw RepositoryError.recordMissing }
+        try execute("DELETE FROM crm_focus_links WHERE id = ?", values: [.text(id)])
+    }
+
     // MARK: - Заметки Фокуса
 
     func focusWorkspaceNotes() throws -> [CRMFocusWorkspaceNote] {
@@ -738,11 +813,21 @@ actor CRMRepository {
             )
             """)
 
+        try execute("""
+            CREATE TABLE IF NOT EXISTS crm_focus_links (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+
         try rebuildFoldersWithoutUniqueTitle()
         try addColumnIfMissing(table: "crm_folders", column: "focus_pinned_at", definition: "REAL")
         try addColumnIfMissing(table: "crm_folders", column: "status_ids", definition: "TEXT")
         try addColumnIfMissing(table: "crm_folders", column: "created_at", definition: "REAL")
         try addColumnIfMissing(table: "crm_tasks", column: "has_explicit_time", definition: "INTEGER")
+        try addColumnIfMissing(table: "crm_tasks", column: "note", definition: "TEXT NOT NULL DEFAULT ''")
+        try addColumnIfMissing(table: "crm_tasks", column: "priority", definition: "TEXT NOT NULL DEFAULT 'none'")
+        try addColumnIfMissing(table: "crm_tasks", column: "created_at", definition: "REAL")
+        try addColumnIfMissing(table: "crm_tasks", column: "completed_at", definition: "REAL")
         try addColumnIfMissing(
             table: "crm_focus_notes",
             column: "title",
@@ -898,7 +983,12 @@ actor CRMRepository {
             dueDate: real(row, "due_date").map(Date.init(timeIntervalSince1970:)),
             isCompleted: int(row, "is_completed") != 0,
             telegramChatID: text(row, "telegram_chat_id").flatMap(Int64.init),
-            sortOrder: Int(int(row, "sort_order"))
+            sortOrder: Int(int(row, "sort_order")),
+            hasExplicitTime: int(row, "has_explicit_time") != 0,
+            note: text(row, "note") ?? "",
+            priority: text(row, "priority").flatMap(CRMTaskPriority.init(rawValue:)) ?? .none,
+            createdAt: real(row, "created_at").map(Date.init(timeIntervalSince1970:)),
+            completedAt: real(row, "completed_at").map(Date.init(timeIntervalSince1970:))
         )
     }
 
@@ -920,6 +1010,15 @@ actor CRMRepository {
             login: text(row, "login") ?? "",
             url: text(row, "url") ?? "",
             note: text(row, "note") ?? "",
+            sortOrder: Int(int(row, "sort_order"))
+        )
+    }
+
+    private func makeFocusLink(_ row: SQLiteRow) -> CRMFocusLink {
+        CRMFocusLink(
+            id: text(row, "id") ?? "",
+            title: text(row, "title") ?? "",
+            url: text(row, "url") ?? "",
             sortOrder: Int(int(row, "sort_order"))
         )
     }

@@ -209,11 +209,21 @@ actor GoogleCalendarService {
     private func activeToken(_ configuration: Configuration) async throws -> String {
         var tokens = try loadTokens()
         if tokens.expiresAt.timeIntervalSinceNow > 60 { return tokens.accessToken }
-        guard let refreshToken = tokens.refreshToken else { throw CalendarError.notConnected }
-        tokens = try await requestTokens(configuration: configuration, parameters: [
-            "client_id": configuration.clientID, "client_secret": configuration.clientSecret,
-            "refresh_token": refreshToken, "grant_type": "refresh_token",
-        ], previousRefreshToken: refreshToken, failure: .tokenRefreshFailed)
+        guard let refreshToken = tokens.refreshToken else {
+            try? KeychainStore.delete(tokensAccount)
+            throw CalendarError.notConnected
+        }
+        do {
+            tokens = try await requestTokens(configuration: configuration, parameters: [
+                "client_id": configuration.clientID, "client_secret": configuration.clientSecret,
+                "refresh_token": refreshToken, "grant_type": "refresh_token",
+            ], previousRefreshToken: refreshToken, failure: .tokenRefreshFailed)
+        } catch CalendarError.tokenRefreshFailed {
+            // Google rejected the refresh token (revoked, expired or Testing-mode 7-day limit):
+            // forget it so the UI offers a fresh authorization instead of a dead "connected" state.
+            try? KeychainStore.delete(tokensAccount)
+            throw CalendarError.notConnected
+        }
         try save(tokens)
         return tokens.accessToken
     }
@@ -268,7 +278,7 @@ actor GoogleCalendarService {
         request.httpBody = parameters.map { "\(formEncoded($0.key))=\(formEncoded($0.value))" }.sorted().joined(separator: "&").data(using: .utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            log("Google OAuth token request failed with HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+            log("Google OAuth token request failed with HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0): \(String(data: data, encoding: .utf8) ?? "")")
             throw failure
         }
         let token = try JSONDecoder().decode(TokenResponse.self, from: data)

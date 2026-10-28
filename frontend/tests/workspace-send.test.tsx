@@ -36,6 +36,7 @@ vi.mock('@/lib/api', async () => {
       chats: () => Promise.resolve([makeChat({ id: 'chat-1', title: 'Клиент' })]),
       catalog: () => Promise.resolve(makeCatalog()),
       focus: never,
+      mentionFeed: never,
       googleCalendar: never,
       meetingLink: never,
       context: never,

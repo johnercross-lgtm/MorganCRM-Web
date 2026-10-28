@@ -71,6 +71,9 @@ struct TelegramFormattedText: Equatable, Hashable {
     static func fromMessageContent(_ content: [String: Any]?) -> TelegramFormattedText? {
         guard let content else { return nil }
         if let text = from(content.dictionary(forKey: "text")) { return text }
+        if let text = TelegramRichMessage.plainText(from: content) {
+            return TelegramFormattedText(text: text)
+        }
         guard let caption = from(content.dictionary(forKey: "caption")), caption.text.isEmpty == false else { return nil }
 
         // The chat preview adds a media label before the caption. Move its
@@ -143,6 +146,66 @@ struct TelegramFormattedText: Equatable, Hashable {
             text: source.substring(with: safeRange),
             entities: clipped
         )
+    }
+}
+
+/// `messageRichMessage` is TDLib's block-based text representation. It is
+/// visually a normal Telegram message, but its text lives in page blocks
+/// instead of the legacy `formattedText` field.
+private enum TelegramRichMessage {
+    static func plainText(from content: [String: Any]) -> String? {
+        guard content.string(forKey: "@type") == "messageRichMessage",
+              let message = content.dictionary(forKey: "message"),
+              let blocks = message.array(forKey: "blocks")
+        else {
+            return nil
+        }
+
+        let text = blocks
+            .compactMap { $0 as? [String: Any] }
+            .compactMap(blockText)
+            .filter { $0.isEmpty == false }
+            .joined(separator: "\n\n")
+        return text.isEmpty ? nil : text
+    }
+
+    private static func blockText(_ block: [String: Any]) -> String? {
+        var parts: [String] = []
+        for key in ["title", "subtitle", "author", "header", "subheader", "text", "footer", "credit", "caption"] {
+            if let value = richText(block.dictionary(forKey: key)), value.isEmpty == false {
+                parts.append(value)
+            }
+        }
+
+        if let label = block.string(forKey: "label"), label.isEmpty == false {
+            parts.append(label)
+        }
+        if let nested = block.array(forKey: "blocks") {
+            parts.append(contentsOf: nested.compactMap { ($0 as? [String: Any]).flatMap(blockText) })
+        }
+        if let items = block.array(forKey: "items") {
+            parts.append(contentsOf: items.compactMap { ($0 as? [String: Any]).flatMap(blockText) })
+        }
+
+        let text = parts.joined(separator: "\n")
+        return text.isEmpty ? nil : text
+    }
+
+    private static func richText(_ value: [String: Any]?) -> String? {
+        guard let value else { return nil }
+        if value.string(forKey: "@type") == "richTextPlain" {
+            return value.string(forKey: "text")
+        }
+        if let text = richText(value.dictionary(forKey: "text")) {
+            return text
+        }
+        if let texts = value.array(forKey: "texts") {
+            let text = texts
+                .compactMap { ($0 as? [String: Any]).flatMap(richText) }
+                .joined()
+            return text.isEmpty ? nil : text
+        }
+        return nil
     }
 }
 

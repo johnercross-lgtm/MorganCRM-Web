@@ -14,10 +14,13 @@ import {
   Pencil,
   Pin,
   Plus,
+  Search,
   Trash2,
 } from 'lucide-react';
 
 import { ChatAvatar } from './ChatAvatar';
+import { ChatRow } from './ChatRow';
+import type { ChatActions } from './ChatMenu';
 import {
   FloatingPanel,
   InlineTextForm,
@@ -47,7 +50,41 @@ type Props = {
   onOpenFolder: (folderID: string) => void;
   onOpenRoot: () => void;
   onOpenChat: (chatID: string) => void;
+  /** Row menus and drag-to-folder; without them the list is read-only. */
+  chatActions?: ChatActions;
+  activeChatID?: string;
 };
+
+type ChatScope = 'branch' | 'direct' | 'archive';
+
+/**
+ * Every conversation filed in a project branch, newest first. `direct` keeps
+ * only the chats filed in this folder itself; `archive` shows the archived
+ * ones, which the branch view leaves out like the folder count does.
+ */
+export function projectChats(
+  chats: Chat[],
+  folderID: string,
+  scope: Set<string>,
+  mode: ChatScope,
+  query = '',
+): Chat[] {
+  const needle = query.trim().toLowerCase();
+  return chats
+    .filter((chat) => {
+      const folderIDs = [chat.projectID, ...chat.additionalProjectIDs].filter(Boolean) as string[];
+      const inScope = mode === 'direct'
+        ? folderIDs.includes(folderID)
+        : folderIDs.some((id) => scope.has(id));
+      if (!inScope) return false;
+      if (mode === 'archive' ? !chat.isArchived : chat.isArchived) return false;
+      return !needle
+        || chat.title.toLowerCase().includes(needle)
+        || (chat.username ?? '').toLowerCase().includes(needle);
+    })
+    .sort((left, right) => timestamp(right.lastMessageAt) - timestamp(left.lastMessageAt)
+      || left.title.localeCompare(right.title, 'ru'));
+}
 
 type MenuMode = 'main' | 'move' | 'rename' | 'child';
 
@@ -177,8 +214,13 @@ export function ProjectsWorkspace({
   onOpenFolder,
   onOpenRoot,
   onOpenChat,
+  chatActions,
+  activeChatID,
 }: Props) {
   const menu = useAnchoredMenu();
+  const [chatScope, setChatScope] = useState<ChatScope>('branch');
+  const [chatQuery, setChatQuery] = useState('');
+  const [chatDropTargetID, setChatDropTargetID] = useState<string>();
 
   const [menuFolderID, setMenuFolderID] = useState<string>();
   const [menuMode, setMenuMode] = useState<MenuMode>('main');
@@ -240,6 +282,32 @@ export function ProjectsWorkspace({
       .slice(0, 8),
     [scopedChats],
   );
+
+  const folderChats = useMemo(
+    () => selectedFolder && scope
+      ? projectChats(chats, selectedFolder.id, scope, chatScope, chatQuery)
+      : [],
+    [chats, selectedFolder, scope, chatScope, chatQuery],
+  );
+
+  const scopeCounts = useMemo(() => {
+    if (!selectedFolder || !scope) return { branch: 0, direct: 0, archive: 0 };
+    return {
+      branch: projectChats(chats, selectedFolder.id, scope, 'branch').length,
+      direct: projectChats(chats, selectedFolder.id, scope, 'direct').length,
+      archive: projectChats(chats, selectedFolder.id, scope, 'archive').length,
+    };
+  }, [chats, selectedFolder, scope]);
+
+  const dropChatOnFolder = (event: React.DragEvent, folderID: string) => {
+    const chatID = event.dataTransfer.getData('application/morgancrm-chat');
+    if (!chatID || !chatActions) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    setChatDropTargetID(undefined);
+    void chatActions.patch(chatID, { projectID: folderID });
+    return true;
+  };
 
   const menuFolder = menuFolderID
     ? catalog.folders.find((folder) => folder.id === menuFolderID)
@@ -492,7 +560,7 @@ export function ProjectsWorkspace({
                       'project-folder-card',
                       `tone-${folder.color}`,
                       isGroup ? 'group' : '',
-                      dropTargetID === folder.id ? 'dropping' : '',
+                      dropTargetID === folder.id || chatDropTargetID === folder.id ? 'dropping' : '',
                     ].filter(Boolean).join(' ')}
                     onClick={() => onOpenFolder(folder.id)}
                     onContextMenu={(event) =>
@@ -508,6 +576,12 @@ export function ProjectsWorkspace({
                     }}
                     onDragEnd={() => setDropTargetID(undefined)}
                     onDragOver={(event) => {
+                      if (chatActions && event.dataTransfer.types.includes('application/morgancrm-chat')) {
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'move';
+                        setChatDropTargetID(folder.id);
+                        return;
+                      }
                       if (!event.dataTransfer.types.includes(
                         'application/morgancrm-folder',
                       )) return;
@@ -517,16 +591,18 @@ export function ProjectsWorkspace({
 
                       setDropTargetID(folder.id);
                     }}
-                    onDragLeave={() =>
+                    onDragLeave={() => {
                       setDropTargetID((current) =>
                         current === folder.id
                           ? undefined
                           : current
-                      )
-                    }
-                    onDrop={(event) =>
-                      void handleFolderDrop(event, folder.id)
-                    }
+                      );
+                      setChatDropTargetID((current) => (current === folder.id ? undefined : current));
+                    }}
+                    onDrop={(event) => {
+                      if (dropChatOnFolder(event, folder.id)) return;
+                      void handleFolderDrop(event, folder.id);
+                    }}
                   >
                     <span className="project-card-accent" />
 
@@ -629,6 +705,85 @@ export function ProjectsWorkspace({
           )}
         </section>
 
+        {selectedFolder && (
+          <section className="projects-section project-chats-section">
+            <div className="projects-section-head">
+              <div>
+                <h2>Диалоги</h2>
+                <p>
+                  {chatActions
+                    ? 'Все диалоги этой ветки. Перетащите диалог на папку выше, чтобы перенести его.'
+                    : 'Все диалоги этой ветки'}
+                </p>
+              </div>
+              <span className="projects-section-count">{folderChats.length}</span>
+            </div>
+
+            <div className="project-chat-toolbar">
+              <div className="project-chat-scopes" role="tablist" aria-label="Какие диалоги показать">
+                <button type="button" role="tab" aria-selected={chatScope === 'branch'} className={chatScope === 'branch' ? 'active' : ''} onClick={() => setChatScope('branch')}>
+                  Вся ветка · {scopeCounts.branch}
+                </button>
+                {directChildren.length > 0 && (
+                  <button type="button" role="tab" aria-selected={chatScope === 'direct'} className={chatScope === 'direct' ? 'active' : ''} onClick={() => setChatScope('direct')}>
+                    Только в этой папке · {scopeCounts.direct}
+                  </button>
+                )}
+                {scopeCounts.archive > 0 && (
+                  <button type="button" role="tab" aria-selected={chatScope === 'archive'} className={chatScope === 'archive' ? 'active' : ''} onClick={() => setChatScope('archive')}>
+                    Архив · {scopeCounts.archive}
+                  </button>
+                )}
+              </div>
+              <label className="project-chat-search">
+                <Search size={13} />
+                <input
+                  value={chatQuery}
+                  placeholder="Найти в проекте"
+                  aria-label="Найти диалог в проекте"
+                  onChange={(event) => setChatQuery(event.target.value)}
+                />
+              </label>
+            </div>
+
+            {folderChats.length > 0 ? (
+              chatActions ? (
+                <div className="project-chat-list chat-list" role="list">
+                  {folderChats.map((chat) => (
+                    <ChatRow
+                      key={chat.id}
+                      chat={chat}
+                      catalog={catalog}
+                      actions={chatActions}
+                      active={chat.id === activeChatID}
+                      onOpen={() => onOpenChat(chat.id)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="project-recent-list">
+                  {folderChats.map((chat) => (
+                    <button type="button" key={chat.id} className="project-recent-chat" onClick={() => onOpenChat(chat.id)}>
+                      <ChatAvatar id={chat.id} title={chat.title} fileID={chat.avatarFileID} className="project-recent-avatar" />
+                      <span className="project-recent-copy">
+                        <strong>{chat.title}</strong>
+                        <small>{chat.preview || 'Нет текста сообщения'}</small>
+                      </span>
+                      <span className="project-recent-side"><time>{relativeTime(chat.lastMessageAt)}</time></span>
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : (
+              <div className="projects-empty compact">
+                <MessageSquareText size={20} />
+                <strong>{chatQuery ? 'Ничего не найдено' : 'Диалогов здесь пока нет'}</strong>
+              </div>
+            )}
+          </section>
+        )}
+
+        {!selectedFolder && (
         <section className="projects-section">
           <div className="projects-section-head">
             <div>
@@ -702,6 +857,7 @@ export function ProjectsWorkspace({
             </div>
           )}
         </section>
+        )}
 
         {menu.at && menuFolder && (
           <FloatingPanel

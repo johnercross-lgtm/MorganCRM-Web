@@ -1,5 +1,5 @@
 import type {
-  Chat, ColorToken, CRMCatalog, CRMFolder, CRMStatus, CRMVocabulary, DateValue, Message,
+  Chat, ColorToken, CRMCatalog, CRMFolder, CRMStatus, CRMTask, CRMVocabulary, DateValue, Message,
 } from './types';
 
 /** One row of the folder tree, already flattened for rendering. */
@@ -181,6 +181,50 @@ export function dateInputValue(value?: DateValue): string {
   if (!date) return '';
   const local = new Date(date.valueOf() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 10);
+}
+
+/**
+ * A date the Swift backend can decode. Hummingbird uses Foundation's
+ * `.iso8601` strategy: it rejects Unix numbers, and older Foundation
+ * versions also reject fractional seconds, so those are dropped.
+ */
+export function toBackendDate(date: Date): string {
+  return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+/** `YYYY-MM-DD` (+ optional `HH:MM`) from date/time inputs → backend date. */
+export function deadlineFromInputs(day: string, time = ''): { dueDate: string; hasExplicitTime: boolean } | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined;
+  const explicit = /^\d{2}:\d{2}$/.test(time);
+  // A date-only deadline sits at local noon, so it never slips a day across time zones.
+  const date = new Date(`${day}T${explicit ? time : '12:00'}:00`);
+  if (Number.isNaN(date.valueOf())) return undefined;
+  return { dueDate: toBackendDate(date), hasExplicitTime: explicit };
+}
+
+export function timeInputValue(value?: DateValue): string {
+  const date = toDate(value);
+  if (!date) return '';
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+/** Local `YYYY-MM-DD` key of a date, for grouping by calendar day. */
+export function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/** A task with a time is late once that minute passes; a date-only one after its day. */
+export function isTaskOverdue(task: Pick<CRMTask, 'dueDate' | 'hasExplicitTime' | 'isCompleted'>, now = new Date()): boolean {
+  if (task.isCompleted) return false;
+  const date = toDate(task.dueDate);
+  if (!date) return false;
+  if (task.hasExplicitTime) return date.valueOf() < now.valueOf();
+  return date.valueOf() < new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf();
+}
+
+export function formatTaskDue(task: Pick<CRMTask, 'dueDate' | 'hasExplicitTime'>): string {
+  const label = formatDueDate(task.dueDate);
+  return task.dueDate && task.hasExplicitTime ? `${label}, ${formatTime(task.dueDate)}` : label;
 }
 
 export function dateInputToSeconds(value: string): number | undefined {

@@ -7,6 +7,10 @@ struct AuthorizationDTO: Codable, Sendable {
     var error: String?
     var credentialsConfigured: Bool
     var accountName: String?
+    /// Who is signed in, so the browser can tell a mention of *you* apart
+    /// from any other mention.
+    var userID: String? = nil
+    var username: String? = nil
 }
 
 struct TelegramCredentialsInput: Decodable, Sendable {
@@ -148,6 +152,9 @@ struct MediaDTO: Codable, Sendable {
     let height: Int?
     let duration: Double?
     let waveform: [Int]?
+    /// Bytes Telegram expects the file to have, when it says. Lets a document
+    /// card show its size before anything has been downloaded.
+    var size: Int64? = nil
 
     /// Telegram stores voice-note waveform as bit-packed 5-bit samples.
     /// Convert it once on the server so the browser receives ordinary
@@ -239,7 +246,8 @@ struct MediaDTO: Codable, Sendable {
                             waveform: unpackVoiceWaveform(voice.waveform))
         case .document(let document):
             return MediaDTO(kind: "document", fileID: String(document.file.id), name: document.fileName,
-                            mimeType: document.mimeType, width: nil, height: nil, duration: nil, waveform: nil)
+                            mimeType: document.mimeType, width: nil, height: nil, duration: nil, waveform: nil,
+                            size: document.file.expectedSize > 0 ? document.file.expectedSize : nil)
         case .call(let call):
             return MediaDTO(kind: "call", fileID: nil, name: "Звонок",
                             mimeType: nil, width: nil, height: nil, duration: call.duration, waveform: nil)
@@ -282,7 +290,14 @@ struct MessageDTO: Codable, Identifiable, Sendable {
     let replyToChatID: String?
     let replyQuote: String?
     let senderID: String?
+    /// Set only when the sender is a person, so a click on the name can open
+    /// a private chat. A channel posting in a group has no such chat.
+    let senderUserID: String?
     let senderName: String?
+    /// @-mentions in `text`, in UTF-16 offsets (the browser's own string units).
+    let mentions: [MentionDTO]
+    /// The signed-in user is mentioned by name or @username in this message.
+    let mentionsMe: Bool
     let media: MediaDTO?
     let mediaAlbumID: String?
     let reactions: [ReactionDTO]
@@ -297,10 +312,15 @@ struct MessageDTO: Codable, Identifiable, Sendable {
     let canBeDeletedForSelf: Bool?
     let canBeDeletedForAll: Bool?
 
-    init(_ message: TelegramMessage, senderName: String? = nil, serviceText: String? = nil, forwardedFrom: String? = nil) {
+    init(_ message: TelegramMessage, senderName: String? = nil, serviceText: String? = nil, forwardedFrom: String? = nil,
+         me: TelegramIdentity? = nil) {
         id = String(message.id)
         chatID = String(message.chatID)
         text = Self.visibleText(for: message)
+        senderUserID = message.senderUserID.map(String.init)
+        let found = MentionDTO.mentions(in: message, visibleText: Self.visibleText(for: message))
+        mentions = found
+        mentionsMe = me.map { identity in found.contains { identity.isMentioned(by: $0) } } ?? false
         date = message.date
         isOutgoing = message.isOutgoing
         switch message.sendingState {
@@ -422,12 +442,22 @@ struct TaskDTO: Codable, Identifiable, Sendable {
     let isCompleted: Bool
     let chatID: String?
     let chatTitle: String?
+    let hasExplicitTime: Bool
+    let note: String
+    let priority: String
+    let createdAt: Date?
+    let completedAt: Date?
 
     init(_ record: CRMTaskRecord, chatTitle: String? = nil) {
         id = record.id
         title = record.title
         dueDate = record.dueDate
         isCompleted = record.isCompleted
+        hasExplicitTime = record.hasExplicitTime
+        note = record.note
+        priority = record.priority.rawValue
+        createdAt = record.createdAt
+        completedAt = record.completedAt
         chatID = record.telegramChatID.map(String.init)
         self.chatTitle = chatTitle
     }
@@ -461,6 +491,24 @@ struct UsefulLinkDTO: Codable, Identifiable, Sendable {
         title = record.title
         url = record.url
     }
+}
+
+struct FocusLinkDTO: Codable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let url: String
+
+    init(_ link: CRMFocusLink) {
+        id = link.id
+        title = link.title
+        url = link.url
+    }
+}
+
+struct FocusLinkInput: Decodable, Sendable {
+    var title: String?
+    var url: String?
+    var sortOrder: Int?
 }
 
 struct SecretValueDTO: Codable, Sendable {
@@ -564,6 +612,37 @@ struct FocusDTO: Codable, Sendable {
     let todayTasks: [TaskDTO]
     let openTasks: [TaskDTO]
     let scheduledMessages: [ScheduledMessageDTO]
+    /// Each working client's "next action", so it is planned in the card's
+    /// task panel and still visible in Focus.
+    var nextActions: [FocusNextActionDTO] = []
+}
+
+struct FocusNextActionDTO: Codable, Sendable, Equatable {
+    let chatID: String
+    let chatTitle: String
+    let text: String
+    let dueAt: Date?
+
+    /// Working (included, not archived) chats with a written next action,
+    /// dated ones first by due date, then the undated ones by title.
+    static func list(from records: [CRMChatRecord], title: (CRMChatRecord) -> String = \.title) -> [FocusNextActionDTO] {
+        records
+            .filter { $0.visibility == "included" && $0.isArchived == false }
+            .compactMap { record -> FocusNextActionDTO? in
+                let text = record.nextAction.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard text.isEmpty == false else { return nil }
+                return FocusNextActionDTO(chatID: String(record.telegramID), chatTitle: title(record),
+                                          text: text, dueAt: record.nextActionDueAt)
+            }
+            .sorted { lhs, rhs in
+                switch (lhs.dueAt, rhs.dueAt) {
+                case let (left?, right?) where left != right: return left < right
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return lhs.chatTitle.localizedCaseInsensitiveCompare(rhs.chatTitle) == .orderedAscending
+                }
+            }
+    }
 }
 
 // MARK: - Входные данные
@@ -625,6 +704,9 @@ struct VocabularyInput: Decodable, Sendable {
 struct CreateTaskInput: Decodable, Sendable {
     let title: String
     let dueDate: Date?
+    var hasExplicitTime: Bool?
+    var note: String?
+    var priority: CRMTaskPriority?
 }
 
 struct UpdateTaskInput: Decodable, Sendable {
@@ -632,12 +714,17 @@ struct UpdateTaskInput: Decodable, Sendable {
     var dueDate: Date?
     var clearDueDate: Bool?
     var toggle: Bool?
+    var hasExplicitTime: Bool?
+    var note: String?
+    var priority: CRMTaskPriority?
 }
 
 struct SendMessageInput: Decodable, Sendable {
     let text: String
     let replyToMessageID: String?
     let scheduledFor: String?
+    /// People mentioned by name rather than by @username.
+    let mentions: [MentionInput]?
 }
 
 
@@ -709,10 +796,14 @@ struct ServerEvent: Codable, Sendable {
     let details: ChatDetailsDTO?
     /// Who is typing, for `chat.typing`. Absent means "somebody".
     let actor: String?
+    /// Download state of one Telegram file, for `media.progress`.
+    let file: FileProgressDTO?
+    /// A new mention of the signed-in user, for `mention.created`.
+    let mention: MentionFeedItemDTO?
 
     init(type: String, chatID: String? = nil, chat: ChatDTO? = nil, message: MessageDTO? = nil,
          previousMessageID: String? = nil, messageID: String? = nil, unreadCount: Int? = nil, details: ChatDetailsDTO? = nil,
-         actor: String? = nil) {
+         actor: String? = nil, file: FileProgressDTO? = nil, mention: MentionFeedItemDTO? = nil) {
         self.type = type
         self.chatID = chatID
         self.chat = chat
@@ -722,6 +813,106 @@ struct ServerEvent: Codable, Sendable {
         self.unreadCount = unreadCount
         self.details = details
         self.actor = actor
+        self.file = file
+        self.mention = mention
+    }
+}
+
+/// The signed-in Telegram account, as far as mentions are concerned.
+struct TelegramIdentity: Sendable, Equatable {
+    let userID: Int64
+    let username: String?
+
+    func isMentioned(by mention: MentionDTO) -> Bool {
+        if let id = mention.userID, id == String(userID) { return true }
+        guard let mentioned = mention.username?.lowercased(), let username = username?.lowercased() else { return false }
+        return mentioned == username
+    }
+}
+
+/// One @-mention inside a message's text.
+///
+/// `@username` mentions are written into the text by Telegram itself;
+/// mentions of people without a username carry their user id instead. Both
+/// arrive as TDLib entities, and both are kept as ranges so the browser can
+/// make exactly those characters clickable.
+struct MentionDTO: Codable, Sendable, Equatable {
+    let offset: Int
+    let length: Int
+    let userID: String?
+    let username: String?
+
+    static func mentions(in message: TelegramMessage, visibleText: String) -> [MentionDTO] {
+        let source = message.text as NSString
+        // `visibleText` can drop a leading media label ("Файл: …"); entity
+        // offsets are against the original text, so move them by that much.
+        let shift: Int
+        if visibleText == message.text { shift = 0 }
+        else if message.text.hasSuffix(visibleText) { shift = source.length - (visibleText as NSString).length }
+        else { return [] }
+
+        return message.entities.compactMap { entity in
+            let start = entity.offset - shift
+            guard start >= 0, entity.offset + entity.length <= source.length else { return nil }
+            switch entity.type {
+            case "textEntityTypeMention":
+                let raw = source.substring(with: NSRange(location: entity.offset, length: entity.length))
+                let username = raw.hasPrefix("@") ? String(raw.dropFirst()) : raw
+                guard username.isEmpty == false else { return nil }
+                return MentionDTO(offset: start, length: entity.length, userID: nil, username: username)
+            case "textEntityTypeMentionName":
+                guard let userID = entity.parameters.first(where: { $0.name == "user_id" })?.value else { return nil }
+                return MentionDTO(offset: start, length: entity.length, userID: userID, username: nil)
+            default:
+                return nil
+            }
+        }
+    }
+}
+
+/// A message where the signed-in user was mentioned, for the Focus feed.
+struct MentionFeedItemDTO: Codable, Sendable, Identifiable {
+    let id: String
+    let chatID: String
+    let chatTitle: String
+    let chatAvatarFileID: String?
+    let messageID: String
+    let senderUserID: String?
+    let senderName: String?
+    let text: String
+    let mentions: [MentionDTO]
+    let date: Date
+    /// Telegram still counts this mention as unread.
+    let isUnread: Bool
+    /// "mention" — named with @ or by name; "reply" — a reply to your message,
+    /// which Telegram files under mentions as well.
+    let kind: String
+}
+
+/// Who a mention in the composer points at, in UTF-16 offsets of the text.
+struct MentionInput: Decodable, Sendable {
+    let offset: Int
+    let length: Int
+    let userID: String
+}
+
+/// Where a Telegram file stands on this machine. Only TDLib's own numbers:
+/// a size of 0 means Telegram has not said how big the file is yet.
+struct FileProgressDTO: Codable, Sendable {
+    let fileID: String
+    let size: Int64
+    let downloadedSize: Int64
+    let isDownloading: Bool
+    let isDownloaded: Bool
+    let canBeDownloaded: Bool
+
+    init(_ file: TelegramMediaFile) {
+        fileID = String(file.id)
+        size = file.expectedSize
+        downloadedSize = file.downloadedSize
+        isDownloading = file.isDownloading
+        isDownloaded = file.isDownloaded
+        canBeDownloaded = file.canBeDownloaded
     }
 }
 

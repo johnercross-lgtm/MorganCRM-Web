@@ -1,5 +1,6 @@
 import Hummingbird
 import HummingbirdWebSocket
+import ServiceLifecycle
 import NIOCore
 import Foundation
 
@@ -12,8 +13,11 @@ extension ChatDetailsDTO: ResponseCodable {}
 extension ChatParticipantDTO: ResponseCodable {}
 extension CRMCatalogDTO: ResponseCodable {}
 extension TaskDTO: ResponseCodable {}
+extension FileProgressDTO: ResponseCodable {}
+extension MentionFeedItemDTO: ResponseCodable {}
 extension ClientAccessDTO: ResponseCodable {}
 extension UsefulLinkDTO: ResponseCodable {}
+extension FocusLinkDTO: ResponseCodable {}
 extension SecretValueDTO: ResponseCodable {}
 extension ReactionOptionDTO: ResponseCodable {}
 extension FocusDTO: ResponseCodable {}
@@ -202,7 +206,8 @@ public enum WebApplication {
                     chatID: chatID,
                     text: input.text,
                     replyTo: input.replyToMessageID.flatMap(Int64.init),
-                    scheduledFor: scheduledFor
+                    scheduledFor: scheduledFor,
+                    mentions: input.mentions ?? []
                 )
             }
             catch { throw httpError(error) }
@@ -484,6 +489,76 @@ public enum WebApplication {
             } catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
+        router.get("/api/focus/links") { _, _ async throws -> [FocusLinkDTO] in
+            do { return try await telegram.focusLinks() }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/focus/links") { request, context async throws -> FocusLinkDTO in
+            let input = try await request.decode(as: FocusLinkInput.self, context: context)
+            do {
+                let link = try await telegram.createFocusLink(input: input)
+                await eventHub.publish(ServerEvent(type: "focus.links"))
+                return link
+            } catch { throw httpError(error) }
+        }
+        router.patch("/api/focus/links/{id}") { request, context async throws -> FocusLinkDTO in
+            let id = try context.parameters.require("id")
+            let input = try await request.decode(as: FocusLinkInput.self, context: context)
+            do {
+                let link = try await telegram.updateFocusLink(id: id, input: input)
+                await eventHub.publish(ServerEvent(type: "focus.links"))
+                return link
+            } catch { throw httpError(error) }
+        }
+        router.delete("/api/focus/links/{id}") { _, context async throws -> HealthDTO in
+            let id = try context.parameters.require("id")
+            do {
+                try await telegram.deleteFocusLink(id: id)
+                await eventHub.publish(ServerEvent(type: "focus.links"))
+            } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.get("/api/focus/mentions") { _, _ async throws -> [MentionFeedItemDTO] in
+            do { return try await telegram.mentionFeed() }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/mentions/read") { _, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            do { try await telegram.readMentions(chatID: chatID) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/users/{userID}/chat") { _, context async throws -> ChatDTO in
+            let raw = try context.parameters.require("userID")
+            guard let userID = Int64(raw), userID > 0 else {
+                throw HTTPError(.badRequest, message: "Некорректный идентификатор пользователя.")
+            }
+            do { return try await telegram.openPrivateChat(userID: userID) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/usernames/{username}/chat") { _, context async throws -> ChatDTO in
+            let username = try context.parameters.require("username")
+            guard username.range(of: "^@?[A-Za-z0-9_]{3,32}$", options: .regularExpression) != nil else {
+                throw HTTPError(.badRequest, message: "Некорректное имя пользователя.")
+            }
+            do { return try await telegram.openPublicChat(username: username) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/media/{fileID}/status") { _, context async throws -> FileProgressDTO in
+            let fileID = try requireFileID(context)
+            do { return try await telegram.fileStatus(fileID: fileID) }
+            catch { throw httpError(error) }
+        }
+        router.post("/api/media/{fileID}/download") { _, context async throws -> FileProgressDTO in
+            let fileID = try requireFileID(context)
+            do { return try await telegram.startDownload(fileID: fileID) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/media/{fileID}/download") { _, context async throws -> FileProgressDTO in
+            let fileID = try requireFileID(context)
+            do { return try await telegram.cancelDownload(fileID: fileID) }
+            catch { throw httpError(error) }
+        }
         router.get("/api/media/{fileID}") { request, context async throws -> Response in
             let rawFileID = try context.parameters.require("fileID")
 
@@ -541,7 +616,13 @@ public enum WebApplication {
         let webSocketRouter = Router(context: BasicWebSocketRequestContext.self)
         webSocketRouter.ws("/api/events") { request, _ in
             let origin = request.headers[.origin] ?? ""
-            guard origin == "http://localhost:3000" || origin == "http://127.0.0.1:3000" else { return .dontUpgrade }
+            let allowedOrigins = [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:3001",
+                "http://127.0.0.1:3001",
+            ]
+            guard allowedOrigins.contains(origin) else { return .dontUpgrade }
             return .upgrade()
         } onUpgrade: { inbound, outbound, _ in
             let (subscriptionID, stream) = await eventHub.subscribe()
@@ -553,9 +634,13 @@ public enum WebApplication {
                     try await outbound.write(.text(text))
                 }
             }
-            do {
+            // A browser keeps this socket open for as long as the page lives.
+            // Graceful shutdown waits for every open connection, so without
+            // this the server would stop listening yet never get to closing
+            // TDLib — and the next launch would find the database still locked.
+            _ = try? await cancelWhenGracefulShutdown {
                 for try await _ in inbound { }
-            } catch { }
+            }
             sender.cancel()
             await eventHub.unsubscribe(subscriptionID)
         }
@@ -569,6 +654,14 @@ public enum WebApplication {
         do { try await app.runService() }
         catch { await telegram.shutdown(); throw error }
         await telegram.shutdown()
+    }
+
+    private static func requireFileID(_ context: MorganRequestContext) throws -> Int64 {
+        let raw = try context.parameters.require("fileID")
+        guard let value = Int64(raw), value > 0 else {
+            throw HTTPError(.badRequest, message: "Некорректный идентификатор файла.")
+        }
+        return value
     }
 
     private static func requireMessageID(_ context: MorganRequestContext) throws -> Int64 {

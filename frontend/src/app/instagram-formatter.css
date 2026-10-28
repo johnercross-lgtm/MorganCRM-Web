@@ -44,6 +44,21 @@
 .instagram-photo-actions button:disabled { opacity: .28; }
 .instagram-add-more { min-height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; margin-top: 2px; color: #aaa; border: 1px dashed #393939; border-radius: 7px; background: transparent; font-size: 9px; }
 .instagram-add-more:hover { color: #fff; border-color: #5a5a5a; }
+.instagram-layer-upload { width: 100%; margin: 0; }
+.instagram-layer-file { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px; border: 1px solid #313131; border-radius: 8px; background: #141414; }
+.instagram-layer-file img { width: 42px; height: 42px; flex: 0 0 auto; object-fit: cover; border: 1px solid #3a3a3a; border-radius: 5px; background: #202020; }
+.instagram-layer-file > div { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.instagram-layer-file strong, .instagram-layer-file small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.instagram-layer-file strong { color: #d6d6d6; font-size: 10px; font-weight: 600; }
+.instagram-layer-file small { color: #858585; font-size: 9px; }
+.instagram-layer-file .instagram-icon-action { margin: 0 1px 0 0; }
+.instagram-layer-controls { padding-top: 9px; margin-top: 10px; border-top: 1px solid #2d2d2d; }
+.instagram-textarea { width: 100%; min-height: 74px; display: block; resize: vertical; padding: 8px 9px; color: #dedede; border: 1px solid #393939; border-radius: 7px; background: #121212; font: inherit; font-size: 10px; line-height: 1.45; }
+.instagram-textarea::placeholder { color: #747474; }
+.instagram-text-options { display: grid; grid-template-columns: 74px minmax(0, 1fr); align-items: end; gap: 8px; margin-top: 9px; }
+.instagram-text-options .instagram-select-label { display: grid; gap: 5px; margin: 0; }
+.instagram-text-color-input { width: 100%; height: 32px; border-radius: 7px; background: #121212; }
+.instagram-text-weight { grid-column: 1 / -1; padding-top: 8px; margin-top: 0; }
 .instagram-presets { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
 .instagram-preset { min-width: 0; min-height: 43px; display: flex; align-items: center; gap: 9px; padding: 5px 8px; color: #bcbcbc; border: 1px solid #2d2d2d; border-radius: 8px; background: #141414; text-align: left; transition: border-color .13s, background .13s; }
 .instagram-preset:hover { border-color: #484848; background: #1c1c1c; }
@@ -131,6 +146,9 @@ html[data-theme='light'] .instagram-title-lockup p:last-child, html[data-theme='
 html[data-theme='light'] .instagram-step, html[data-theme='light'] .instagram-preset-glyph, html[data-theme='light'] .instagram-mode-switch, html[data-theme='light'] .instagram-select { border-color: #ddd; background: #f3f3f3; }
 html[data-theme='light'] .instagram-step, html[data-theme='light'] .instagram-preset-copy strong, html[data-theme='light'] .instagram-photo-details strong, html[data-theme='light'] .instagram-preview-heading h2, html[data-theme='light'] .instagram-check-row strong { color: #3b3b3b; }
 html[data-theme='light'] .instagram-preset, html[data-theme='light'] .instagram-photo-row, html[data-theme='light'] .instagram-dropzone, html[data-theme='light'] .instagram-color-choice { border-color: #dedede; background: #f5f5f5; }
+html[data-theme='light'] .instagram-layer-file { border-color: #dedede; background: #f5f5f5; }
+html[data-theme='light'] .instagram-layer-file strong { color: #3b3b3b; }
+html[data-theme='light'] .instagram-textarea { color: #343434; border-color: #d4d4d4; background: #fff; }
 html[data-theme='light'] .instagram-preset.is-active, html[data-theme='light'] .instagram-photo-row.is-selected, html[data-theme='light'] .instagram-mode-switch button.is-active { border-color: #999; background: #eaeaea; }
 html[data-theme='light'] .instagram-mode-switch button.is-active { color: #242424; }
 html[data-theme='light'] .instagram-preset-copy small, html[data-theme='light'] .instagram-photo-details small, html[data-theme='light'] .instagram-range-control > span, html[data-theme='light'] .instagram-export-hint, html[data-theme='light'] .instagram-quality-note { color: #737373; }

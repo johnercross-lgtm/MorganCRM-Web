@@ -1,225 +1,397 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:net';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDirectory, '..');
 const backend = resolve(root, 'backend');
+const backendPort = 8081;
+const frontendPorts = [3000, 3001];
+const runtimeDirectory = join(homedir(), 'Library', 'Application Support', 'MorganCRMWeb', 'launcher');
+const statePath = join(runtimeDirectory, 'launcher-state.json');
+const logPath = join(homedir(), 'Library', 'Logs', 'MorganCRMWeb-dev.log');
+const command = process.argv[2] ?? 'start';
 
-function runSync(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    cwd: root,
-    stdio: 'inherit',
-    ...options,
-  });
+// A Finder/Dock launcher starts this script with the bare macOS PATH
+// (`/usr/bin:/bin:/usr/sbin:/sbin`), which has neither Homebrew nor npm in it:
+// `spawn('npm')` then fails with ENOENT while the backend, started by absolute
+// path, comes up fine. The node running this script is the one to trust, so
+// its own directory goes first, followed by the usual Homebrew locations.
+process.env.PATH = [...new Set([
+  dirname(process.execPath),
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+  ...(process.env.PATH ?? '').split(':').filter(Boolean),
+  '/usr/bin', '/bin', '/usr/sbin', '/sbin',
+])].join(':');
 
-  if (result.error) {
-    throw result.error;
-  }
-
-  if (result.status !== 0) {
-    process.exit(result.status ?? 1);
-  }
-
+function runSync(commandName, args, options = {}) {
+  const result = spawnSync(commandName, args, { cwd: root, stdio: 'inherit', ...options });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status ?? 1);
   return result;
 }
 
 function findSigningIdentity() {
   const configured = process.env.MORGANCRM_CODESIGN_IDENTITY?.trim();
+  if (configured) return { identity: configured, label: configured };
 
-  if (configured) {
-    return {
-      identity: configured,
-      label: configured,
-    };
-  }
-
-  const result = spawnSync(
-    'security',
-    ['find-identity', '-v', '-p', 'codesigning'],
-    {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-
+  const result = spawnSync('security', ['find-identity', '-v', '-p', 'codesigning'], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const match = output.match(/([0-9A-Fa-f]{40})\s+"(Apple Development:[^"]+)"/);
+  if (!match) throw new Error('Apple Development signing identity не найден.');
+  return { identity: match[1], label: match[2] };
+}
 
-  const match = output.match(
-    /([0-9A-Fa-f]{40})\s+"(Apple Development:[^"]+)"/,
-  );
+function candidateBinaries() {
+  return [
+    resolve(backend, '.build', 'debug', 'MorganCRMWebServer'),
+    resolve(backend, '.build', 'out', 'Products', 'Debug', 'MorganCRMWebServer'),
+  ].filter((path) => existsSync(path));
+}
 
-  if (!match) {
-    process.stderr.write(
-      '\n❌ Apple Development signing identity не найден.\n',
-    );
-    process.stderr.write(
-      'Проверь: security find-identity -v -p codesigning\n\n',
-    );
-    process.exit(1);
+function latestBackendInputModification(path) {
+  let newest = 0;
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const entryPath = join(path, entry.name);
+    if (entry.isDirectory()) {
+      newest = Math.max(newest, latestBackendInputModification(entryPath));
+    } else if (entry.isFile()) {
+      newest = Math.max(newest, statSync(entryPath).mtimeMs);
+    }
   }
+  return newest;
+}
 
-  return {
-    identity: match[1],
-    label: match[2],
+function backendNeedsBuild() {
+  const binaries = candidateBinaries();
+  if (binaries.length === 0) return true;
+
+  const newestInput = Math.max(
+    latestBackendInputModification(resolve(backend, 'Sources')),
+    statSync(resolve(backend, 'Package.swift')).mtimeMs,
+    existsSync(resolve(backend, 'Package.resolved')) ? statSync(resolve(backend, 'Package.resolved')).mtimeMs : 0,
+  );
+  const newestBinary = Math.max(...binaries.map((path) => statSync(path).mtimeMs));
+  return newestInput > newestBinary;
+}
+
+function currentBackendBinary() {
+  return candidateBinaries()
+    .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0] ?? null;
+}
+
+function buildBackend() {
+  process.stdout.write('\n🔨 Building MorganCRM backend…\n');
+  runSync('swift', ['build', '--package-path', backend, '--product', 'MorganCRMWebServer']);
+
+  const binary = currentBackendBinary();
+  if (!binary) throw new Error('Swift build завершился без MorganCRMWebServer.');
+  return binary;
+}
+
+/**
+ * The Keychain entries for Telegram belong to the backend *as signed by the
+ * developer identity*. Any fresh `swift build` or `swift test` leaves an
+ * ad-hoc signature, which still verifies — and then macOS stops the server at
+ * launch with a Keychain prompt. So "valid" is not enough: it has to be the
+ * Apple Development signature with the server's own identifier.
+ */
+function binaryHasValidSignature(binary) {
+  if (spawnSync('codesign', ['--verify', '--verbose=2', binary], { stdio: 'ignore' }).status !== 0) return false;
+  const details = spawnSync('codesign', ['-dv', '--verbose=2', binary], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const output = `${details.stdout ?? ''}\n${details.stderr ?? ''}`;
+  return output.includes('Identifier=com.morgancrm.web.server') && /Authority=Apple Development:/.test(output);
+}
+
+function signBackend(binary) {
+  const signing = findSigningIdentity();
+  process.stdout.write(`🔐 Signing backend: ${signing.label}\n`);
+  runSync('codesign', ['--force', '--sign', signing.identity, '--identifier', 'com.morgancrm.web.server', '--timestamp=none', binary]);
+  runSync('codesign', ['--verify', '--verbose=2', binary]);
+}
+
+function readState() {
+  if (!existsSync(statePath)) return null;
+  try {
+    return JSON.parse(readFileSync(statePath, 'utf8'));
+  } catch {
+    rmSync(statePath, { force: true });
+    return null;
+  }
+}
+
+function writeState(state) {
+  mkdirSync(runtimeDirectory, { recursive: true });
+  writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+}
+
+function clearState() {
+  rmSync(statePath, { force: true });
+}
+
+function processIsRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stopProcessGroup(pid) {
+  if (!processIsRunning(pid)) return;
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    try { process.kill(pid, 'SIGTERM'); } catch { /* Process exited after check. */ }
+  }
+}
+
+function wait(milliseconds) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
+}
+
+async function portIsAvailable(port) {
+  return new Promise((resolvePromise) => {
+    const server = createServer();
+    server.once('error', () => resolvePromise(false));
+    server.listen({ host: '127.0.0.1', port }, () => server.close(() => resolvePromise(true)));
+  });
+}
+
+async function responds(url) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(1_500) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function readyFrontendURL() {
+  const state = readState();
+  if (!state || !processIsRunning(state.controllerPid)) return null;
+  const frontendURL = `http://localhost:${state.frontendPort}`;
+  const ready = await responds(`http://127.0.0.1:${backendPort}/health`) && await responds(frontendURL);
+  return ready ? frontendURL : null;
+}
+
+function openChrome(url) {
+  spawn('open', ['-a', 'Google Chrome', url], { detached: true, stdio: 'ignore' }).unref();
+}
+
+function attachOutput(child, label) {
+  child.stdout?.on('data', (chunk) => process.stdout.write(`[${label}] ${chunk}`));
+  child.stderr?.on('data', (chunk) => process.stderr.write(`[${label}] ${chunk}`));
+}
+
+/**
+ * Waits for a process to really exit, then insists. The backend holds the
+ * TDLib database lock until it is gone; a second backend started meanwhile
+ * comes up without Telegram, so "asked to stop" is not good enough.
+ */
+async function ensureExited(pid, label, milliseconds = 15_000) {
+  const deadline = Date.now() + milliseconds;
+  while (Date.now() < deadline) {
+    if (!processIsRunning(pid)) return;
+    await wait(200);
+  }
+  if (!processIsRunning(pid)) return;
+  process.stdout.write(`${label} не завершился за ${milliseconds / 1000} с — останавливаю принудительно.\n`);
+  try { process.kill(-pid, 'SIGKILL'); } catch {
+    try { process.kill(pid, 'SIGKILL'); } catch { /* Exited just now. */ }
+  }
+}
+
+async function stopFromState() {
+  const state = readState();
+  if (!state) {
+    process.stdout.write('MorganCRM Web не запущен launcher-ом.\n');
+    return;
+  }
+  stopProcessGroup(state.controllerPid);
+  await wait(750);
+  stopProcessGroup(state.frontendPid);
+  stopProcessGroup(state.backendPid);
+  await ensureExited(state.backendPid, 'Backend');
+  clearState();
+  process.stdout.write('MorganCRM Web остановлен.\n');
+}
+
+async function showStatus() {
+  const frontendURL = await readyFrontendURL();
+  if (!frontendURL) {
+    process.exitCode = 1;
+    return;
+  }
+  process.stdout.write(`${frontendURL}\n`);
+}
+
+async function chooseFrontendPort() {
+  for (const port of frontendPorts) {
+    if (await portIsAvailable(port)) return port;
+  }
+  throw new Error('Порты 3000 и 3001 уже заняты. Закрой ненужный dev-сервер и повтори запуск.');
+}
+
+async function serve() {
+  const existingState = readState();
+  if (existingState?.controllerPid && processIsRunning(existingState.controllerPid)) {
+    const frontendURL = await readyFrontendURL();
+    if (frontendURL) openChrome(frontendURL);
+    process.stdout.write(`MorganCRM Web уже запускается или работает.\n`);
+    return;
+  }
+  if (existingState) clearState();
+
+  if (!(await portIsAvailable(backendPort))) {
+    throw new Error(`Порт ${backendPort} уже занят. Launcher не будет запускать второй backend.`);
+  }
+  const frontendPort = await chooseFrontendPort();
+  const frontendURL = `http://localhost:${frontendPort}`;
+
+  const rebuildRequired = backendNeedsBuild();
+  const serverBinary = rebuildRequired ? buildBackend() : currentBackendBinary();
+  if (!serverBinary) throw new Error('MorganCRMWebServer не найден.');
+  if (rebuildRequired || !binaryHasValidSignature(serverBinary)) signBackend(serverBinary);
+  if (!rebuildRequired) process.stdout.write(`✅ Using current backend binary: ${serverBinary}\n`);
+
+  const children = [];
+  let stopping = false;
+  const stop = (exitCode = 0) => {
+    if (stopping) return;
+    stopping = true;
+    for (const child of children) stopProcessGroup(child.pid);
+    clearState();
+    setTimeout(() => process.exit(exitCode), 1_000).unref();
   };
-}
 
-process.stdout.write('\n🔨 Building MorganCRM backend…\n');
-
-runSync(
-  'swift',
-  [
-    'build',
-    '--package-path',
-    backend,
-    '--product',
-    'MorganCRMWebServer',
-  ],
-);
-
-const binResult = spawnSync(
-  'swift',
-  [
-    'build',
-    '--package-path',
-    backend,
-    '--show-bin-path',
-  ],
-  {
-    cwd: root,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'inherit'],
-  },
-);
-
-if (binResult.error || binResult.status !== 0) {
-  process.stderr.write(
-    '\n❌ Не удалось определить Swift build directory.\n',
-  );
-  process.exit(binResult.status ?? 1);
-}
-
-const binDirectory = binResult.stdout.trim();
-const serverBinary = resolve(
-  binDirectory,
-  'MorganCRMWebServer',
-);
-
-const signing = findSigningIdentity();
-
-process.stdout.write(
-  `🔐 Signing backend: ${signing.label}\n`,
-);
-
-runSync(
-  'codesign',
-  [
-    '--force',
-    '--sign',
-    signing.identity,
-    '--identifier',
-    'com.morgancrm.web.server',
-    '--timestamp=none',
-    serverBinary,
-  ],
-);
-
-runSync(
-  'codesign',
-  [
-    '--verify',
-    '--verbose=2',
-    serverBinary,
-  ],
-);
-
-process.stdout.write(
-  '✅ MorganCRMWebServer подписан стабильной подписью\n\n',
-);
-
-const children = [
-  spawn(serverBinary, [], {
-    cwd: root,
-    stdio: ['inherit', 'pipe', 'pipe'],
-  }),
-  spawn(
-    'npm',
-    ['run', 'dev', '--prefix', 'frontend'],
-    {
-      cwd: root,
-      stdio: ['inherit', 'pipe', 'pipe'],
-    },
-  ),
-];
-
-const names = [
-  'MorganCRM API',
-  'MorganCRM Web',
-];
-
-let stopping = false;
-
-for (const [index, child] of children.entries()) {
-  child.stdout?.on(
-    'data',
-    (chunk) =>
-      process.stdout.write(
-        `[${names[index]}] ${chunk}`,
-      ),
-  );
-
-  child.stderr?.on(
-    'data',
-    (chunk) =>
-      process.stderr.write(
-        `[${names[index]}] ${chunk}`,
-      ),
-  );
-
-  child.on('error', (error) => {
-    process.stderr.write(
-      `[${names[index]}] ${error.message}\n`,
-    );
-    stop(1);
+  const backendProcess = spawn(serverBinary, [], {
+    cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
-
-  child.on('exit', (code) => {
-    if (!stopping && code !== 0) {
-      stop(code ?? 1);
-    }
+  const frontendProcess = spawn('npm', ['run', 'dev', '--prefix', 'frontend', '--', '--port', String(frontendPort)], {
+    cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
-}
-
-console.log('MorganCRM Web: http://localhost:3000');
-console.log('Локальный API: http://127.0.0.1:8081');
-
-function stop(code = 0) {
-  if (stopping) return;
-
-  stopping = true;
-
-  for (const child of children) {
-    if (
-      child.exitCode === null &&
-      child.signalCode === null
-    ) {
-      child.kill('SIGTERM');
-    }
+  children.push(backendProcess, frontendProcess);
+  attachOutput(backendProcess, 'MorganCRM API');
+  attachOutput(frontendProcess, 'MorganCRM Web');
+  for (const [index, child] of children.entries()) {
+    const label = index === 0 ? 'MorganCRM API' : 'MorganCRM Web';
+    child.on('error', (error) => { process.stderr.write(`[${label}] ${error.message}\n`); stop(1); });
+    child.on('exit', (code, signal) => {
+      if (!stopping) {
+        process.stderr.write(`[${label}] завершился (${signal ?? code ?? 'unknown'}).\n`);
+        stop(code ?? 1);
+      }
+    });
   }
 
-  setTimeout(
-    () => process.exit(code),
-    1000,
-  ).unref();
+  writeState({
+    version: 1,
+    controllerPid: process.pid,
+    backendPid: backendProcess.pid,
+    frontendPid: frontendProcess.pid,
+    frontendPort,
+    startedAt: new Date().toISOString(),
+  });
+
+  while (true) {
+    const readyURL = await readyFrontendURL();
+    if (readyURL) {
+      process.stdout.write(`✅ MorganCRM Web: ${readyURL}\n`);
+      process.stdout.write(`✅ Локальный API: http://127.0.0.1:${backendPort}\n`);
+      openChrome(readyURL);
+      break;
+    }
+    if (!processIsRunning(backendProcess.pid) || !processIsRunning(frontendProcess.pid)) {
+      stop(1);
+      return;
+    }
+    await wait(250);
+  }
+
+  process.on('SIGINT', () => stop(0));
+  process.on('SIGTERM', () => stop(0));
 }
 
-process.on(
-  'SIGINT',
-  () => stop(0),
-);
+async function launch() {
+  const existingState = readState();
+  if (existingState?.controllerPid && processIsRunning(existingState.controllerPid)) {
+    while (processIsRunning(existingState.controllerPid)) {
+      const frontendURL = await readyFrontendURL();
+      if (frontendURL) {
+        openChrome(frontendURL);
+        return;
+      }
+      await wait(250);
+    }
+    throw new Error('Предыдущий запуск MorganCRM Web завершился с ошибкой.');
+  }
+  if (existingState) clearState();
 
-process.on(
-  'SIGTERM',
-  () => stop(0),
-);
+  mkdirSync(dirname(logPath), { recursive: true });
+  const logDescriptor = openSync(logPath, 'a');
+  const controller = spawn(process.execPath, [resolve(scriptDirectory, 'dev.mjs'), '--serve'], {
+    cwd: root,
+    detached: true,
+    stdio: ['ignore', logDescriptor, logDescriptor],
+  });
+  controller.unref();
+  closeSync(logDescriptor);
+
+  while (processIsRunning(controller.pid)) {
+    const frontendURL = await readyFrontendURL();
+    if (frontendURL) return;
+    await wait(250);
+  }
+  const reason = lastLogFailure();
+  throw new Error(`Backend или frontend завершился до готовности${reason ? `: ${reason}` : ''}. Подробнее: ~/Library/Logs/MorganCRMWeb-dev.log`);
+}
+
+/** The last line of this run that reads as a failure, so the dialog names it. */
+function lastLogFailure() {
+  try {
+    const lines = readFileSync(logPath, 'utf8').trimEnd().split('\n').slice(-60).reverse();
+    const line = lines.find((entry) => /ENOENT|❌|завершился|error|Error/.test(entry));
+    return line?.replace(/^\[[^\]]+\]\s*/, '').trim().slice(0, 180);
+  } catch {
+    return undefined;
+  }
+}
+
+if (command === '--stop') {
+  await stopFromState();
+} else if (command === '--status') {
+  await showStatus();
+} else if (command === '--launch') {
+  try { await launch(); } catch (error) {
+    process.stderr.write(`❌ ${error.message}\n`);
+    process.exitCode = 1;
+  }
+} else if (command === '--serve' || command === 'start') {
+  try { await serve(); } catch (error) {
+    process.stderr.write(`❌ ${error.message}\n`);
+    process.exitCode = 1;
+  }
+} else {
+  process.stderr.write('Использование: node scripts/dev.mjs [start|--launch|--status|--stop]\n');
+  process.exitCode = 1;
+}

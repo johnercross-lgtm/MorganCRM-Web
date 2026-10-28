@@ -54,6 +54,17 @@ struct CRMTaskRecord: Sendable, Equatable {
     var isCompleted: Bool
     var telegramChatID: Int64?
     var sortOrder: Int
+    /// The time of day in `dueDate` is meaningful (a deadline at 15:00),
+    /// not the noon placeholder of a date-only task.
+    var hasExplicitTime: Bool = false
+    var note: String = ""
+    var priority: CRMTaskPriority = .none
+    var createdAt: Date?
+    var completedAt: Date?
+}
+
+enum CRMTaskPriority: String, Codable, Sendable, CaseIterable {
+    case none, low, medium, high
 }
 
 /// A free-standing workday note shown in Focus. It is separate from a client
@@ -64,6 +75,15 @@ struct CRMFocusWorkspaceNote: Sendable, Equatable {
     var text: String
     var createdAt: Date
     var updatedAt: Date
+}
+
+/// A bookmark pinned to the Focus sidebar: a working link that has nothing to
+/// do with one client (a dashboard, a shared drive, a tracker).
+struct CRMFocusLink: Sendable, Equatable {
+    var id: String
+    var title: String
+    var url: String
+    var sortOrder: Int
 }
 
 /// The colours a status, tag, label or folder may carry. Same set as native

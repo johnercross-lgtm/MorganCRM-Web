@@ -5,7 +5,36 @@ export type Authorization = {
   error?: string;
   credentialsConfigured: boolean;
   accountName?: string;
+  /** The signed-in Telegram account, for recognising mentions of you. */
+  userID?: string;
+  username?: string;
 };
+
+/** One @-mention inside a message, in UTF-16 offsets — JavaScript's own string units. */
+export type Mention = { offset: number; length: number; userID?: string; username?: string };
+
+/** A person (or a public chat) a click should open. */
+export type PersonTarget = { userID?: string; username?: string; name?: string };
+
+/** A message where you were mentioned, for the Focus feed. */
+export type MentionFeedItem = {
+  id: string;
+  chatID: string;
+  chatTitle: string;
+  chatAvatarFileID?: string;
+  messageID: string;
+  senderUserID?: string;
+  senderName?: string;
+  text: string;
+  mentions: Mention[];
+  date: DateValue;
+  isUnread: boolean;
+  /** `mention` — named with @ or by name; `reply` — a reply to your message. */
+  kind: 'mention' | 'reply';
+};
+
+/** A mention typed into the composer for someone without a @username. */
+export type ComposerMention = { offset: number; length: number; userID: string };
 
 export type DateValue = string | number;
 
@@ -137,6 +166,19 @@ export type Media = {
   height?: number;
   duration?: number;
   waveform?: number[];
+  /** Bytes Telegram expects the file to have, when it says. */
+  size?: number;
+};
+
+/** Where one Telegram file stands on this machine, in TDLib's own numbers. */
+export type FileProgress = {
+  fileID: string;
+  /** 0 while Telegram has not said how big the file is. */
+  size: number;
+  downloadedSize: number;
+  isDownloading: boolean;
+  isDownloaded: boolean;
+  canBeDownloaded: boolean;
 };
 
 export type Reaction = { key: string; value?: string; count: number; isChosen: boolean };
@@ -153,7 +195,12 @@ export type Message = {
   replyToChatID?: string;
   replyQuote?: string;
   senderID?: string;
+  /** Present only when the sender is a person, so their name can open a private chat. */
+  senderUserID?: string;
   senderName?: string;
+  mentions?: Mention[];
+  /** You are mentioned in this message. */
+  mentionsMe?: boolean;
   media?: Media;
   mediaAlbumID?: string;
   reactions: Reaction[];
@@ -178,6 +225,8 @@ export type MessagePage = {
   newestID?: string;
 };
 
+export type CRMTaskPriority = 'none' | 'low' | 'medium' | 'high';
+
 export type CRMTask = {
   id: string;
   title: string;
@@ -185,6 +234,30 @@ export type CRMTask = {
   isCompleted: boolean;
   chatID?: string;
   chatTitle?: string;
+  /** `dueDate` carries a real time of day, not the noon of a date-only task. */
+  hasExplicitTime?: boolean;
+  note?: string;
+  priority?: CRMTaskPriority;
+  createdAt?: DateValue;
+  completedAt?: DateValue;
+};
+
+/** What the task panel sends to create or change a task. */
+export type CRMTaskInput = {
+  title?: string;
+  /** ISO 8601 (no milliseconds) — Unix numbers are rejected by the backend. */
+  dueDate?: string;
+  clearDueDate?: boolean;
+  hasExplicitTime?: boolean;
+  note?: string;
+  priority?: CRMTaskPriority;
+};
+
+export type FocusNextAction = {
+  chatID: string;
+  chatTitle: string;
+  text: string;
+  dueAt?: DateValue;
 };
 
 export type ClientAccess = {
@@ -207,6 +280,8 @@ export type ClientAccessInput = {
 
 export type UsefulLink = { id: string; title: string; url: string };
 export type UsefulLinkInput = { title?: string; url?: string };
+/** A working bookmark pinned to the Focus sidebar, not tied to a client. */
+export type FocusLink = { id: string; title: string; url: string };
 
 export type ChatContext = {
   chat: Chat;
@@ -267,6 +342,7 @@ export type FocusData = {
   todayTasks: CRMTask[];
   openTasks: CRMTask[];
   scheduledMessages: FocusScheduledMessage[];
+  nextActions?: FocusNextAction[];
 };
 
 export type ServerEvent = {
@@ -280,6 +356,10 @@ export type ServerEvent = {
   unreadCount?: number;
   details?: ChatDetails;
   actor?: string;
+  /** Download state of one file, for `media.progress`. */
+  file?: FileProgress;
+  /** A new mention of you, for `mention.created`. */
+  mention?: MentionFeedItem;
 };
 
 export type SystemSnapshot = {

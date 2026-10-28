@@ -612,7 +612,8 @@ describe('composer', () => {
     const field = screen.getByLabelText('Сообщение');
     await userEvent.type(field, 'Привет');
     await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
-    expect(props.onSend).toHaveBeenCalledWith('Привет', undefined, undefined);
+    // The fourth argument is the name-mentions to send; plain text carries none.
+    expect(props.onSend).toHaveBeenCalledWith('Привет', undefined, undefined, []);
     await waitFor(() => expect(field).toHaveValue(''));
   });
 

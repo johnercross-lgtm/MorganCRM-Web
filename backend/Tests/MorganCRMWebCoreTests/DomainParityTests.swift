@@ -88,6 +88,37 @@ final class DomainParityTests: XCTestCase {
         XCTAssertEqual(mapped.sendingState, .sent)
     }
 
+    func testMessageMappingFlattensRichMessageParagraphsAndLists() throws {
+        let raw: [String: Any] = [
+            "@type": "message",
+            "id": 582,
+            "chat_id": 72,
+            "date": 1_800_000_001,
+            "is_outgoing": false,
+            "content": [
+                "@type": "messageRichMessage",
+                "message": [
+                    "@type": "richMessage",
+                    "blocks": [
+                        ["@type": "pageBlockParagraph", "text": ["@type": "richTextPlain", "text": "Привіт"]],
+                        [
+                            "@type": "pageBlockList",
+                            "items": [[
+                                "@type": "pageBlockListItem",
+                                "label": "•",
+                                "blocks": [["@type": "pageBlockParagraph", "text": ["@type": "richTextBold", "text": ["@type": "richTextPlain", "text": "Перевірили"]]]]
+                            ]]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let mapped = try XCTUnwrap(TelegramMessage.fromMessageObject(raw))
+        XCTAssertEqual(mapped.text, "Привіт\n\n•\nПеревірили")
+        XCTAssertTrue(mapped.entities.isEmpty)
+    }
+
     func testCRMVisibilityDefaultsAndMyChatBotRuleMatchNativeSemantics() {
         XCTAssertEqual(TelegramChatKind.privateChat.defaultVisibility, .undecided)
         XCTAssertEqual(TelegramChatKind.channel.defaultVisibility, .excluded)

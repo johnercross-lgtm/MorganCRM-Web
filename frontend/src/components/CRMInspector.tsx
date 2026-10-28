@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import {
-  Bookmark, CalendarDays, CalendarClock, Check, ChevronDown, ChevronUp, CircleSlash, Flag, Folder, Hash, Pencil,
-  Pin, PinOff, Plus, Trash2, Undo2, X,
+  Bookmark, CalendarClock, ChevronDown, ChevronRight, CircleSlash, Flag, Folder, Hash, ListTodo, Pencil,
+  Pin, PinOff, Sparkles, Undo2, X,
 } from 'lucide-react';
 import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
@@ -11,17 +11,19 @@ import type { CatalogActions } from './WorkspaceSidebar';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { ClientResources } from './ClientResources';
 import { ChatAvatar } from './ChatAvatar';
+import { ClientTasksPanel } from './ClientTasksPanel';
 import {
-  chatFolders, dateInputToSeconds, dateInputValue, folderTree, formatDueDate,
-  isOverdue, lookup, PRIORITY_TITLES, statusChoices, statusOf, vocabularyTitle, VISIBILITY_TITLES,
+  chatFolders, folderTree, formatDueDate, formatTaskDue, isTaskOverdue,
+  lookup, PRIORITY_TITLES, statusChoices, statusOf, vocabularyTitle, VISIBILITY_TITLES,
 } from '@/lib/crm';
-import type { Chat, ChatContext, CRMPriority, CRMTask, CRMVocabulary } from '@/lib/types';
+import type { Chat, ChatContext, CRMPriority, CRMTask, CRMTaskInput, CRMVocabulary } from '@/lib/types';
 
 type Props = {
   context?: ChatContext;
   actions: ChatActions;
   catalogActions: CatalogActions;
-  onAddTask: (title: string) => Promise<void>;
+  onAddTask: (input: CRMTaskInput & { title: string }) => Promise<void>;
+  onUpdateTask: (task: CRMTask, input: CRMTaskInput) => Promise<void>;
   onToggleTask: (task: CRMTask) => Promise<void>;
   onDeleteTask: (task: CRMTask) => Promise<void>;
   chatChoices: Chat[];
@@ -33,35 +35,37 @@ type Props = {
 /**
  * The client card.
  *
- * Default is a clean read view: every value is shown as it stands, and an edit
- * control appears where the value is, not in a mode the whole panel has to be
- * switched into.
+ * The compact card keeps what is needed in every conversation (status, folder,
+ * priority, labels, tasks, a meeting). "Показать всё" unfolds the rest with a
+ * height transition instead of switching the panel into another layout.
  */
 export function CRMInspector({
-  context, actions, catalogActions, onAddTask, onToggleTask, onDeleteTask,
+  context, actions, catalogActions, onAddTask, onUpdateTask, onToggleTask, onDeleteTask,
   chatChoices, primaryMeetURL, onSendMeeting, onSaveMeetingLink,
 }: Props) {
   const chat = context?.chat;
   const [note, setNote] = useState('');
-  const [nextAction, setNextAction] = useState('');
-  const [taskTitle, setTaskTitle] = useState('');
   const [saveState, setSaveState] = useState('');
-  const [editingDueDate, setEditingDueDate] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  // Details mount on first unfold and then stay, so collapsing can animate.
+  const [detailsMounted, setDetailsMounted] = useState(false);
   const [meetingOpen, setMeetingOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
 
   useEffect(() => {
     setNote(chat?.note ?? '');
-    setNextAction(chat?.nextAction ?? '');
-    setTaskTitle('');
-    setEditingDueDate(false);
+  }, [chat?.id, chat?.note]);
+
+  useEffect(() => {
     setExpanded(false);
-  }, [chat?.id, chat?.note, chat?.nextAction]);
+    setDetailsMounted(false);
+    setTasksOpen(false);
+  }, [chat?.id]);
 
   if (!context || !chat) {
     return (
-      <aside className="crm-inspector inspector-empty">
-        <div className="inspector-empty-icon"><Folder size={20} /></div>
+      <aside className="cc-theme client-card client-card-empty">
+        <div className="cc-empty-icon"><Folder size={20} /></div>
         <strong>Карточка клиента</strong>
         <p>Выберите диалог, чтобы увидеть статус, папки, заметки и задачи.</p>
       </aside>
@@ -69,7 +73,8 @@ export function CRMInspector({
   }
 
   const { catalog, tasks } = context;
-  const save = async (patch: Record<string, unknown>) => {
+  /** Rejects on failure, for callers that show their own error. */
+  const persist = async (patch: Record<string, unknown>) => {
     setSaveState('Сохраняю…');
     try {
       await actions.patch(chat.id, patch);
@@ -77,350 +82,342 @@ export function CRMInspector({
       window.setTimeout(() => setSaveState(''), 1_600);
     } catch (error) {
       setSaveState(error instanceof Error ? error.message : 'Не удалось сохранить');
+      throw error;
     }
   };
+  /** Fire-and-forget: the failure is already shown in the save state line. */
+  const save = (patch: Record<string, unknown>) => persist(patch).catch(() => undefined);
 
   const status = statusOf(chat, catalog.statuses);
   const folders = chatFolders(chat, catalog.folders);
   const tags = lookup(catalog.tags, chat.tagIDs);
   const labels = lookup(catalog.labels, chat.labelIDs);
   const openTasks = tasks.filter((task) => !task.isCompleted);
+  const overdueTasks = openTasks.filter((task) => isTaskOverdue(task));
+  const nextTask = [...openTasks]
+    .filter((task) => task.dueDate)
+    .sort((left, right) => String(left.dueDate).localeCompare(String(right.dueDate)))[0];
+  const nextAction = chat.nextAction?.trim();
+  const nextActionOverdue = isTaskOverdue({ dueDate: chat.nextActionDueAt, isCompleted: false });
+
+  const toggleExpanded = () => {
+    setDetailsMounted(true);
+    setExpanded((current) => !current);
+  };
 
   return (
-    <aside className={`crm-inspector ${expanded ? 'expanded' : 'compact'}`}>
-      <div className="inspector-topline">
-        <ChatAvatar id={chat.id} title={chat.title} fileID={chat.avatarFileID} />
-        <div>
-          <small>КАРТОЧКА КЛИЕНТА</small>
-          <strong>{chat.title}</strong>
-          {chat.username && <a className="inspector-handle" href={`https://t.me/${chat.username}`} target="_blank" rel="noreferrer">@{chat.username}</a>}
-        </div>
-      </div>
+    <aside className={`cc-theme client-card ${expanded ? 'expanded' : ''}`} aria-label="Карточка клиента">
+      <div className="cc-scroll">
+        <section className="cc-section">
+          <h3 className="cc-heading">Основное</h3>
+          <div className="cc-rows">
+            <Row label="Папка">
+              <div className="cc-chip-line">
+                <PickerButton
+                  label={folders[0]?.title ?? 'Без папки'}
+                  tone={folders[0]?.color}
+                  icon={<Folder size={12} />}
+                  render={(close) => (
+                    <div className="menu-panel">
+                      <MenuHeading>Основная папка</MenuHeading>
+                      <MenuItem label="Без папки" icon={<CircleSlash size={13} />} onClick={() => { void save({ clearProject: true }); close(); }} />
+                      {folderTree(catalog.folders, new Set()).map(({ folder, depth }) => (
+                        <MenuItem
+                          key={folder.id}
+                          label={`${'  '.repeat(depth)}${folder.title}`}
+                          icon={<Folder size={13} className={chat.projectID === folder.id ? 'chosen-icon' : ''} />}
+                          onClick={() => { void save({ projectID: folder.id }); close(); }}
+                        />
+                      ))}
+                      <MenuSeparator />
+                      {folders[0] && <InlineTextForm
+                        initialValue={folders[0].title}
+                        placeholder="Переименовать папку"
+                        submitLabel="Сохранить"
+                        autoFocus={false}
+                        onSubmit={(title) => { void catalogActions.updateFolder(folders[0]!.id, { title }); close(); }}
+                      />}
+                      <InlineTextForm
+                        placeholder="Новая папка"
+                        submitLabel="Создать"
+                        autoFocus={false}
+                        onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
+                          const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                          if (created) void save({ projectID: created.id });
+                          close();
+                        })}
+                      />
+                    </div>
+                  )}
+                />
+                {folders.slice(1).map((folder) => (
+                  <span key={folder.id} className={`cc-chip tone-${folder.color}`}>
+                    <span>{folder.title}</span>
+                    <button type="button" aria-label={`Убрать из «${folder.title}»`}
+                      onClick={() => void save({ additionalProjectIDs: chat.additionalProjectIDs.filter((id) => id !== folder.id) })}>
+                      <X size={10} />
+                    </button>
+                  </span>
+                ))}
+                <PickerButton
+                  compact
+                  label="+"
+                  hint="Добавить папку"
+                  render={(close) => (
+                    <div className="menu-panel">
+                      <MenuHeading>Добавить в папку</MenuHeading>
+                      {folderTree(catalog.folders, new Set())
+                        .filter(({ folder }) => folder.id !== chat.projectID && !chat.additionalProjectIDs.includes(folder.id))
+                        .map(({ folder, depth }) => (
+                          <MenuItem
+                            key={folder.id}
+                            label={`${'  '.repeat(depth)}${folder.title}`}
+                            icon={<Folder size={13} />}
+                            onClick={() => { void save({ additionalProjectIDs: [...chat.additionalProjectIDs, folder.id] }); close(); }}
+                          />
+                        ))}
+                      <MenuSeparator />
+                      <InlineTextForm
+                        placeholder="Новая папка"
+                        submitLabel="Создать"
+                        autoFocus={false}
+                        onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
+                          const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                          if (created) void save({ additionalProjectIDs: [...chat.additionalProjectIDs, created.id] });
+                          close();
+                        })}
+                      />
+                    </div>
+                  )}
+                />
+              </div>
+            </Row>
 
-      <div className="inspector-scroll">
-        <div className={`visibility-bar ${chat.visibility}`}>
-          <span>{VISIBILITY_TITLES[chat.visibility]}</span>
-          {chat.visibilitySource === 'automatic' && <em title="Определено по названию чата (правило MyChatBot)">по правилу</em>}
-          {chat.visibility === 'included' ? (
-            <button type="button" onClick={() => void actions.setVisibility([chat.id], 'excluded')}>
-              <CircleSlash size={12} /> Убрать
-            </button>
-          ) : (
-            <button type="button" onClick={() => void actions.setVisibility([chat.id], 'included')}>
-              <Undo2 size={12} /> В CRM
-            </button>
-          )}
-        </div>
-
-        <Section title="Основное">
-          <Row label="Статус">
-            <PickerButton
-              label={status?.title ?? 'Без статуса'}
-              tone={status?.color}
-              render={(close) => (
-                <div className="menu-panel">
-                  <MenuHeading>Статус</MenuHeading>
-                  {statusChoices(chat, catalog).map((option) => (
-                    <MenuItem
-                      key={option.id}
-                      label={option.title}
-                      icon={<span className={`dot tone-${option.color} ${option.id === chat.statusID ? 'chosen' : ''}`} />}
-                      onClick={() => { void save({ statusID: option.id }); close(); }}
-                    />
-                  ))}
-                  <MenuSeparator />
-                  {status && <InlineTextForm
-                    initialValue={status.title}
-                    placeholder="Переименовать статус"
-                    submitLabel="Сохранить"
-                    autoFocus={false}
-                    onSubmit={(title) => { void catalogActions.updateStatus(status.id, { title }); close(); }}
-                  />}
-                  <InlineTextForm
-                    placeholder="Новый статус"
-                    submitLabel="Создать"
-                    autoFocus={false}
-                    onSubmit={(title) => void catalogActions.createStatus(title).then((next) => {
-                      const created = next.statuses.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
-                      if (created) void save({ statusID: created.id });
-                      close();
-                    })}
-                  />
-                </div>
-              )}
-            />
-          </Row>
-
-          <Row label="Приоритет">
-            <PickerButton
-              label={PRIORITY_TITLES[chat.priority]}
-              icon={<Flag size={11} className={`priority-${chat.priority}`} />}
-              render={(close) => (
-                <div className="menu-panel">
-                  <MenuHeading>Приоритет</MenuHeading>
-                  {(Object.keys(PRIORITY_TITLES) as CRMPriority[]).map((priority) => (
-                    <MenuItem
-                      key={priority}
-                      label={PRIORITY_TITLES[priority]}
-                      icon={<Flag size={13} className={chat.priority === priority ? 'chosen-icon' : ''} />}
-                      onClick={() => { void save({ priority }); close(); }}
-                    />
-                  ))}
-                </div>
-              )}
-            />
-          </Row>
-
-          <Row label="Папка">
-            <div className="chip-line">
+            <Row label="Статус">
               <PickerButton
-                label={folders[0]?.title ?? 'Без папки'}
-                tone={folders[0]?.color}
-                icon={<Folder size={11} />}
+                label={status?.title ?? 'Без статуса'}
+                tone={status?.color}
+                dot={Boolean(status)}
                 render={(close) => (
                   <div className="menu-panel">
-                    <MenuHeading>Основная папка</MenuHeading>
-                    <MenuItem label="Без папки" icon={<CircleSlash size={13} />} onClick={() => { void save({ clearProject: true }); close(); }} />
-                    {folderTree(catalog.folders, new Set()).map(({ folder, depth }) => (
+                    <MenuHeading>Статус</MenuHeading>
+                    {statusChoices(chat, catalog).map((option) => (
                       <MenuItem
-                        key={folder.id}
-                        label={`${'  '.repeat(depth)}${folder.title}`}
-                        icon={<Folder size={13} className={chat.projectID === folder.id ? 'chosen-icon' : ''} />}
-                        onClick={() => { void save({ projectID: folder.id }); close(); }}
+                        key={option.id}
+                        label={option.title}
+                        icon={<span className={`dot tone-${option.color} ${option.id === chat.statusID ? 'chosen' : ''}`} />}
+                        onClick={() => { void save({ statusID: option.id }); close(); }}
                       />
                     ))}
                     <MenuSeparator />
-                    {folders[0] && <InlineTextForm
-                      initialValue={folders[0].title}
-                      placeholder="Переименовать папку"
+                    {status && <InlineTextForm
+                      initialValue={status.title}
+                      placeholder="Переименовать статус"
                       submitLabel="Сохранить"
                       autoFocus={false}
-                      onSubmit={(title) => { void catalogActions.updateFolder(folders[0]!.id, { title }); close(); }}
+                      onSubmit={(title) => { void catalogActions.updateStatus(status.id, { title }); close(); }}
                     />}
                     <InlineTextForm
-                      placeholder="Новая папка"
+                      placeholder="Новый статус"
                       submitLabel="Создать"
                       autoFocus={false}
-                      onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
-                        const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
-                        if (created) void save({ projectID: created.id });
+                      onSubmit={(title) => void catalogActions.createStatus(title).then((next) => {
+                        const created = next.statuses.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                        if (created) void save({ statusID: created.id });
                         close();
                       })}
                     />
                   </div>
                 )}
               />
-              {folders.slice(1).map((folder) => (
-                <span key={folder.id} className={`chip tone-${folder.color}`}>
-                  {folder.title}
-                  <button type="button" aria-label={`Убрать из «${folder.title}»`}
-                    onClick={() => void save({ additionalProjectIDs: chat.additionalProjectIDs.filter((id) => id !== folder.id) })}>
-                    <X size={9} />
-                  </button>
-                </span>
-              ))}
+            </Row>
+
+            <Row label="Приоритет">
               <PickerButton
-                compact
-                label="+"
-                hint="Добавить папку"
+                label={PRIORITY_TITLES[chat.priority]}
+                icon={<Flag size={12} className={`priority-${chat.priority}`} />}
                 render={(close) => (
                   <div className="menu-panel">
-                    <MenuHeading>Добавить в папку</MenuHeading>
-                    {folderTree(catalog.folders, new Set())
-                      .filter(({ folder }) => folder.id !== chat.projectID && !chat.additionalProjectIDs.includes(folder.id))
-                      .map(({ folder, depth }) => (
-                        <MenuItem
-                          key={folder.id}
-                          label={`${'  '.repeat(depth)}${folder.title}`}
-                          icon={<Folder size={13} />}
-                          onClick={() => { void save({ additionalProjectIDs: [...chat.additionalProjectIDs, folder.id] }); close(); }}
-                        />
-                      ))}
-                    <MenuSeparator />
-                    <InlineTextForm
-                      placeholder="Новая папка"
-                      submitLabel="Создать"
-                      autoFocus={false}
-                      onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
-                        const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
-                        if (created) void save({ additionalProjectIDs: [...chat.additionalProjectIDs, created.id] });
-                        close();
-                      })}
-                    />
+                    <MenuHeading>Приоритет</MenuHeading>
+                    {(Object.keys(PRIORITY_TITLES) as CRMPriority[]).map((priority) => (
+                      <MenuItem
+                        key={priority}
+                        label={PRIORITY_TITLES[priority]}
+                        icon={<Flag size={13} className={chat.priority === priority ? 'chosen-icon' : ''} />}
+                        onClick={() => { void save({ priority }); close(); }}
+                      />
+                    ))}
                   </div>
                 )}
               />
-            </div>
-          </Row>
+            </Row>
 
-          <Row label="Ярлыки">
-            <VocabularyLine
-              icon={<Bookmark size={10} />}
-              assigned={labels}
-              all={catalog.labels}
-              onChange={(ids) => void save({ labelIDs: ids })}
-              emptyHint="Добавить ярлык"
-              onCreate={(title) => catalogActions.createVocabulary('labels', title)}
-              onRename={(id, title) => catalogActions.updateVocabulary('labels', id, { title })}
-            />
-          </Row>
+            <Row label="Ярлыки">
+              <VocabularyLine
+                icon={<Bookmark size={10} />}
+                assigned={labels}
+                all={catalog.labels}
+                onChange={(ids) => void save({ labelIDs: ids })}
+                emptyHint="Добавить ярлык"
+                onCreate={(title) => catalogActions.createVocabulary('labels', title)}
+                onRename={(id, title) => catalogActions.updateVocabulary('labels', id, { title })}
+              />
+            </Row>
 
-          <Row label="Метки">
-            <VocabularyLine
-              icon={<Hash size={10} />}
-              assigned={tags}
-              all={catalog.tags}
-              onChange={(ids) => void save({ tagIDs: ids })}
-              emptyHint="Добавить метку"
-              prefix="#"
-              onCreate={(title) => catalogActions.createVocabulary('tags', title)}
-              onRename={(id, title) => catalogActions.updateVocabulary('tags', id, { title })}
-            />
-          </Row>
+            <Row label="Метки">
+              <VocabularyLine
+                icon={<Hash size={10} />}
+                assigned={tags}
+                all={catalog.tags}
+                onChange={(ids) => void save({ tagIDs: ids })}
+                emptyHint="Добавить метку"
+                prefix="#"
+                onCreate={(title) => catalogActions.createVocabulary('tags', title)}
+                onRename={(id, title) => catalogActions.updateVocabulary('tags', id, { title })}
+              />
+            </Row>
+          </div>
+        </section>
 
-          <Row label="В Фокусе" className="inspector-secondary-row">
-            <button
-              type="button"
-              className={`toggle ${chat.isFocusPinned ? 'on' : ''}`}
-              aria-pressed={chat.isFocusPinned}
-              aria-label="Закрепить чат в Фокусе"
-              onClick={() => void save({ isFocusPinned: !chat.isFocusPinned })}
-            ><span /></button>
-          </Row>
+        <button
+          type="button"
+          className={`cc-tasks-button ${overdueTasks.length || nextActionOverdue ? 'alert' : ''}`}
+          onClick={() => setTasksOpen(true)}
+          aria-haspopup="dialog"
+        >
+          <span className="cc-tasks-button-icon"><ListTodo size={16} /></span>
+          <span className="cc-tasks-button-copy">
+            <strong>
+              Задачи
+              {openTasks.length > 0 && <em>{openTasks.length}</em>}
+              {overdueTasks.length > 0 && <em className="alert">{overdueTasks.length} просроч.</em>}
+            </strong>
+            {nextAction ? (
+              <small className={nextActionOverdue ? 'overdue' : ''}>
+                <Sparkles size={11} />
+                <span>{nextAction}</span>
+                {chat.nextActionDueAt && <b>· {formatDueDate(chat.nextActionDueAt)}</b>}
+              </small>
+            ) : nextTask ? (
+              <small><span>{nextTask.title}</span><b>· {formatTaskDue(nextTask)}</b></small>
+            ) : (
+              <small>{openTasks.length ? 'Без сроков' : 'Планируйте дела и дедлайны клиента'}</small>
+            )}
+          </span>
+          <ChevronRight size={15} className="cc-tasks-button-chevron" />
+        </button>
 
-          <Row label="Архив CRM" className="inspector-secondary-row">
-            <button
-              type="button"
-              className={`toggle ${chat.isArchived ? 'on' : ''}`}
-              aria-pressed={chat.isArchived}
-              aria-label="Архив MorganCRM"
-              onClick={() => void save({ isArchived: !chat.isArchived })}
-            ><span /></button>
-          </Row>
-        </Section>
-
-        <button type="button" className="meeting-invite-trigger" onClick={() => setMeetingOpen(true)}>
+        <button type="button" className="cc-secondary-button" onClick={() => setMeetingOpen(true)}>
           <CalendarClock size={15} /> Пригласить на встречу
         </button>
 
         <button
           type="button"
-          className="inspector-expand"
+          className="cc-expand"
           aria-expanded={expanded}
-          onClick={() => setExpanded((current) => !current)}
+          aria-controls="cc-details"
+          onClick={toggleExpanded}
         >
-          {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-          {expanded ? 'Свернуть карточку' : 'Показать всё'}
+          <ChevronDown size={15} className="cc-expand-chevron" />
+          <span>{expanded ? 'Свернуть карточку' : 'Показать всё'}</span>
         </button>
 
-        <Section title="Следующее действие">
-          <EditableText
-            value={nextAction}
-            onChange={setNextAction}
-            onSave={(value) => value !== chat.nextAction && void save({ nextAction: value })}
-            placeholder="Добавить следующее действие"
-            rows={2}
-          />
-          <div className="due-row">
-            <CalendarDays size={13} />
-            {editingDueDate ? <input
-              autoFocus
-              type="date"
-              value={dateInputValue(chat.nextActionDueAt)}
-              aria-label="Срок следующего действия"
-              onBlur={() => setEditingDueDate(false)}
-              onChange={(event) => {
-                const seconds = dateInputToSeconds(event.target.value);
-                void save(seconds ? { nextActionDueAt: seconds } : { clearNextActionDueAt: true });
-                setEditingDueDate(false);
-              }}
-            /> : <button type="button" className="inspector-read-button due-date" onClick={() => setEditingDueDate(true)}>
-              {chat.nextActionDueAt ? <span className={isOverdue(chat.nextActionDueAt) ? 'overdue' : ''}>{formatDueDate(chat.nextActionDueAt)}</span> : 'Добавить срок'}
-              <Pencil size={10} />
-            </button>}
-            {chat.nextActionDueAt && !editingDueDate && (
-              <button type="button" className="ghost-icon" aria-label="Убрать срок" onClick={() => void save({ clearNextActionDueAt: true })}>
-                <X size={12} />
-              </button>
+        <div id="cc-details" className="cc-details" inert={!expanded}>
+          <div className="cc-details-inner">
+            {detailsMounted && (
+              <>
+                <div className="cc-identity">
+                  <ChatAvatar id={chat.id} title={chat.title} fileID={chat.avatarFileID} />
+                  <div>
+                    <strong>{chat.title}</strong>
+                    {chat.username && <a href={`https://t.me/${chat.username}`} target="_blank" rel="noreferrer">@{chat.username}</a>}
+                  </div>
+                  <span className={`cc-visibility ${chat.visibility}`}>
+                    {VISIBILITY_TITLES[chat.visibility]}
+                    {chat.visibilitySource === 'automatic' && <em title="Определено по названию чата (правило MyChatBot)"> · по правилу</em>}
+                  </span>
+                </div>
+
+                <section className="cc-section">
+                  <div className="cc-rows">
+                    <Row label="В Фокусе">
+                      <Switch on={chat.isFocusPinned} label="Закрепить чат в Фокусе" onToggle={() => void save({ isFocusPinned: !chat.isFocusPinned })} />
+                    </Row>
+                    <Row label="Архив CRM">
+                      <Switch on={chat.isArchived} label="Архив MorganCRM" onToggle={() => void save({ isArchived: !chat.isArchived })} />
+                    </Row>
+                    <Row label="В CRM">
+                      {chat.visibility === 'included' ? (
+                        <button type="button" className="cc-pill" onClick={() => void actions.setVisibility([chat.id], 'excluded')}>
+                          <CircleSlash size={12} /> Убрать из CRM
+                        </button>
+                      ) : (
+                        <button type="button" className="cc-pill" onClick={() => void actions.setVisibility([chat.id], 'included')}>
+                          <Undo2 size={12} /> Вернуть в CRM
+                        </button>
+                      )}
+                    </Row>
+                  </div>
+                </section>
+
+                <section className="cc-section">
+                  <div className="cc-heading-row">
+                    <h3 className="cc-heading">Заметка</h3>
+                    <button
+                      type="button"
+                      className={`cc-tag-button ${chat.isNoteFocusPinned ? 'on' : ''}`}
+                      disabled={!note.trim()}
+                      title={chat.isNoteFocusPinned ? 'Убрать заметку из Фокуса' : 'Показывать заметку в Фокусе'}
+                      onClick={() => void save({ isNoteFocusPinned: !chat.isNoteFocusPinned })}
+                    >
+                      {chat.isNoteFocusPinned ? <PinOff size={12} /> : <Pin size={12} />}
+                      {chat.isNoteFocusPinned ? 'В Фокусе' : 'В Фокус'}
+                    </button>
+                  </div>
+                  <EditableText
+                    value={note}
+                    onChange={setNote}
+                    onSave={(value) => value !== chat.note && void save({ note: value })}
+                    placeholder="Добавить заметку"
+                    rows={4}
+                    note
+                  />
+                </section>
+
+                <section className="cc-section">
+                  <h3 className="cc-heading">Тариф</h3>
+                  <div className="cc-tariff">
+                    <EditableText label="Название" value={chat.tariffName ?? ''} onSave={(value) => void save({ tariffName: value })} placeholder="—" />
+                    <EditableText label="Цена" value={chat.tariffPrice ?? ''} onSave={(value) => void save({ tariffPrice: value })} placeholder="—" />
+                    <EditableText label="Период" value={chat.tariffPeriod ?? ''} onSave={(value) => void save({ tariffPeriod: value })} placeholder="—" />
+                  </div>
+                </section>
+
+                <ClientResources chatID={chat.id} />
+
+                {chat.detectedProjectName && (
+                  <p className="cc-footnote">Рабочий чат MyChatBot · проект «{chat.detectedProjectName}»</p>
+                )}
+              </>
             )}
           </div>
-        </Section>
-
-        <Section
-          title="Заметка"
-          action={
-            <button
-              type="button"
-              className={`pin-button ${chat.isNoteFocusPinned ? 'on' : ''}`}
-              disabled={!note.trim()}
-              title={chat.isNoteFocusPinned ? 'Убрать заметку из Фокуса' : 'Показывать заметку в Фокусе'}
-              onClick={() => void save({ isNoteFocusPinned: !chat.isNoteFocusPinned })}
-            >
-              {chat.isNoteFocusPinned ? <PinOff size={12} /> : <Pin size={12} />}
-              {chat.isNoteFocusPinned ? 'В Фокусе' : 'В Фокус'}
-            </button>
-          }
-        >
-          <EditableText
-            value={note}
-            onChange={setNote}
-            onSave={(value) => value !== chat.note && void save({ note: value })}
-            placeholder="Добавить заметку"
-            rows={4}
-            note
-          />
-        </Section>
-
-        <Section title="Тариф">
-          <div className="tariff-grid">
-            <EditableText value={chat.tariffName ?? ''} onSave={(value) => void save({ tariffName: value })} placeholder="Название" />
-            <EditableText value={chat.tariffPrice ?? ''} onSave={(value) => void save({ tariffPrice: value })} placeholder="Цена" />
-            <EditableText value={chat.tariffPeriod ?? ''} onSave={(value) => void save({ tariffPeriod: value })} placeholder="Период" />
-          </div>
-        </Section>
-
-        <Section title="Задачи" action={<span className="task-total">{openTasks.length}</span>}>
-          <div className="inspector-tasks">
-            {tasks.length === 0 && <p className="muted-line">Задач нет</p>}
-            {tasks.map((task) => (
-              <div key={task.id} className={`inspector-task ${task.isCompleted ? 'done' : ''}`}>
-                <button type="button" className="task-check" aria-label="Выполнено" onClick={() => void onToggleTask(task)}>
-                  {task.isCompleted && <Check size={11} />}
-                </button>
-                <span className="task-title">{task.title}</span>
-                {task.dueDate && (
-                  <time className={isOverdue(task.dueDate) && !task.isCompleted ? 'overdue' : ''}>{formatDueDate(task.dueDate)}</time>
-                )}
-                <button type="button" className="ghost-icon" aria-label="Удалить задачу" onClick={() => void onDeleteTask(task)}>
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-          <form
-            className="task-add-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!taskTitle.trim()) return;
-              void onAddTask(taskTitle.trim());
-              setTaskTitle('');
-            }}
-          >
-            <input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="Новая задача" aria-label="Новая задача" />
-            <button type="submit" aria-label="Создать задачу"><Plus size={14} /></button>
-          </form>
-        </Section>
-
-        {expanded && <ClientResources chatID={chat.id} />}
-
-        {chat.detectedProjectName && (
-          <p className="inspector-footnote">
-            Рабочий чат MyChatBot · проект «{chat.detectedProjectName}»
-          </p>
-        )}
+        </div>
       </div>
 
-      <div className="inspector-save-state" aria-live="polite">{saveState}</div>
+      <div className="cc-save-state" aria-live="polite">{saveState}</div>
+
+      {tasksOpen && (
+        <ClientTasksPanel
+          chat={chat}
+          tasks={tasks}
+          onClose={() => setTasksOpen(false)}
+          onCreate={onAddTask}
+          onUpdate={onUpdateTask}
+          onToggle={onToggleTask}
+          onDelete={onDeleteTask}
+          onSaveNextAction={persist}
+        />
+      )}
       {meetingOpen && (
         <MeetingInviteDialog
           initialChat={chat}
@@ -435,27 +432,26 @@ export function CRMInspector({
   );
 }
 
-function Section({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <section className="inspector-section">
-      <div className="inspector-section-heading"><span>{title}</span>{action}</div>
-      {children}
-    </section>
+    <div className="cc-row">
+      <span className="cc-row-label">{label}</span>
+      <div className="cc-row-value">{children}</div>
+    </div>
   );
 }
 
-function Row({ label, children, className = '' }: { label: string; children: React.ReactNode; className?: string }) {
+function Switch({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
   return (
-    <div className={`inspector-row ${className}`}>
-      <span className="inspector-row-label">{label}</span>
-      <div className="inspector-row-value">{children}</div>
-    </div>
+    <button type="button" role="switch" className={`cc-switch ${on ? 'on' : ''}`} aria-checked={on} aria-label={label} onClick={onToggle}>
+      <span />
+    </button>
   );
 }
 
 /** A CRM field stays quiet until the person decides to change it. */
 function EditableText({
-  value, onChange, onSave, placeholder, rows = 1, note = false,
+  value, onChange, onSave, placeholder, rows = 1, note = false, label,
 }: {
   value: string;
   onChange?: (value: string) => void;
@@ -463,6 +459,7 @@ function EditableText({
   placeholder: string;
   rows?: number;
   note?: boolean;
+  label?: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -479,52 +476,49 @@ function EditableText({
     }
   };
 
+  const caption = label && <small className="cc-field-label">{label}</small>;
+
   if (!editing) {
     return (
-      <button type="button" className={`inspector-read-button ${note ? 'note' : ''}`} onClick={() => setEditing(true)}>
-        <span>{value || placeholder}</span>
-        <Pencil size={10} />
+      <button
+        type="button"
+        className={`cc-field ${note ? 'note' : ''} ${value ? '' : 'empty'}`}
+        onClick={() => setEditing(true)}
+        aria-label={label ? `${label}: ${value || 'не указано'}` : undefined}
+      >
+        {caption}
+        <span className="cc-field-value">{value || placeholder}</span>
+        <Pencil size={11} className="cc-field-pencil" />
       </button>
     );
   }
 
-  return rows > 1 ? (
-    <textarea
-      autoFocus
-      className={`inspector-textarea ${note ? 'note' : ''}`}
-      value={draft}
-      rows={rows}
-      placeholder={placeholder}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={finish}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') { setDraft(value); setEditing(false); }
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.blur();
-      }}
-    />
-  ) : (
-    <input
-      autoFocus
-      className="inspector-inline-input"
-      value={draft}
-      placeholder={placeholder}
-      aria-label={placeholder}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={finish}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur();
-        if (event.key === 'Escape') { setDraft(value); setEditing(false); }
-      }}
-    />
+  const keys = (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (event.key === 'Escape') { setDraft(value); setEditing(false); }
+    if (event.key === 'Enter' && (rows === 1 || event.metaKey || event.ctrlKey)) event.currentTarget.blur();
+  };
+
+  return (
+    <div className={`cc-field editing ${note ? 'note' : ''}`}>
+      {caption}
+      {rows > 1 ? (
+        <textarea autoFocus value={draft} rows={rows} placeholder={placeholder} aria-label={label ?? placeholder}
+          onChange={(event) => setDraft(event.target.value)} onBlur={finish} onKeyDown={keys} />
+      ) : (
+        <input autoFocus value={draft} placeholder={placeholder} aria-label={label ?? placeholder}
+          onChange={(event) => setDraft(event.target.value)} onBlur={finish} onKeyDown={keys} />
+      )}
+    </div>
   );
 }
 
 /** A value that reads as text until it is clicked, then offers its choices. */
-function PickerButton({ label, tone, icon, hint, compact = false, render }: {
+function PickerButton({ label, tone, icon, hint, dot = false, compact = false, render }: {
   label: string;
   tone?: string;
   icon?: React.ReactNode;
   hint?: string;
+  dot?: boolean;
   compact?: boolean;
   render: (close: () => void) => React.ReactNode;
 }) {
@@ -533,14 +527,16 @@ function PickerButton({ label, tone, icon, hint, compact = false, render }: {
     <>
       <button
         type="button"
-        className={`value-button ${compact ? 'compact' : ''} ${tone ? `tone-${tone}` : ''}`}
+        className={`cc-pill ${compact ? 'compact' : ''} ${compact && label.length > 1 ? 'wide' : ''} ${tone ? `tone-${tone} toned` : ''}`}
         title={hint ?? label}
         aria-label={hint ?? label}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(menu.at)}
         onClick={(event) => menu.openBelow(event.currentTarget)}
       >
+        {dot && <span className="dot" />}
         {icon}
-        <span>{label}</span>
-        {!compact && <Pencil size={10} className="value-pencil" />}
+        <span className="cc-pill-label">{label}</span>
       </button>
       {menu.at && <FloatingPanel at={menu.at} onClose={menu.close}>{render(menu.close)}</FloatingPanel>}
     </>
@@ -559,12 +555,12 @@ function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '',
 }) {
   const assignedIDs = assigned.map((entry) => entry.id);
   return (
-    <div className="chip-line">
+    <div className="cc-chip-line">
       {assigned.map((entry) => (
-        <span key={entry.id} className={`chip tone-${entry.color}`}>
-          {icon}{prefix}{vocabularyTitle(entry.title)}
+        <span key={entry.id} className={`cc-chip tone-${entry.color}`}>
+          {icon}<span>{prefix}{vocabularyTitle(entry.title)}</span>
           <button type="button" aria-label={`Убрать «${entry.title}»`} onClick={() => onChange(assignedIDs.filter((id) => id !== entry.id))}>
-            <X size={9} />
+            <X size={10} />
           </button>
         </span>
       ))}

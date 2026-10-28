@@ -1,11 +1,13 @@
 'use client';
 
 import { useState } from 'react';
-import { Bookmark, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
+import { AtSign, Bookmark, ExternalLink, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
 import { ChatMenu, type ChatActions } from './ChatMenu';
 import { FloatingPanel, useAnchoredMenu } from './ui/Menu';
 import { ChatAvatar } from './ChatAvatar';
 import { api } from '@/lib/api';
+import { loadChatParticipants, requestMention } from '@/lib/participants';
+import { usePeople } from '@/lib/people-context';
 import {
   chatFolders, CHAT_KIND_TITLES, lookup, PRIORITY_TITLES, presenceText, statusOf, vocabularyTitle,
 } from '@/lib/crm';
@@ -27,6 +29,7 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
 }) {
   const menu = useAnchoredMenu();
   const participantsMenu = useAnchoredMenu();
+  const people = usePeople();
   const scheduledMenu = useAnchoredMenu();
 
   const [participants, setParticipants] = useState<ChatParticipant[]>([]);
@@ -52,7 +55,7 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
   const openParticipants = (target: HTMLButtonElement) => {
     setParticipantsState('Загружаю участников…');
     participantsMenu.openBelow(target);
-    void api.participants(chat.id).then((items) => {
+    void loadChatParticipants(chat.id).then((items) => {
       setParticipants(items);
       setParticipantsState(items.length ? '' : 'Telegram не вернул список участников.');
     }).catch((error) => setParticipantsState(error instanceof Error ? error.message : 'Не удалось загрузить участников.'));
@@ -330,19 +333,49 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
           <div className="participants-panel">
             <strong>Участники</strong>
             {participantsState && <p>{participantsState}</p>}
-            {participants.map((participant) => (
-              participant.username ? (
-                <a key={participant.id} href={`https://t.me/${participant.username}`} target="_blank" rel="noreferrer">
-                  <ChatAvatar id={participant.id} title={participant.name} fileID={participant.avatarFileID} />
-                  <span><b>{participant.name}</b><small>@{participant.username}{participant.isBot ? ' · бот' : ''}</small></span>
-                </a>
-              ) : (
+            {participants.map((participant) => {
+              const isMe = participant.id === people.me?.userID;
+              return (
                 <div key={participant.id} className="participant-row">
-                  <ChatAvatar id={participant.id} title={participant.name} fileID={participant.avatarFileID} />
-                  <span><b>{participant.name}</b><small>{participant.isBot ? 'Бот' : 'Telegram не открыл контакт'}</small></span>
+                  <button
+                    type="button"
+                    className="participant-open"
+                    disabled={isMe}
+                    title={isMe ? 'Это вы' : 'Открыть личный чат'}
+                    onClick={() => { participantsMenu.close(); void people.openPerson({ userID: participant.id, name: participant.name }); }}
+                  >
+                    <ChatAvatar id={participant.id} title={participant.name} fileID={participant.avatarFileID} />
+                    <span>
+                      <b>{participant.name}{isMe ? ' · вы' : ''}</b>
+                      <small>{participant.username ? `@${participant.username}` : 'без @username'}{participant.isBot ? ' · бот' : ''}</small>
+                    </span>
+                  </button>
+                  {!isMe && (
+                    <span className="participant-actions">
+                      <button
+                        type="button"
+                        title="Упомянуть в сообщении"
+                        aria-label={`Упомянуть ${participant.name}`}
+                        onClick={() => { participantsMenu.close(); requestMention(chat.id, participant); }}
+                      >
+                        <AtSign size={14} />
+                      </button>
+                      {participant.username && (
+                        <a
+                          href={`https://t.me/${participant.username}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Открыть профиль в Telegram"
+                          aria-label={`Профиль ${participant.name} в Telegram`}
+                        >
+                          <ExternalLink size={13} />
+                        </a>
+                      )}
+                    </span>
+                  )}
                 </div>
-              )
-            ))}
+              );
+            })}
           </div>
         </FloatingPanel>
       )}

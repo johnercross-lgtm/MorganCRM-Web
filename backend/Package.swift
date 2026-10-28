@@ -14,7 +14,10 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.0.0"),
-        .package(url: "https://github.com/hummingbird-project/hummingbird-websocket.git", from: "2.0.0")
+        .package(url: "https://github.com/hummingbird-project/hummingbird-websocket.git", from: "2.0.0"),
+        // Already resolved through Hummingbird; named directly so the server can
+        // close its WebSockets on shutdown instead of waiting on them forever.
+        .package(url: "https://github.com/swift-server/swift-service-lifecycle", from: "2.12.0")
     ],
     targets: [
         .systemLibrary(name: "CTDLib", path: "Sources/CTDLib"),
@@ -24,6 +27,7 @@ let package = Package(
             dependencies: [
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "HummingbirdWebSocket", package: "hummingbird-websocket"),
+                .product(name: "ServiceLifecycle", package: "swift-service-lifecycle"),
                 "CTDLib",
                 "CSQLite"
             ],
