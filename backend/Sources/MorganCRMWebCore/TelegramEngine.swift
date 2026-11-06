@@ -2349,9 +2349,15 @@ actor TelegramEngine {
     /// `updateDeleteMessages`, so a refused delete leaves the history intact
     /// instead of hiding a message that is still there.
     func deleteMessage(chatID: Int64, messageID: Int64, revoke: Bool) async throws {
+        try await deleteMessages(chatID: chatID, messageIDs: [messageID], revoke: revoke)
+    }
+
+    /// One TDLib call for a whole selection, so it disappears at once.
+    func deleteMessages(chatID: Int64, messageIDs: [Int64], revoke: Bool) async throws {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        guard messageIDs.isEmpty == false else { return }
         _ = try await requestThrowing([
-            "@type": "deleteMessages", "chat_id": chatID, "message_ids": [messageID], "revoke": revoke
+            "@type": "deleteMessages", "chat_id": chatID, "message_ids": messageIDs, "revoke": revoke
         ])
     }
 

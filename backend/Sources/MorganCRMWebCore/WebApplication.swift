@@ -301,6 +301,17 @@ public enum WebApplication {
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
+        router.post("/api/chats/{chatID}/messages/delete") { request, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: DeleteMessagesInput.self, context: context)
+            let messageIDs = input.messageIDs.compactMap(Int64.init)
+            guard messageIDs.count == input.messageIDs.count, !messageIDs.isEmpty else {
+                throw HTTPError(.badRequest, message: "Некорректные сообщения для удаления.")
+            }
+            do { try await telegram.deleteMessages(chatID: chatID, messageIDs: messageIDs, revoke: input.revoke ?? false) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
         router.post("/api/chats/{chatID}/messages/forward") { request, context async throws -> HealthDTO in
             let chatID = try requireChatID(context)
             let input = try await request.decode(as: ForwardMessagesInput.self, context: context)

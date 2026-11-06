@@ -5,7 +5,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import dynamic from 'next/dynamic';
 import { EmojiStyle, Theme, type EmojiClickData } from 'emoji-picker-react';
 import {
-  ArrowDown, ArrowUp, CalendarClock, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
+  ArrowDown, ArrowUp, CalendarClock, Check, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
   Mic, MoreHorizontal, Pause, Pencil, Pin, Play, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
 } from 'lucide-react';
 import { ChatAvatar } from './ChatAvatar';
@@ -24,6 +24,12 @@ import type { ChatActions } from './ChatMenu';
 import { api } from '@/lib/api';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
 import { chatsLabel, ForwardDialog } from './ForwardDialog';
+import {
+  appendToNote, DeleteMessagesDialog, isSelectable, messagesCount, SelectionToolbar, selectionRange, selectionText, TaskFromMessagesDialog,
+} from './MessageSelection';
+
+/** The timeline the user last touched; selection shortcuts belong to it alone. */
+let activeTimeline: symbol | undefined;
 import { groupMediaAlbums } from '@/lib/album-layout';
 import { isNearBottom, offsetAfterPrepend, rememberViewport, viewportFor } from '@/lib/timeline-behavior';
 import type {
@@ -76,6 +82,7 @@ export function MessageTimeline(props: Props) {
   const messages = page?.messages ?? [];
   const entries = useMemo(() => groupMediaAlbums(messages), [messages]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const prependRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
   const newerRequestRef = useRef(false);
   const quickOpenUserInteracted = useRef(false);
@@ -100,7 +107,13 @@ export function MessageTimeline(props: Props) {
   const [selectedIDs, setSelectedIDs] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<{ url: string; name: string }>();
   const [forwardDraft, setForwardDraft] = useState<Message[]>();
-  const [forwardNotice, setForwardNotice] = useState<{ text: string; chatID?: string; chatTitle?: string }>();
+  const [notice, setNotice] = useState<{ text: string; action?: { label: string; run: () => void } }>();
+  const [deleteDraft, setDeleteDraft] = useState<Message[]>();
+  const [taskDraft, setTaskDraft] = useState<Message[]>();
+  const selectionAnchor = useRef<string | undefined>(undefined);
+  const dragSelect = useRef<{ anchor: string; adding: boolean; base: Set<string> } | undefined>(undefined);
+  const timelineToken = useRef(Symbol('timeline'));
+  const selecting = selectedIDs.size > 0;
 
   ensureOpen.current = props.onEnsureOpen;
   onPage.current = props.onPage;
@@ -120,6 +133,7 @@ export function MessageTimeline(props: Props) {
   useEffect(() => {
     ensureOpen.current(chatID);
     setSelectedIDs(new Set());
+    selectionAnchor.current = undefined;
     setPreview(undefined);
     setReply(undefined);
     draftReplyRestoredForChat.current = undefined;
@@ -160,25 +174,117 @@ export function MessageTimeline(props: Props) {
     page,
   ]);
 
-  const toggleSelected = useCallback((messageID: string) => {
+  /** Toggles a message (an album as a whole); every ID ends in the same state. */
+  const toggleSelected = useCallback((ids: string[]) => {
     setSelectedIDs((current) => {
       const next = new Set(current);
-      next.has(messageID) ? next.delete(messageID) : next.add(messageID);
+      const on = !ids.every((id) => current.has(id));
+      for (const id of ids) on ? next.add(id) : next.delete(id);
       return next;
     });
+    selectionAnchor.current = ids[0];
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIDs(new Set());
+    selectionAnchor.current = undefined;
+  }, []);
+
+  /** Selected messages in timeline order. */
+  const selectedMessages = useMemo(
+    () => messages.filter((message) => selectedIDs.has(message.id) && isSelectable(message)),
+    [messages, selectedIDs],
+  );
+  const selectableCount = useMemo(() => messages.filter(isSelectable).length, [messages]);
+
+  /**
+   * A press on a message while selecting (or on its check circle): toggles
+   * it, Shift extends from the last one, and dragging over more messages
+   * selects (or clears) the whole run.
+   */
+  const pressSelect = useCallback((ids: string[], shift: boolean) => {
+    const target = ids[0];
+    if (shift && selectionAnchor.current) {
+      const range = selectionRange(messages, selectionAnchor.current, ids.at(-1)!);
+      setSelectedIDs((current) => new Set([...current, ...range, ...ids]));
+      return;
+    }
+    const adding = !ids.every((id) => selectedIDs.has(id));
+    dragSelect.current = { anchor: target, adding, base: new Set(selectedIDs) };
+    toggleSelected(ids);
+  }, [messages, selectedIDs, toggleSelected]);
+
+  const enterSelect = useCallback((ids: string[]) => {
+    const drag = dragSelect.current;
+    if (!drag) return;
+    const range = new Set([...selectionRange(messages, drag.anchor, ids.at(-1)!), ...selectionRange(messages, drag.anchor, ids[0])]);
+    const next = new Set(drag.base);
+    for (const id of range) drag.adding ? next.add(id) : next.delete(id);
+    setSelectedIDs(next);
+  }, [messages]);
+
+  useEffect(() => {
+    const token = timelineToken.current;
+    return () => { if (activeTimeline === token) activeTimeline = undefined; };
+  }, []);
+
+  useEffect(() => {
+    const stop = () => { dragSelect.current = undefined; };
+    window.addEventListener('mouseup', stop);
+    window.addEventListener('blur', stop);
+    return () => { window.removeEventListener('mouseup', stop); window.removeEventListener('blur', stop); };
   }, []);
 
   const copySelected = useCallback(async () => {
-    const text = messages.filter((message) => selectedIDs.has(message.id)).map((message) => {
-      const body = message.text || message.media?.name || '';
-      if (!body) return '';
-      const sender = message.senderName || (message.isOutgoing ? 'Вы' : chat.title);
-      return `${sender} · ${formatDateTime(message.date)}\n${body}`;
-    }).filter(Boolean).join('\n\n');
+    const text = selectionText(selectedMessages, chat.title);
     if (!text) return;
-    try { await navigator.clipboard.writeText(text); setComposerError('Скопировано в буфер обмена.'); }
-    catch { setComposerError('Браузер не дал доступ к буферу обмена.'); }
-  }, [chat.title, messages, selectedIDs]);
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice({ text: `Скопировано: ${messagesCount(selectedMessages.length)}` });
+    } catch { setComposerError('Браузер не дал доступ к буферу обмена.'); }
+  }, [chat.title, selectedMessages]);
+
+  const downloadSelected = useCallback(() => {
+    const files = selectedMessages.filter((message) => message.media?.fileID);
+    files.forEach((message, index) => {
+      // Spaced out: browsers drop a burst of simultaneous downloads.
+      window.setTimeout(() => {
+        const link = document.createElement('a');
+        link.href = api.mediaURL(message.media!.fileID!);
+        link.download = message.media!.name || `telegram-${message.id}`;
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }, index * 350);
+    });
+    if (files.length) setNotice({ text: `Скачиваю ${files.length === 1 ? 'файл' : `${files.length} файла(ов)`}` });
+  }, [selectedMessages]);
+
+  const noteSelected = useCallback(async () => {
+    if (!selectedMessages.length) return;
+    try {
+      await props.chatActions.patch(chatID, { note: appendToNote(chat.note ?? '', selectedMessages, chat.title) });
+      clearSelection();
+      setNotice({ text: `Добавлено в заметку клиента: ${messagesCount(selectedMessages.length)}` });
+    } catch (error) {
+      setComposerError(error instanceof Error ? error.message : 'Не удалось сохранить заметку.');
+    }
+  }, [chat.note, chat.title, chatID, clearSelection, props.chatActions, selectedMessages]);
+
+  const replyToSelected = useCallback(() => {
+    const [only] = selectedMessages;
+    if (!only) return;
+    setReply(only);
+    clearSelection();
+    requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+  }, [clearSelection, selectedMessages]);
+
+  /** Delete for one message (its album) or for the selection it belongs to. */
+  const deleteFrom = useCallback((message: Message, members?: Message[]) => {
+    if (selectedIDs.has(message.id)) setDeleteDraft(selectedMessages);
+    else setDeleteDraft(members?.length ? members : [message]);
+  }, [selectedIDs, selectedMessages]);
 
   /** Opens the forward dialog for these messages, in the order they were written. */
   const openForward = useCallback((ids: Iterable<string>) => {
@@ -194,10 +300,41 @@ export function MessageTimeline(props: Props) {
   }, [openForward, selectedIDs]);
 
   useEffect(() => {
-    if (!forwardNotice) return undefined;
-    const timer = window.setTimeout(() => setForwardNotice(undefined), 7000);
+    if (!notice) return undefined;
+    const timer = window.setTimeout(() => setNotice(undefined), 7000);
     return () => window.clearTimeout(timer);
-  }, [forwardNotice]);
+  }, [notice]);
+
+  // Selection shortcuts, only in the timeline last touched and never while typing.
+  const dialogOpen = Boolean(forwardDraft || deleteDraft || taskDraft);
+  useEffect(() => {
+    if (!selecting || dialogOpen) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (activeTimeline && activeTimeline !== timelineToken.current) return;
+      const typing = (event.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable="true"]');
+      const meta = event.metaKey || event.ctrlKey;
+      if (event.key === 'Escape') {
+        // Before the quick chat's own Esc, which would close it.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        clearSelection();
+        return;
+      }
+      if (typing) return;
+      if (meta && event.code === 'KeyA') {
+        event.preventDefault();
+        setSelectedIDs(new Set(messages.filter(isSelectable).map((message) => message.id)));
+      } else if (meta && event.code === 'KeyC' && !window.getSelection()?.toString()) {
+        event.preventDefault();
+        void copySelected();
+      } else if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault();
+        setDeleteDraft(selectedMessages);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [clearSelection, copySelected, dialogOpen, messages, selectedMessages, selecting]);
 
   useLayoutEffect(() => {
     if (!messages.length || !scrollRef.current) return;
@@ -494,23 +631,6 @@ export function MessageTimeline(props: Props) {
     }
   };
 
-  const confirmDelete = async (message: Message) => {
-    const caps = capabilities[message.id];
-    if (!caps || (!caps.canBeDeletedForSelf && !caps.canBeDeletedForAll)) return;
-    const forAll = caps.canBeDeletedForAll
-      && window.confirm('Удалить сообщение у всех участников?\n\nОтмена оставит выбор «удалить только у меня».');
-    if (!forAll && !caps.canBeDeletedForSelf) {
-      if (!window.confirm('Удалить сообщение у всех?')) return;
-    } else if (!forAll && !window.confirm('Удалить сообщение только у себя?')) {
-      return;
-    }
-    try {
-      await api.deleteMessage(chatID, message.id, forAll || !caps.canBeDeletedForSelf);
-    } catch (error) {
-      setComposerError(error instanceof Error ? error.message : 'Telegram не принял удаление.');
-    }
-  };
-
   const pinMessage = async (message: Message) => {
     try { await api.pinMessage(chatID, message.id); setComposerError('Сообщение закреплено.'); }
     catch (error) { setComposerError(error instanceof Error ? error.message : 'Telegram не принял закрепление.'); }
@@ -527,7 +647,13 @@ export function MessageTimeline(props: Props) {
     : -1;
 
   return (
-    <section className="chat-workspace">
+    <section
+      className="chat-workspace"
+      ref={sectionRef}
+      onPointerDownCapture={() => { activeTimeline = timelineToken.current; }}
+      onMouseDownCapture={() => { activeTimeline = timelineToken.current; }}
+      onFocusCapture={() => { activeTimeline = timelineToken.current; }}
+    >
       <ConversationHeader
         chat={chat}
         catalog={props.catalog}
@@ -538,7 +664,7 @@ export function MessageTimeline(props: Props) {
         onMinimize={props.onMinimize}
       />
 
-      <div className="timeline-shell">
+      <div className={`timeline-shell ${selecting ? 'selecting' : ''}`}>
         <div
           className="timeline-scroll"
           ref={scrollRef}
@@ -593,7 +719,10 @@ export function MessageTimeline(props: Props) {
                       isGroupChat={chat.kind === 'basicGroup' || chat.kind === 'supergroup'}
                       capabilities={capabilities[message.id]}
                       availableReactions={availableReactionsByChatID[chatID]?.[message.id] ?? []}
-                      isSelected={selectedIDs.has(message.id)}
+                      isSelected={entry.members.every((member) => selectedIDs.has(member.id))}
+                      selecting={selecting}
+                      onSelectPress={(shift) => pressSelect(entry.members.map((member) => member.id), shift)}
+                      onSelectEnter={() => enterSelect(entry.members.map((member) => member.id))}
                       isEditing={editing?.id === message.id}
                       onReply={() => setReply(message)}
                       onOpenQuoted={() => void openQuoted(message.replyToMessageID)}
@@ -603,10 +732,10 @@ export function MessageTimeline(props: Props) {
                       onStartEdit={() => setEditing(message)}
                       onCancelEdit={() => setEditing(undefined)}
                       onSubmitEdit={(text) => void submitEdit(message, text)}
-                      onDelete={() => void confirmDelete(message)}
+                      onDelete={() => deleteFrom(message, entry.members)}
                       onRetry={() => void props.onRetry(message.id)}
                       onPin={() => void pinMessage(message)}
-                      onToggleSelect={() => toggleSelected(message.id)}
+                      onToggleSelect={() => toggleSelected(entry.members.map((member) => member.id))}
                       onForward={() => forwardFrom(message, entry.members)}
                       onPreview={(url, name) => setPreview({ url, name })}
                       resolveQuoted={(id) => messages.find((item) => item.id === id)}
@@ -629,13 +758,21 @@ export function MessageTimeline(props: Props) {
             </div>
           )}
         </div>
-        {selectedIDs.size > 0 && (
-          <div className="message-selection-bar" role="status">
-            <CheckSquare size={15} /><span>Выбрано: {selectedIDs.size}</span>
-            <button type="button" onClick={() => void copySelected()}><Copy size={14} />Копировать</button>
-            <button type="button" onClick={() => openForward(selectedIDs)}><Forward size={14} />Переслать</button>
-            <button type="button" onClick={() => setSelectedIDs(new Set())}>Снять выделение</button>
-          </div>
+        {selecting && (
+          <SelectionToolbar
+            selected={selectedMessages}
+            canSelectMore={selectedMessages.length < selectableCount}
+            onClear={clearSelection}
+            onSelectAll={() => setSelectedIDs(new Set(messages.filter(isSelectable).map((message) => message.id)))}
+            onReply={replyToSelected}
+            onCopy={() => void copySelected()}
+            onForward={() => openForward(selectedIDs)}
+            onDownload={downloadSelected}
+            onTask={() => setTaskDraft(selectedMessages)}
+            onNote={() => void noteSelected()}
+            onPin={() => { const [only] = selectedMessages; if (only) { void pinMessage(only); clearSelection(); } }}
+            onDelete={() => setDeleteDraft(selectedMessages)}
+          />
         )}
         {messages.length > 0 && (
           <button className="jump-bottom" aria-label="Перейти в конец диалога" title="Перейти в конец диалога" onClick={() => { virtualizer.scrollToIndex(entries.length - 1, { align: 'end' }); setUnseenCount(0); }}>
@@ -650,15 +787,13 @@ export function MessageTimeline(props: Props) {
           />
         )}
         {preview && <MediaPreview url={preview.url} name={preview.name} onClose={() => setPreview(undefined)} />}
-        {forwardNotice && (
+        {notice && !selecting && (
           <div className="forward-notice" role="status">
-            <span>{forwardNotice.text}</span>
-            {forwardNotice.chatID && props.onOpenChat && (
-              <button type="button" onClick={() => { props.onOpenChat?.(forwardNotice.chatID!); setForwardNotice(undefined); }}>
-                Открыть чат
-              </button>
+            <span>{notice.text}</span>
+            {notice.action && (
+              <button type="button" onClick={() => { notice.action!.run(); setNotice(undefined); }}>{notice.action.label}</button>
             )}
-            <button type="button" className="forward-notice-close" aria-label="Скрыть" onClick={() => setForwardNotice(undefined)}><X size={13} /></button>
+            <button type="button" className="forward-notice-close" aria-label="Скрыть" onClick={() => setNotice(undefined)}><X size={13} /></button>
           </div>
         )}
       </div>
@@ -673,10 +808,39 @@ export function MessageTimeline(props: Props) {
             setForwardDraft(undefined);
             setSelectedIDs((current) => (forwarded.some((message) => current.has(message.id)) ? new Set() : current));
             const single = destinations.length === 1 ? destinations[0] : undefined;
-            setForwardNotice({
+            const open = props.onOpenChat;
+            setNotice({
               text: single ? `Переслано в «${single.title}»` : `Переслано в ${chatsLabel(destinations.length)}: ${destinations.map((item) => item.title).join(', ')}`,
-              chatID: single?.id,
+              action: single && open ? { label: 'Открыть чат', run: () => open(single.id) } : undefined,
             });
+          }}
+        />
+      )}
+      {deleteDraft && (
+        <DeleteMessagesDialog
+          chatID={chatID}
+          chatTitle={chat.title}
+          isGroup={chat.kind === 'basicGroup' || chat.kind === 'supergroup' || chat.kind === 'channel'}
+          messages={deleteDraft}
+          onClose={() => setDeleteDraft(undefined)}
+          onDeleted={(count) => {
+            const gone = new Set(deleteDraft.map((message) => message.id));
+            setDeleteDraft(undefined);
+            setSelectedIDs((current) => new Set([...current].filter((id) => !gone.has(id))));
+            setNotice({ text: `Удалено: ${messagesCount(count)}` });
+          }}
+        />
+      )}
+      {taskDraft && (
+        <TaskFromMessagesDialog
+          chatID={chatID}
+          chatTitle={chat.title}
+          messages={taskDraft}
+          onClose={() => setTaskDraft(undefined)}
+          onCreated={(task) => {
+            setTaskDraft(undefined);
+            clearSelection();
+            setNotice({ text: `Задача создана: ${task.title}` });
           }}
         />
       )}
@@ -734,6 +898,10 @@ function MessageRow(props: {
   onRetry: () => void;
   onPin: () => void;
   onToggleSelect: () => void;
+  selecting: boolean;
+  /** Press on the message while selecting, or on its check circle; `shift` extends the range. */
+  onSelectPress: (shift: boolean) => void;
+  onSelectEnter: () => void;
   onForward: () => void;
   onPreview: (url: string, name: string) => void;
   resolveQuoted: (id: string) => Message | undefined;
@@ -777,7 +945,36 @@ function MessageRow(props: {
       data-message-id={message.id}
       className={`message-row ${message.isOutgoing ? 'outgoing' : ''} ${failed ? 'failed' : ''} ${continues ? 'continues' : ''} ${props.isSelected ? 'selected' : ''} ${message.mentionsMe ? 'mentions-me' : ''}`}
       onContextMenu={openMenu}
+      onMouseDown={(event) => {
+        if (!props.selecting || event.button !== 0) return;
+        event.preventDefault();
+        props.onSelectPress(event.shiftKey);
+      }}
+      onMouseEnter={(event) => { if (event.buttons === 1) props.onSelectEnter(); }}
+      onClickCapture={(event) => {
+        // While selecting, a click selects: links, media and buttons inside wait.
+        if (!props.selecting) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
     >
+      {!message.isOptimistic && (
+        <button
+          type="button"
+          className={`message-select-check ${props.isSelected ? 'checked' : ''}`}
+          aria-label={props.isSelected ? 'Снять выделение' : 'Выделить сообщение'}
+          aria-pressed={props.isSelected}
+          title={props.selecting ? 'Shift — выделить диапазон, можно протянуть' : 'Выделить — затем можно протянуть по другим'}
+          onMouseDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            props.onSelectPress(event.shiftKey);
+          }}
+        >
+          {props.isSelected && <Check size={12} strokeWidth={3} />}
+        </button>
+      )}
       {!message.isOutgoing && (
         continues ? (
           <span className="message-avatar" aria-hidden />

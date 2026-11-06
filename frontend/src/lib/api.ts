@@ -140,6 +140,8 @@ export const api = {
     request<Message>(`/chats/${id(chatID)}/messages/${id(messageID)}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
   deleteMessage: (chatID: string, messageID: string, revoke: boolean) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}?revoke=${revoke}`, { method: 'DELETE' }),
+  deleteMessages: (chatID: string, messageIDs: string[], revoke: boolean) =>
+    request<{ status: string }>(`/chats/${id(chatID)}/messages/delete`, { method: 'POST', body: JSON.stringify({ messageIDs, revoke }) }),
   pinMessage: (chatID: string, messageID: string) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}/pin`, { method: 'POST' }),
   forwardMessages: (chatID: string, destinationChatID: string, messageIDs: string[], options: { comment?: string; hideAuthor?: boolean } = {}) =>

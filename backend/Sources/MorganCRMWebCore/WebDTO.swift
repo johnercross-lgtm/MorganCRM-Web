@@ -768,6 +768,12 @@ struct DeleteMessageInput: Decodable, Sendable {
     let revoke: Bool
 }
 
+struct DeleteMessagesInput: Decodable, Sendable {
+    let messageIDs: [String]
+    /// Also delete for the other participants.
+    var revoke: Bool?
+}
+
 struct ForwardMessagesInput: Decodable, Sendable {
     let destinationChatID: String
     let messageIDs: [String]
