@@ -97,9 +97,34 @@ function currentBackendBinary() {
     .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0] ?? null;
 }
 
+/**
+ * One toolchain for every build. `xcode-select` here points at the Command
+ * Line Tools, while tests need Xcode (XCTest); alternating the two throws the
+ * whole `.build` cache away, and every launch then recompiled SwiftNIO and
+ * Hummingbird from scratch for minutes. Prefer a full Xcode when there is one.
+ */
+function swiftEnvironment() {
+  if (process.env.DEVELOPER_DIR) return process.env;
+  const selected = spawnSync('xcode-select', ['-p'], { encoding: 'utf8' }).stdout?.trim() ?? '';
+  if (selected.includes('.app/')) return process.env;
+  const xcode = [
+    '/Volumes/KINGSTON/Apps/Xcode.app/Contents/Developer',
+    '/Applications/Xcode.app/Contents/Developer',
+  ].find((path) => existsSync(path));
+  return xcode ? { ...process.env, DEVELOPER_DIR: xcode } : process.env;
+}
+
+/** A banner in Notification Center, so a long build is not mistaken for a failed start. */
+function notify(message) {
+  const text = message.replace(/["\\]/g, '');
+  spawn('osascript', ['-e', `display notification "${text}" with title "Morgan CRM"`], { detached: true, stdio: 'ignore' }).unref();
+}
+
 function buildBackend() {
   process.stdout.write('\n🔨 Building MorganCRM backend…\n');
-  runSync('swift', ['build', '--package-path', backend, '--product', 'MorganCRMWebServer']);
+  const environment = swiftEnvironment();
+  if (environment.DEVELOPER_DIR) process.stdout.write(`🧰 Toolchain: ${environment.DEVELOPER_DIR}\n`);
+  runSync('swift', ['build', '--package-path', backend, '--product', 'MorganCRMWebServer'], { env: environment });
 
   const binary = currentBackendBinary();
   if (!binary) throw new Error('Swift build завершился без MorganCRMWebServer.');
@@ -269,6 +294,9 @@ async function serve() {
   const frontendURL = `http://localhost:${frontendPort}`;
 
   const rebuildRequired = backendNeedsBuild();
+  // Claim the launch before the (possibly long) build: a second click on the
+  // app then waits for this run instead of starting a parallel `swift build`.
+  writeState({ version: 1, controllerPid: process.pid, phase: rebuildRequired ? 'building' : 'starting', startedAt: new Date().toISOString() });
   const serverBinary = rebuildRequired ? buildBackend() : currentBackendBinary();
   if (!serverBinary) throw new Error('MorganCRMWebServer не найден.');
   if (rebuildRequired || !binaryHasValidSignature(serverBinary)) signBackend(serverBinary);
@@ -307,6 +335,7 @@ async function serve() {
   writeState({
     version: 1,
     controllerPid: process.pid,
+    phase: 'running',
     backendPid: backendProcess.pid,
     frontendPid: frontendProcess.pid,
     frontendPort,
@@ -335,6 +364,7 @@ async function serve() {
 async function launch() {
   const existingState = readState();
   if (existingState?.controllerPid && processIsRunning(existingState.controllerPid)) {
+    if (!(await readyFrontendURL())) notify('Уже запускается — подождите, откроется сам.');
     while (processIsRunning(existingState.controllerPid)) {
       const frontendURL = await readyFrontendURL();
       if (frontendURL) {
@@ -357,9 +387,14 @@ async function launch() {
   controller.unref();
   closeSync(logDescriptor);
 
+  let announcedBuild = false;
   while (processIsRunning(controller.pid)) {
     const frontendURL = await readyFrontendURL();
     if (frontendURL) return;
+    if (!announcedBuild && readState()?.phase === 'building') {
+      announcedBuild = true;
+      notify('Собираю backend после обновления — это 1–3 минуты. Окно откроется само.');
+    }
     await wait(250);
   }
   const reason = lastLogFailure();
