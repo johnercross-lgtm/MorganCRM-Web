@@ -262,7 +262,7 @@ actor TelegramEngine {
     }
 
     func sendText(chatID: Int64, text: String, replyTo: Int64?, scheduledFor: Date? = nil,
-                  mentions: [MentionInput] = []) async throws -> MessageDTO {
+                  mentions: [MentionInput] = [], clearDraft: Bool = true) async throws -> MessageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw EngineError.emptyMessage }
@@ -273,7 +273,7 @@ actor TelegramEngine {
                 "@type": "inputMessageText",
                 "text": ["@type": "formattedText", "text": text, "entities": Self.mentionEntities(mentions, in: text)],
                 "link_preview_options": NSNull(),
-                "clear_draft": true
+                "clear_draft": clearDraft
             ]
         ]
         if let replyTo {
@@ -2279,13 +2279,21 @@ actor TelegramEngine {
         ])
     }
 
-    func forwardMessages(chatID: Int64, destinationChatID: Int64, messageIDs: [Int64]) async throws {
+    /// Telegram's own forward. A comment goes first as a plain message, the
+    /// way the native apps send it, and leaves the destination's draft alone.
+    /// `sendCopy` hides the original author (Telegram's "без автора").
+    func forwardMessages(chatID: Int64, destinationChatID: Int64, messageIDs: [Int64],
+                         comment: String? = nil, sendCopy: Bool = false) async throws {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        if let comment, !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = try await sendText(chatID: destinationChatID, text: comment, replyTo: nil, clearDraft: false)
+        }
         _ = try await requestThrowing([
             "@type": "forwardMessages",
             "chat_id": destinationChatID,
             "from_chat_id": chatID,
-            "message_ids": messageIDs,
-            "send_copy": false,
+            "message_ids": messageIDs.sorted(),
+            "send_copy": sendCopy,
             "remove_caption": false,
             "only_preview": false,
         ])

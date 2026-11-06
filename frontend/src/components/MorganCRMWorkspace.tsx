@@ -957,6 +957,7 @@ export function MorganCRMWorkspace() {
             viewportMemory={viewportMemory.current}
             onClose={closeActiveChat}
             onMinimize={() => minimizeChat(activeChat.id)}
+            onOpenChat={(chatID) => openChat(chatID)}
           />
         ) : showFocus ? (
           <FocusDashboard

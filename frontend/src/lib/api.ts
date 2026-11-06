@@ -142,8 +142,8 @@ export const api = {
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}?revoke=${revoke}`, { method: 'DELETE' }),
   pinMessage: (chatID: string, messageID: string) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}/pin`, { method: 'POST' }),
-  forwardMessages: (chatID: string, destinationChatID: string, messageIDs: string[]) =>
-    request<{ status: string }>(`/chats/${id(chatID)}/messages/forward`, { method: 'POST', body: JSON.stringify({ destinationChatID, messageIDs }) }),
+  forwardMessages: (chatID: string, destinationChatID: string, messageIDs: string[], options: { comment?: string; hideAuthor?: boolean } = {}) =>
+    request<{ status: string }>(`/chats/${id(chatID)}/messages/forward`, { method: 'POST', body: JSON.stringify({ destinationChatID, messageIDs, ...options }) }),
   reaction: (chatID: string, messageID: string, emoji: string, isChosen: boolean) =>
     request(`/chats/${id(chatID)}/messages/${id(messageID)}/reactions`, { method: 'POST', body: JSON.stringify({ emoji, isChosen }) }),
 

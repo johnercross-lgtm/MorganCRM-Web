@@ -771,6 +771,10 @@ struct DeleteMessageInput: Decodable, Sendable {
 struct ForwardMessagesInput: Decodable, Sendable {
     let destinationChatID: String
     let messageIDs: [String]
+    /// Sent to the destination just before the forwarded messages.
+    var comment: String?
+    /// Forward without the "Переслано от" header.
+    var hideAuthor: Bool?
 }
 
 struct ReplyInput: Decodable, Sendable {

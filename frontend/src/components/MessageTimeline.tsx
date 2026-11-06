@@ -23,6 +23,7 @@ import { FloatingPanel, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } 
 import type { ChatActions } from './ChatMenu';
 import { api } from '@/lib/api';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
+import { chatsLabel, ForwardDialog } from './ForwardDialog';
 import { groupMediaAlbums } from '@/lib/album-layout';
 import { isNearBottom, offsetAfterPrepend, rememberViewport, viewportFor } from '@/lib/timeline-behavior';
 import type {
@@ -62,6 +63,8 @@ type Props = {
   settleScrollAfterOpen?: boolean;
   onMinimize?: () => void;
   onClose?: () => void;
+  /** Opens another chat, e.g. the one a message was just forwarded to. */
+  onOpenChat?: (chatID: string) => void;
 };
 
 /** What Telegram says may be done with one message. Asked, never assumed. */
@@ -96,8 +99,8 @@ export function MessageTimeline(props: Props) {
   const [availableReactionsByChatID, setAvailableReactionsByChatID] = useState<Record<string, Record<string, ReactionOption[]>>>({});
   const [selectedIDs, setSelectedIDs] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<{ url: string; name: string }>();
-  const [forwarding, setForwarding] = useState(false);
-  const [destinationChatID, setDestinationChatID] = useState('');
+  const [forwardDraft, setForwardDraft] = useState<Message[]>();
+  const [forwardNotice, setForwardNotice] = useState<{ text: string; chatID?: string; chatTitle?: string }>();
 
   ensureOpen.current = props.onEnsureOpen;
   onPage.current = props.onPage;
@@ -177,16 +180,24 @@ export function MessageTimeline(props: Props) {
     catch { setComposerError('Браузер не дал доступ к буферу обмена.'); }
   }, [chat.title, messages, selectedIDs]);
 
-  const forwardSelected = useCallback(async () => {
-    if (!destinationChatID || selectedIDs.size === 0) return;
-    try {
-      await api.forwardMessages(chatID, destinationChatID, [...selectedIDs]);
-      setComposerError('Сообщения пересланы.');
-      setSelectedIDs(new Set());
-      setForwarding(false);
-      setDestinationChatID('');
-    } catch (error) { setComposerError(error instanceof Error ? error.message : 'Telegram не принял пересылку.'); }
-  }, [chatID, destinationChatID, selectedIDs]);
+  /** Opens the forward dialog for these messages, in the order they were written. */
+  const openForward = useCallback((ids: Iterable<string>) => {
+    const wanted = new Set(ids);
+    const picked = messages.filter((message) => wanted.has(message.id) && !message.isOptimistic && !message.serviceText);
+    if (picked.length) setForwardDraft(picked);
+  }, [messages]);
+
+  /** A single message's own forward: the whole selection when it is part of one, its album otherwise. */
+  const forwardFrom = useCallback((message: Message, members?: Message[]) => {
+    if (selectedIDs.has(message.id)) openForward(selectedIDs);
+    else openForward(members?.length ? members.map((member) => member.id) : [message.id]);
+  }, [openForward, selectedIDs]);
+
+  useEffect(() => {
+    if (!forwardNotice) return undefined;
+    const timer = window.setTimeout(() => setForwardNotice(undefined), 7000);
+    return () => window.clearTimeout(timer);
+  }, [forwardNotice]);
 
   useLayoutEffect(() => {
     if (!messages.length || !scrollRef.current) return;
@@ -596,6 +607,7 @@ export function MessageTimeline(props: Props) {
                       onRetry={() => void props.onRetry(message.id)}
                       onPin={() => void pinMessage(message)}
                       onToggleSelect={() => toggleSelected(message.id)}
+                      onForward={() => forwardFrom(message, entry.members)}
                       onPreview={(url, name) => setPreview({ url, name })}
                       resolveQuoted={(id) => messages.find((item) => item.id === id)}
                     />
@@ -621,9 +633,8 @@ export function MessageTimeline(props: Props) {
           <div className="message-selection-bar" role="status">
             <CheckSquare size={15} /><span>Выбрано: {selectedIDs.size}</span>
             <button type="button" onClick={() => void copySelected()}><Copy size={14} />Копировать</button>
-            <button type="button" onClick={() => setForwarding((current) => !current)}><Forward size={14} />Переслать</button>
+            <button type="button" onClick={() => openForward(selectedIDs)}><Forward size={14} />Переслать</button>
             <button type="button" onClick={() => setSelectedIDs(new Set())}>Снять выделение</button>
-            {forwarding && <span className="forward-selector"><select value={destinationChatID} onChange={(event) => setDestinationChatID(event.target.value)} aria-label="Диалог для пересылки"><option value="">Выберите диалог</option>{(props.chatChoices ?? []).filter((item) => item.id !== chatID).map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select><button type="button" disabled={!destinationChatID} onClick={() => void forwardSelected()}>Отправить</button></span>}
           </div>
         )}
         {messages.length > 0 && (
@@ -639,7 +650,36 @@ export function MessageTimeline(props: Props) {
           />
         )}
         {preview && <MediaPreview url={preview.url} name={preview.name} onClose={() => setPreview(undefined)} />}
+        {forwardNotice && (
+          <div className="forward-notice" role="status">
+            <span>{forwardNotice.text}</span>
+            {forwardNotice.chatID && props.onOpenChat && (
+              <button type="button" onClick={() => { props.onOpenChat?.(forwardNotice.chatID!); setForwardNotice(undefined); }}>
+                Открыть чат
+              </button>
+            )}
+            <button type="button" className="forward-notice-close" aria-label="Скрыть" onClick={() => setForwardNotice(undefined)}><X size={13} /></button>
+          </div>
+        )}
       </div>
+      {forwardDraft && (
+        <ForwardDialog
+          sourceChat={chat}
+          messages={forwardDraft}
+          chatChoices={props.chatChoices ?? []}
+          onClose={() => setForwardDraft(undefined)}
+          onForwarded={(destinations) => {
+            const forwarded = forwardDraft;
+            setForwardDraft(undefined);
+            setSelectedIDs((current) => (forwarded.some((message) => current.has(message.id)) ? new Set() : current));
+            const single = destinations.length === 1 ? destinations[0] : undefined;
+            setForwardNotice({
+              text: single ? `Переслано в «${single.title}»` : `Переслано в ${chatsLabel(destinations.length)}: ${destinations.map((item) => item.title).join(', ')}`,
+              chatID: single?.id,
+            });
+          }}
+        />
+      )}
 
       <MessageComposer
         key={chat.id}
@@ -694,6 +734,7 @@ function MessageRow(props: {
   onRetry: () => void;
   onPin: () => void;
   onToggleSelect: () => void;
+  onForward: () => void;
   onPreview: (url: string, name: string) => void;
   resolveQuoted: (id: string) => Message | undefined;
 }) {
@@ -878,6 +919,11 @@ function MessageRow(props: {
                 </button>
               </>
             )}
+            {!message.serviceText && (
+              <button type="button" aria-label="Переслать" title="Переслать" onClick={props.onForward}>
+                <Forward size={14} />
+              </button>
+            )}
             <button type="button" aria-label="Ещё" title="Ещё" onClick={(event) => { props.onLoadCapabilities(); menu.openBelow(event.currentTarget); }}>
               <MoreHorizontal size={14} />
             </button>
@@ -914,7 +960,7 @@ function MessageRow(props: {
           <div className="menu-panel">
             <MenuItem label="Ответить" icon={<CornerUpLeft size={13} />} onClick={() => { props.onReply(); menu.close(); }} />
             <MenuItem label="Закрепить" icon={<Pin size={13} />} onClick={() => { props.onPin(); menu.close(); }} />
-            <MenuItem label="Переслать" icon={<Forward size={13} />} onClick={() => { props.onToggleSelect(); menu.close(); }} hint="Выберите сообщение, затем укажите диалог для пересылки." />
+            <MenuItem label="Переслать…" icon={<Forward size={13} />} onClick={() => { props.onForward(); menu.close(); }} />
             <MenuItem label={props.isSelected ? 'Снять выделение' : 'Выделить'} icon={<CheckSquare size={13} />} onClick={() => { props.onToggleSelect(); menu.close(); }} />
             {message.text && (
               <MenuItem

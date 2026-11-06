@@ -309,7 +309,9 @@ public enum WebApplication {
                   messageIDs.count == input.messageIDs.count, !messageIDs.isEmpty else {
                 throw HTTPError(.badRequest, message: "Некорректные сообщения для пересылки.")
             }
-            do { try await telegram.forwardMessages(chatID: chatID, destinationChatID: destinationChatID, messageIDs: messageIDs) }
+            do { try await telegram.forwardMessages(
+                chatID: chatID, destinationChatID: destinationChatID, messageIDs: messageIDs,
+                comment: input.comment, sendCopy: input.hideAuthor ?? false) }
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
