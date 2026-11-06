@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckSquare, ClipboardList, Copy, CornerUpLeft, Download, Forward, LoaderCircle, NotebookPen, Pin, Trash2, X,
+  CheckSquare, ClipboardList, Copy, CornerUpLeft, Download, FileDown, Forward, LoaderCircle, NotebookPen, Pin, Trash2, X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/crm';
@@ -75,6 +75,7 @@ type ToolbarProps = {
   onNote: () => void;
   onPin: () => void;
   onDelete: () => void;
+  onExport: () => void;
 };
 
 /** What can be done with the selection, one click each. */
@@ -98,6 +99,7 @@ export function SelectionToolbar(props: ToolbarProps) {
       {files > 0 && <ToolbarButton icon={<Download size={15} />} label={files > 1 ? `Скачать ${files}` : 'Скачать'} onClick={props.onDownload} />}
       <ToolbarButton icon={<ClipboardList size={15} />} label="В задачу" title="Создать задачу клиента из выбранного" onClick={props.onTask} />
       <ToolbarButton icon={<NotebookPen size={15} />} label="В заметку" title="Дописать в заметку клиента" onClick={props.onNote} />
+      <ToolbarButton icon={<FileDown size={15} />} label="Выгрузить" title="Выгрузить выбранное в файл — HTML, TXT, CSV или JSON" onClick={props.onExport} />
       {single && <ToolbarButton icon={<Pin size={15} />} label="Закрепить" onClick={props.onPin} />}
       <ToolbarButton icon={<Trash2 size={15} />} label="Удалить" title="Удалить (Delete)" onClick={props.onDelete} danger />
     </div>

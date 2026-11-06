@@ -142,6 +142,11 @@ export const api = {
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}?revoke=${revoke}`, { method: 'DELETE' }),
   deleteMessages: (chatID: string, messageIDs: string[], revoke: boolean) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/delete`, { method: 'POST', body: JSON.stringify({ messageIDs, revoke }) }),
+  startExport: (chatID: string, input: import('./types').ChatExportInput) =>
+    request<import('./types').ChatExportJob>(`/chats/${id(chatID)}/export`, { method: 'POST', body: JSON.stringify(input) }),
+  exportStatus: (exportID: string) => request<import('./types').ChatExportJob>(`/exports/${id(exportID)}`),
+  cancelExport: (exportID: string) => request<{ status: string }>(`/exports/${id(exportID)}`, { method: 'DELETE' }),
+  exportFileURL: (exportID: string) => `/api/exports/${id(exportID)}/file`,
   pinMessage: (chatID: string, messageID: string) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}/pin`, { method: 'POST' }),
   forwardMessages: (chatID: string, destinationChatID: string, messageIDs: string[], options: { comment?: string; hideAuthor?: boolean } = {}) =>

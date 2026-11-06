@@ -368,3 +368,32 @@ export type SystemSnapshot = {
   memoryTotal: number;
   thermalState: string;
 };
+
+export type ChatExportFormat = 'html' | 'txt' | 'json' | 'csv';
+
+export type ChatExportInput = {
+  format: ChatExportFormat;
+  /** ISO 8601 without milliseconds. */
+  from?: string;
+  to?: string;
+  /** The newest N messages. */
+  limit?: number;
+  /** Exactly these messages. */
+  messageIDs?: string[];
+  /** Files too; the export then comes as a ZIP. */
+  includeMedia?: boolean;
+};
+
+export type ChatExportJob = {
+  id: string;
+  chatID: string;
+  state: 'running' | 'done' | 'failed' | 'cancelled';
+  phase: 'messages' | 'media' | 'packing' | 'done';
+  fetched: number;
+  mediaTotal: number;
+  mediaDone: number;
+  mediaFailed: number;
+  fileName?: string;
+  byteSize?: number;
+  error?: string;
+};

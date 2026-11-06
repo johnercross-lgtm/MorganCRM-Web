@@ -572,6 +572,37 @@ public enum WebApplication {
             do { return try await telegram.cancelDownload(fileID: fileID) }
             catch { throw httpError(error) }
         }
+        // History export: start a job, poll it, then download the file.
+        let chatExport = ChatExportService(telegram: telegram)
+        router.post("/api/chats/{chatID}/export") { request, context async throws -> ChatExportJobDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: ChatExportInput.self, context: context)
+            do { return try await chatExport.start(chatID: chatID, input: input) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/exports/{exportID}") { _, context async throws -> ChatExportJobDTO in
+            let exportID = try context.parameters.require("exportID")
+            do { return try await chatExport.status(id: exportID) }
+            catch { throw HTTPError(.notFound, message: error.localizedDescription) }
+        }
+        router.delete("/api/exports/{exportID}") { _, context async throws -> HealthDTO in
+            await chatExport.cancel(id: try context.parameters.require("exportID"))
+            return HealthDTO(status: "ok")
+        }
+        router.get("/api/exports/{exportID}/file") { _, context async throws -> Response in
+            let exportID = try context.parameters.require("exportID")
+            let file: (url: URL, fileName: String, mimeType: String)
+            do { file = try await chatExport.output(id: exportID) }
+            catch { throw HTTPError(.notFound, message: error.localizedDescription) }
+            let data = try Data(contentsOf: file.url, options: .mappedIfSafe)
+            var headers = HTTPFields()
+            headers[.contentType] = file.mimeType
+            headers[.contentLength] = String(data.count)
+            headers[.cacheControl] = "no-store, private"
+            let encodedName = file.fileName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "export"
+            headers[.contentDisposition] = "attachment; filename*=UTF-8''\(encodedName)"
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
+        }
         router.get("/api/media/{fileID}") { request, context async throws -> Response in
             let rawFileID = try context.parameters.require("fileID")
 

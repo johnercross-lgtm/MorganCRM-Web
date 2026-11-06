@@ -579,6 +579,41 @@ actor TelegramEngine {
     }
 
     func media(fileID: Int64) async throws -> MediaFileResponse {
+        let (file, resolved) = try await downloadedMedia(fileID: fileID, timeout: 90)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: resolved.path)
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+
+        guard size > 0, size <= 100 * 1_024 * 1_024 else {
+            throw EngineError.mediaTooLarge
+        }
+
+        let data = try Data(contentsOf: resolved)
+        let mimeType = Self.inferredMediaMimeType(file: file, url: resolved, data: data)
+        let fileName = Self.inferredMediaFileName(file: file, url: resolved, mimeType: mimeType)
+
+        return MediaFileResponse(
+            data: data,
+            mimeType: mimeType,
+            fileName: fileName
+        )
+    }
+
+    /// A Telegram file on disk for a history export: downloaded if it has to
+    /// be, never read into memory, with the name a person would give it.
+    func exportMediaFile(fileID: Int64) async throws -> (url: URL, fileName: String) {
+        let (file, url) = try await downloadedMedia(fileID: fileID, timeout: 900)
+        let head = (try? FileHandle(forReadingFrom: url)).flatMap { handle -> Data? in
+            defer { try? handle.close() }
+            return try? handle.read(upToCount: 16)
+        } ?? Data()
+        let mimeType = Self.inferredMediaMimeType(file: file, url: url, data: head)
+        return (url, Self.inferredMediaFileName(file: file, url: url, mimeType: mimeType))
+    }
+
+    /// Downloads a file through TDLib (waiting up to `timeout`) and returns its
+    /// local copy, only from the folders this app may serve.
+    private func downloadedMedia(fileID: Int64, timeout: TimeInterval) async throws -> (TelegramMediaFile, URL) {
         guard authorization.state == "ready", fileID > 0 else {
             throw EngineError.telegramNotReady
         }
@@ -600,7 +635,7 @@ actor TelegramEngine {
                 "synchronous": false
             ])
 
-            let deadline = Date().addingTimeInterval(90)
+            let deadline = Date().addingTimeInterval(timeout)
 
             while Date() < deadline {
                 try await Task.sleep(for: .milliseconds(350))
@@ -634,23 +669,7 @@ actor TelegramEngine {
         guard Self.isServableMediaPath(resolved.path, roots: [filesRoot, profilePhotosRoot, uploadsRoot]) else {
             throw EngineError.mediaUnavailable
         }
-
-        let attributes = try FileManager.default.attributesOfItem(atPath: resolved.path)
-        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
-
-        guard size > 0, size <= 100 * 1_024 * 1_024 else {
-            throw EngineError.mediaTooLarge
-        }
-
-        let data = try Data(contentsOf: resolved)
-        let mimeType = Self.inferredMediaMimeType(file: file, url: resolved, data: data)
-        let fileName = Self.inferredMediaFileName(file: file, url: resolved, mimeType: mimeType)
-
-        return MediaFileResponse(
-            data: data,
-            mimeType: mimeType,
-            fileName: fileName
-        )
+        return (file, resolved)
     }
 
     /// TDLib keeps the original path of media sent from this app (our
@@ -2350,6 +2369,67 @@ actor TelegramEngine {
     /// instead of hiding a message that is still there.
     func deleteMessage(chatID: Int64, messageID: Int64, revoke: Bool) async throws {
         try await deleteMessages(chatID: chatID, messageIDs: [messageID], revoke: revoke)
+    }
+
+    /// A chat's history for an export, oldest first, straight from Telegram
+    /// page by page (not the timeline's loaded window).
+    ///
+    /// - `messageIDs`: exactly these messages.
+    /// - otherwise everything between `from` and `to` (either may be open),
+    ///   capped to the newest `limit` when given.
+    func exportHistory(
+        chatID: Int64, from: Date?, to: Date?, limit: Int?, messageIDs: [Int64]?,
+        progress: @Sendable (Int) async -> Void
+    ) async throws -> (chatTitle: String, messages: [MessageDTO]) {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        var collected: [TelegramMessage] = []
+
+        if let messageIDs, messageIDs.isEmpty == false {
+            for chunk in stride(from: 0, to: messageIDs.count, by: 100).map({ Array(messageIDs[$0..<min($0 + 100, messageIDs.count)]) }) {
+                try Task.checkCancellation()
+                let response = try await requestThrowing(["@type": "getMessages", "chat_id": chatID, "message_ids": chunk])
+                let raw = (response.array(forKey: "messages") ?? []).compactMap { $0 as? [String: Any] }
+                collected += raw.compactMap(TelegramMessage.fromMessageObject)
+                await progress(collected.count)
+            }
+        } else {
+            var cursor: Int64 = 0
+            if let to {
+                let found = await request(["@type": "getChatMessageByDate", "chat_id": chatID, "date": Int(to.timeIntervalSince1970)])
+                if found.string(forKey: "@type") == "message", let id = found.int64(forKey: "id") { cursor = id }
+            }
+            var seen = Set<Int64>()
+            var emptyPages = 0
+            paging: while true {
+                try Task.checkCancellation()
+                let page = try await historyPage(chatID: chatID, cursor: cursor, offset: 0, limit: 100, onlyLocal: false, phase: "export")
+                let fresh = page.filter { seen.insert($0.id).inserted }
+                if fresh.isEmpty {
+                    // TDLib may answer an empty page while it fetches; ask again once.
+                    emptyPages += 1
+                    if emptyPages > 1 { break }
+                    try await Task.sleep(for: .milliseconds(300))
+                    continue
+                }
+                emptyPages = 0
+                for message in fresh.sorted(by: { $0.id > $1.id }) {
+                    if let to, message.date > to { continue }
+                    if let from, message.date < from { break paging }
+                    collected.append(message)
+                    if let limit, collected.count >= limit { break paging }
+                }
+                cursor = fresh.map(\.id).min() ?? cursor
+                await progress(collected.count)
+            }
+        }
+
+        var messages: [MessageDTO] = []
+        messages.reserveCapacity(collected.count)
+        for message in collected.filter({ $0.isScheduled == false }).sorted(by: { ($0.date, $0.id) < ($1.date, $1.id) }) {
+            messages.append(await messageDTO(message))
+        }
+        await progress(messages.count)
+        return (chats[chatID]?.title ?? "Чат", messages)
     }
 
     /// One TDLib call for a whole selection, so it disappears at once.

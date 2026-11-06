@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { AtSign, Bookmark, ExternalLink, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
+import { AtSign, Bookmark, ExternalLink, FileDown, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
 import { ChatMenu, type ChatActions } from './ChatMenu';
 import { FloatingPanel, useAnchoredMenu } from './ui/Menu';
 import { ChatAvatar } from './ChatAvatar';
@@ -18,7 +18,7 @@ import type { Chat, ChatDetails, ChatParticipant, CRMCatalog, FocusScheduledMess
  * where it sits in the CRM. Kept to two lines — the full card is the
  * inspector's job, and a header that grows is a header nobody reads.
  */
-export function ConversationHeader({ chat, catalog, details, typing, actions, onMinimize, onClose }: {
+export function ConversationHeader({ chat, catalog, details, typing, actions, onMinimize, onClose, onExport }: {
   chat: Chat;
   catalog: CRMCatalog;
   details?: ChatDetails;
@@ -26,6 +26,8 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
   actions: ChatActions;
   onClose?: () => void;
   onMinimize?: () => void;
+  /** Opens the history export. */
+  onExport?: () => void;
 }) {
   const menu = useAnchoredMenu();
   const participantsMenu = useAnchoredMenu();
@@ -223,6 +225,18 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
             onClick={onClose}
           >
             <X size={16} />
+          </button>
+        )}
+
+        {onExport && (
+          <button
+            type="button"
+            className="icon-button conversation-export-button"
+            aria-label="Выгрузить историю чата"
+            title="Выгрузить историю — всю или за период"
+            onClick={onExport}
+          >
+            <FileDown size={16} />
           </button>
         )}
 

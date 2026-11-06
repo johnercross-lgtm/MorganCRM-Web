@@ -24,6 +24,7 @@ import type { ChatActions } from './ChatMenu';
 import { api } from '@/lib/api';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
 import { chatsLabel, ForwardDialog } from './ForwardDialog';
+import { ExportHistoryDialog } from './ExportHistoryDialog';
 import {
   appendToNote, DeleteMessagesDialog, isSelectable, messagesCount, SelectionToolbar, selectionRange, selectionText, TaskFromMessagesDialog,
 } from './MessageSelection';
@@ -110,6 +111,8 @@ export function MessageTimeline(props: Props) {
   const [notice, setNotice] = useState<{ text: string; action?: { label: string; run: () => void } }>();
   const [deleteDraft, setDeleteDraft] = useState<Message[]>();
   const [taskDraft, setTaskDraft] = useState<Message[]>();
+  /** Open export dialog; the IDs of a selection when it was opened from one. */
+  const [exportDraft, setExportDraft] = useState<{ selectedIDs: string[] }>();
   const selectionAnchor = useRef<string | undefined>(undefined);
   const dragSelect = useRef<{ anchor: string; adding: boolean; base: Set<string> } | undefined>(undefined);
   const timelineToken = useRef(Symbol('timeline'));
@@ -306,7 +309,7 @@ export function MessageTimeline(props: Props) {
   }, [notice]);
 
   // Selection shortcuts, only in the timeline last touched and never while typing.
-  const dialogOpen = Boolean(forwardDraft || deleteDraft || taskDraft);
+  const dialogOpen = Boolean(forwardDraft || deleteDraft || taskDraft || exportDraft);
   useEffect(() => {
     if (!selecting || dialogOpen) return undefined;
     const onKey = (event: KeyboardEvent) => {
@@ -662,6 +665,7 @@ export function MessageTimeline(props: Props) {
         actions={props.chatActions}
         onClose={props.onClose}
         onMinimize={props.onMinimize}
+        onExport={() => setExportDraft({ selectedIDs: selectedMessages.map((message) => message.id) })}
       />
 
       <div className={`timeline-shell ${selecting ? 'selecting' : ''}`}>
@@ -772,6 +776,7 @@ export function MessageTimeline(props: Props) {
             onNote={() => void noteSelected()}
             onPin={() => { const [only] = selectedMessages; if (only) { void pinMessage(only); clearSelection(); } }}
             onDelete={() => setDeleteDraft(selectedMessages)}
+            onExport={() => setExportDraft({ selectedIDs: selectedMessages.map((message) => message.id) })}
           />
         )}
         {messages.length > 0 && (
@@ -829,6 +834,14 @@ export function MessageTimeline(props: Props) {
             setSelectedIDs((current) => new Set([...current].filter((id) => !gone.has(id))));
             setNotice({ text: `Удалено: ${messagesCount(count)}` });
           }}
+        />
+      )}
+      {exportDraft && (
+        <ExportHistoryDialog
+          chatID={chatID}
+          chatTitle={chat.title}
+          selectedIDs={exportDraft.selectedIDs}
+          onClose={() => setExportDraft(undefined)}
         />
       )}
       {taskDraft && (
