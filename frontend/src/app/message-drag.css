@@ -1,0 +1,181 @@
+/* Forwarding by dragging (components/MessageDrag.tsx). */
+
+/* While carrying messages nothing gets text-selected, and the cursor says so. */
+html.message-dragging,
+html.message-dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+
+/* Holding a message: a slow, quiet hint that it is about to lift. */
+.message-row.drag-arming .message-bubble { transition: transform 350ms ease-out, box-shadow 350ms ease-out; transform: scale(.985); }
+.message-row.drag-lift .message-bubble { animation: drag-lift 240ms ease-out; }
+
+@keyframes drag-lift {
+  0% { transform: scale(.985); }
+  50% { transform: scale(1.02); box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
+  100% { transform: none; }
+}
+
+/* A chat the messages would land in. */
+.chat-workspace.forward-drop-hover { box-shadow: inset 0 0 0 2px #4a86d8; background-image: linear-gradient(rgba(74, 134, 216, .07), rgba(74, 134, 216, .07)); }
+.chat-row.forward-drop-hover { border-radius: 10px; background: rgba(74, 134, 216, .18) !important; box-shadow: inset 0 0 0 1.5px #4a86d8; }
+
+.drag-ghost {
+  position: fixed;
+  z-index: 300;
+  width: 250px;
+  display: grid;
+  gap: 3px;
+  padding: 9px 11px;
+  border: 1px solid #3a3a3a;
+  border-radius: 12px;
+  color: #eee;
+  background: rgba(26, 26, 26, .96);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .45);
+  pointer-events: none;
+  transform: rotate(-1.5deg);
+  transition: border-color 120ms ease, transform 120ms ease;
+  animation: drag-ghost-in 140ms ease-out;
+}
+
+.drag-ghost.over-target { border-color: #4a86d8; transform: rotate(0deg) scale(1.02); }
+.drag-ghost-count { display: inline-flex; align-items: center; gap: 6px; color: #8db6ef; font-size: 11.5px; font-weight: 700; }
+.drag-ghost-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: #d0d0d0; font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.drag-ghost-target { color: #9a9a9a; font-size: 11px; }
+.drag-ghost.over-target .drag-ghost-target { color: #fff; font-weight: 600; }
+.drag-ghost-hint { color: #777; font-size: 10.5px; }
+
+@keyframes drag-ghost-in { from { opacity: 0; transform: rotate(-1.5deg) scale(.9); } }
+
+.drag-toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  z-index: 300;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.drag-toast {
+  position: relative;
+  max-width: min(560px, calc(100vw - 32px));
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  overflow: hidden;
+  padding: 8px 8px 8px 13px;
+  border: 1px solid #353535;
+  border-radius: 12px;
+  color: #eee;
+  background: rgba(24, 24, 24, .97);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .4);
+  font-size: 12.5px;
+  pointer-events: auto;
+  animation: drag-toast-in 160ms ease-out;
+}
+
+.drag-toast.failed { border-color: #6b3a32; }
+.drag-toast.failed svg { color: #e0806f; }
+.drag-toast.done svg { color: #5fbf7f; }
+.drag-toast-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.drag-toast button {
+  height: 26px;
+  flex: none;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  color: #8db6ef;
+  background: #1f2a3a;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.drag-toast button.ghost { color: #bdbdbd; background: transparent; }
+.drag-toast button.icon { width: 26px; padding: 0; display: grid; place-items: center; color: #999; background: transparent; }
+
+.drag-toast-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  transform-origin: left;
+  background: #4a86d8;
+  animation: drag-toast-countdown linear forwards;
+}
+
+@keyframes drag-toast-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes drag-toast-in { from { opacity: 0; transform: translateY(8px); } }
+
+html[data-theme='light'] .drag-ghost,
+html[data-theme='light'] .drag-toast { color: #1f1f1f; border-color: #dadada; background: rgba(255, 255, 255, .98); box-shadow: 0 14px 36px rgba(0, 0, 0, .16); }
+html[data-theme='light'] .drag-ghost.over-target { border-color: #3f7bd0; }
+html[data-theme='light'] .drag-ghost-count { color: #2f66b3; }
+html[data-theme='light'] .drag-ghost-text { color: #333; }
+html[data-theme='light'] .drag-ghost.over-target .drag-ghost-target { color: #111; }
+html[data-theme='light'] .drag-toast button { color: #2f66b3; background: #e9f1fc; }
+html[data-theme='light'] .drag-toast button.ghost,
+html[data-theme='light'] .drag-toast button.icon { color: #666; background: transparent; }
+
+/* Several chats side by side (MorganCRMWorkspace). */
+.split-panes { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.split-pane { position: relative; display: flex; flex: 1 1 0; min-width: 300px; min-height: 0; flex-direction: column; }
+.split-pane + .split-pane { border-left: 1px solid #262626; }
+html[data-theme='light'] .split-pane + .split-pane { border-left-color: #e3e6ea; }
+.split-panes { overflow-x: auto; }
+
+.split-pick-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 13px;
+  transform: translateX(-50%);
+  border: 1px solid #2e4b75;
+  border-radius: 12px;
+  color: #e9f1fc;
+  background: rgba(24, 33, 46, .97);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .35);
+  font-size: 12.5px;
+  white-space: nowrap;
+  animation: drag-toast-in 160ms ease-out;
+}
+
+.split-pick-banner button { height: 26px; padding: 0 10px; border: 0; border-radius: 8px; color: inherit; background: rgba(255, 255, 255, .1); font: inherit; font-size: 12px; cursor: pointer; }
+html[data-theme='light'] .split-pick-banner { color: #1d4f91; border-color: #b9d0f0; background: rgba(237, 244, 253, .98); box-shadow: 0 10px 28px rgba(0, 0, 0, .12); }
+html[data-theme='light'] .split-pick-banner button { background: rgba(47, 102, 179, .1); }
+
+/* A chat from the list dragged over the open conversation: open it beside. */
+.split-drop-zone {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 25;
+  width: min(42%, 360px);
+  display: grid;
+  place-items: center;
+  border: 2px dashed #4a86d8;
+  border-radius: 16px;
+  color: #8db6ef;
+  background: rgba(24, 33, 46, .85);
+  font-size: 13px;
+  font-weight: 650;
+  animation: drag-toast-in 140ms ease-out;
+}
+
+.split-drop-zone.active { background: rgba(35, 64, 106, .92); color: #fff; }
+html[data-theme='light'] .split-drop-zone { color: #2f66b3; background: rgba(237, 244, 253, .92); }
+html[data-theme='light'] .split-drop-zone.active { color: #fff; background: rgba(63, 123, 208, .9); }
+
+@media (prefers-reduced-motion: reduce) {
+  .drag-ghost, .drag-toast, .split-pick-banner, .split-drop-zone { animation: none; }
+  .message-row.drag-arming .message-bubble { transition: none; transform: none; }
+}

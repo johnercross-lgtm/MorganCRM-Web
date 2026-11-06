@@ -262,7 +262,8 @@ actor TelegramEngine {
     }
 
     func sendText(chatID: Int64, text: String, replyTo: Int64?, scheduledFor: Date? = nil,
-                  mentions: [MentionInput] = [], clearDraft: Bool = true) async throws -> MessageDTO {
+                  mentions: [MentionInput] = [], clearDraft: Bool = true,
+                  quote: String? = nil, quotePosition: Int? = nil) async throws -> MessageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw EngineError.emptyMessage }
@@ -277,7 +278,17 @@ actor TelegramEngine {
             ]
         ]
         if let replyTo {
-            requestBody["reply_to"] = ["@type": "inputMessageReplyToMessage", "message_id": replyTo]
+            var reply: [String: Any] = ["@type": "inputMessageReplyToMessage", "message_id": replyTo]
+            // A quote is the selected part of the message being answered,
+            // exactly as Telegram's own clients send it.
+            if let quote, quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                reply["quote"] = [
+                    "@type": "inputTextQuote",
+                    "text": ["@type": "formattedText", "text": quote, "entities": []],
+                    "position": max(0, quotePosition ?? 0),
+                ]
+            }
+            requestBody["reply_to"] = reply
         }
         if let scheduledFor {
             let sendDate = Int(scheduledFor.timeIntervalSince1970)
@@ -294,7 +305,15 @@ actor TelegramEngine {
                 ]
             ]
         }
-        let response = await request(requestBody)
+        var response = await request(requestBody)
+        // Telegram refuses a quote it cannot find in the original (edited
+        // since, say). The answer still matters more than the quote.
+        if response.string(forKey: "@type") == "error",
+           (response.string(forKey: "message") ?? "").uppercased().contains("QUOTE"),
+           let replyTo {
+            requestBody["reply_to"] = ["@type": "inputMessageReplyToMessage", "message_id": replyTo]
+            response = await request(requestBody)
+        }
         guard let message = TelegramMessage.fromSendResponse(response) else {
             SendTrace.log("http.sendText.error", chat: chatID, ["response": response.string(forKey: "@type") ?? "?"])
             throw EngineError.invalidTelegramResponse

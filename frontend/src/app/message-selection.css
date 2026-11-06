@@ -43,8 +43,23 @@
 
 .timeline-shell .message-row.selected .message-bubble { outline: none; }
 
-/* The toolbar. Narrow chats (the quick chat) keep labels only where they matter. */
-.timeline-shell { container-type: inline-size; }
+/* The toolbar. Narrow chats (the quick chat) keep labels only where they matter.
+   The dock is the size container — not the timeline, whose fixed-position
+   children (media preview) must stay relative to the window. */
+.selection-toolbar-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  z-index: 8;
+  display: flex;
+  justify-content: center;
+  padding: 0 12px;
+  container-type: inline-size;
+  pointer-events: none;
+}
+
+.quick-chat-content .selection-toolbar-dock { z-index: 35; }
 
 @container (max-width: 720px) {
   .selection-action:not(.primary) span { display: none; }
@@ -52,17 +67,13 @@
 }
 
 .selection-toolbar {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  z-index: 8;
-  max-width: calc(100% - 24px);
+  max-width: 100%;
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 2px;
   padding: 5px;
   overflow-x: auto;
-  transform: translateX(-50%);
   border: 1px solid #3a3a3a;
   border-radius: 14px;
   color: #e8e8e8;
@@ -74,7 +85,6 @@
   animation: selection-rise 140ms cubic-bezier(.2, .8, .2, 1);
 }
 
-.quick-chat-content .selection-toolbar { z-index: 35; }
 
 .selection-clear,
 .selection-action {
@@ -237,8 +247,7 @@
 .selection-dialog-primary:hover:not(:disabled) { background: #4a88df; }
 .selection-dialog button:disabled { opacity: .55; cursor: default; }
 
-@keyframes selection-rise { from { opacity: 0; transform: translate(var(--selection-x, 0), 6px); } to { opacity: 1; } }
-.selection-toolbar { --selection-x: -50%; }
+@keyframes selection-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 html[data-theme='light'] .message-select-check { border-color: #bdbdbd; background: rgba(255, 255, 255, .9); }
 html[data-theme='light'] .message-select-check.checked { border-color: #3f7bd0; background: #3f7bd0; }
@@ -271,3 +280,9 @@ html[data-theme='light'] .selection-dialog-ghost { color: #333; border-color: #d
 
 /* The toolbar takes the bottom of the timeline while selecting. */
 .timeline-shell.selecting .jump-bottom { display: none; }
+
+/* The count doubles as a handle: drag it onto another chat to forward. */
+.selection-drag-handle { cursor: grab; border-radius: 8px; padding: 4px 6px 4px 4px; align-items: center; }
+.selection-drag-handle:hover { background: #262626; }
+.selection-drag-handle svg { color: #777; }
+html[data-theme='light'] .selection-drag-handle:hover { background: #f0f0f0; }

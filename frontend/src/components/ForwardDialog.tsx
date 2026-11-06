@@ -34,7 +34,7 @@ export function readRecentForwardTargets(): string[] {
   }
 }
 
-function rememberForwardTargets(chatIDs: string[]) {
+export function rememberForwardTargets(chatIDs: string[]) {
   try {
     const next = [...chatIDs, ...readRecentForwardTargets().filter((id) => !chatIDs.includes(id))].slice(0, RECENT_LIMIT);
     window.localStorage.setItem(RECENT_KEY, JSON.stringify(next));

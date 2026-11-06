@@ -771,6 +771,9 @@ struct SendMessageInput: Decodable, Sendable {
     let scheduledFor: String?
     /// People mentioned by name rather than by @username.
     let mentions: [MentionInput]?
+    /// The quoted part of the message being answered, and where it starts in it (UTF-16).
+    var replyQuote: String?
+    var replyQuotePosition: Int?
 }
 
 

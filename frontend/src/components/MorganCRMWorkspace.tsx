@@ -14,6 +14,7 @@ import { ChatOrbs } from './ChatOrbs';
 import { ProjectsWorkspace } from './ProjectsWorkspace';
 import { FOCUS_LINKS_EVENT } from './FocusLinks';
 import { TextExpander } from './TextExpander';
+import { MessageDragLayer } from './MessageDrag';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
@@ -33,6 +34,9 @@ import type {
 const MINIMIZED_CHATS_KEY =
   'morgancrm.minimizedChats.v1';
 const QUICK_CRM_KEY = 'morgancrm.quickChat.crmOpen';
+
+/** Set only when the user flips the theme; light is the default. */
+const THEME_CHOICE_KEY = 'morgancrm.theme.choice';
 
 export function MorganCRMWorkspace() {
   const [authorization, setAuthorization] = useState<Authorization>();
@@ -64,7 +68,7 @@ export function MorganCRMWorkspace() {
   const [instagramOpen, setInstagramOpen] = useState(false);
   const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
   const [targetMessageID, setTargetMessageID] = useState<string>();
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<'dark' | 'light'>('light');
   const [search, setSearch] = useState('');
   const [serverError, setServerError] = useState('');
 
@@ -96,15 +100,24 @@ export function MorganCRMWorkspace() {
   activeChatRef.current = activeChatID;
   quickChatRef.current = quickChatID;
 
+  // Light unless the user switched to dark themselves. The old key was
+  // written on every launch, so it says nothing about a choice and is ignored.
   useEffect(() => {
-    const savedTheme = window.localStorage.getItem('morgancrm.theme');
-    if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
+    try {
+      const chosen = window.localStorage.getItem(THEME_CHOICE_KEY);
+      if (chosen === 'light' || chosen === 'dark') setTheme(chosen);
+    } catch { /* storage can be unavailable */ }
   }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    window.localStorage.setItem('morgancrm.theme', theme);
   }, [theme]);
+
+  const toggleTheme = () => setTheme((current) => {
+    const next = current === 'dark' ? 'light' : 'dark';
+    try { window.localStorage.setItem(THEME_CHOICE_KEY, next); } catch { /* storage can be unavailable */ }
+    return next;
+  });
 
   useEffect(() => {
     try {
@@ -432,6 +445,58 @@ export function MorganCRMWorkspace() {
     setServerError('');
   }, [activeChatID]);
 
+  /**
+   * Chats open beside the main one (up to two more). The main chat keeps the
+   * CRM card; each extra pane is a full conversation of its own.
+   */
+  const [splitChatIDs, setSplitChatIDs] = useState<string[]>([]);
+  /** «Открыть рядом» was pressed: the next chat picked in the list opens beside. */
+  const [pickingSplit, setPickingSplit] = useState(false);
+  /** A chat from the list is being dragged over the conversation. */
+  const [chatDragOver, setChatDragOver] = useState<'none' | 'zone' | 'active'>('none');
+  const chatDragTimer = useRef<number | undefined>(undefined);
+
+  const openBeside = useCallback((chatID: string) => {
+    setPickingSplit(false);
+    setChatDragOver('none');
+    if (!activeChatRef.current) { openChat(chatID); return; }
+    if (chatID === activeChatRef.current) return;
+    setSplitChatIDs((current) => [...current.filter((id) => id !== chatID), chatID].slice(-2));
+    void ensureOpen(chatID);
+    void api.context(chatID).then((context) => {
+      setContexts((current) => ({ ...current, [chatID]: context }));
+      if (context.details) setDetails((current) => ({ ...current, [chatID]: context.details! }));
+    }).catch(() => undefined);
+  }, [ensureOpen, openChat]);
+
+  const closeSplit = useCallback((chatID: string) => {
+    setSplitChatIDs((current) => current.filter((id) => id !== chatID));
+    if (chatID !== activeChatRef.current && chatID !== quickChatRef.current) void api.closeChat(chatID).catch(() => undefined);
+  }, []);
+
+  /** Closing the main chat while others are open beside it promotes the next one. */
+  const closePrimary = useCallback(() => {
+    const [next, ...rest] = splitChatIDs;
+    if (!next) { closeActiveChat(); return; }
+    if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
+    setSplitChatIDs(rest);
+    openChat(next);
+  }, [activeChatID, closeActiveChat, openChat, splitChatIDs]);
+
+  useEffect(() => {
+    if (!pickingSplit) return undefined;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setPickingSplit(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pickingSplit]);
+
+  /** Keeps the "open beside" zone while list chats are dragged over; hides it shortly after. */
+  const noteChatDrag = useCallback((state: 'zone' | 'active') => {
+    setChatDragOver((current) => (current === state ? current : state));
+    window.clearTimeout(chatDragTimer.current);
+    chatDragTimer.current = window.setTimeout(() => setChatDragOver('none'), 220);
+  }, []);
+
   const openQuickChat = useCallback((chatID: string) => {
     setQuickChatID((current) => {
       if (current && current !== chatID) {
@@ -595,7 +660,7 @@ export function MorganCRMWorkspace() {
   */
   const handleSend = useCallback(async (
     chatID: string, text: string, replyTo?: string, scheduledFor?: string, retryMessageID?: string,
-    mentions?: ComposerMention[],
+    mentions?: ComposerMention[], quote?: { text: string; position: number },
   ) => {
     const existingDraft = retryMessageID
       ? store.getPages()[chatID]?.messages.find((message) => message.id === retryMessageID)
@@ -608,11 +673,13 @@ export function MorganCRMWorkspace() {
       ));
     const draft = existingDraft
       ? { ...existingDraft, sendingState: 'sending', isOptimistic: true }
-      : { ...optimisticMessage(chatID, text, replyTo), mentions: sentMentions };
+      : { ...optimisticMessage(chatID, text, replyTo), mentions: sentMentions, replyQuote: replyTo ? quote?.text : undefined };
     store.dispatch({ type: 'send.started', chatID, draft, text, replyTo });
     let message: Awaited<ReturnType<typeof api.sendMessage>>;
     try {
-      message = await api.sendMessage(chatID, text, replyTo, scheduledFor, sentMentions);
+      message = quote
+        ? await api.sendMessage(chatID, text, replyTo, scheduledFor, sentMentions, quote)
+        : await api.sendMessage(chatID, text, replyTo, scheduledFor, sentMentions);
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Ошибка отправки';
       // Keep the bubble in place even when the backend could not acknowledge it.
@@ -856,6 +923,52 @@ export function MorganCRMWorkspace() {
   }
   if (!isReady) return <AuthScreen status={authorization} onStatus={setAuthorization} />;
 
+  const splitChats = splitChatIDs
+    .filter((id) => id !== activeChat?.id)
+    .map((id) => contexts[id]?.chat ?? allChats.find((chat) => chat.id === id))
+    .filter((chat): chat is Chat => Boolean(chat));
+
+  const conversationPane = (paneChat: Chat, role: 'primary' | 'split') => (
+          <MessageTimeline
+            key={role === 'primary' ? paneChat.id : `split-${paneChat.id}`}
+            chat={paneChat}
+            chatChoices={allChats}
+            catalog={catalog}
+            details={details[paneChat.id]}
+            typing={typing[paneChat.id]}
+            chatActions={chatActions}
+            page={messages[paneChat.id]}
+            initialTargetMessageID={role === 'primary' ? targetMessageID : undefined}
+            onEnsureOpen={ensureOpen}
+            onPage={(page, direction) => handlePage(paneChat.id, page, direction)}
+            onSend={(text, replyTo, scheduledFor, mentions, quote) =>
+              handleSend(paneChat.id, text, replyTo, scheduledFor, undefined, mentions, quote)
+            }
+            onRetry={(messageID) => retryMessage(paneChat.id, messageID)}
+            onSendToChat={handleSend}
+            onSendMedia={(file, caption, replyTo, options) =>
+              handleSendMedia(
+                paneChat.id,
+                file,
+                caption,
+                replyTo,
+                options,
+              )
+            }
+            onSendAlbum={(files, caption, replyTo) =>
+              handleSendAlbum(paneChat.id, files, caption, replyTo)
+            }
+            primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
+            onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
+            onReaction={async (messageID, emoji, isChosen) => { await api.reaction(paneChat.id, messageID, emoji, isChosen); }}
+            viewportMemory={viewportMemory.current}
+            onClose={role === 'primary' ? closePrimary : () => closeSplit(paneChat.id)}
+            onMinimize={role === 'primary' ? () => minimizeChat(paneChat.id) : undefined}
+            onOpenChat={(chatID) => openChat(chatID)}
+            onOpenBeside={() => setPickingSplit(true)}
+          />
+  );
+
   const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen;
   const showChatHub = sidebarAspect === 'chats' && !activeChat && !settingsOpen && !instagramOpen;
   const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen;
@@ -876,7 +989,7 @@ export function MorganCRMWorkspace() {
           <RailButton title="Instagram Formatter" active={instagramOpen} onClick={() => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); }}><ImagePlus size={19} /></RailButton>
         </div>
         <div className="rail-bottom">
-          <RailButton title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'} active={false} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}>
+          <RailButton title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'} active={false} onClick={toggleTheme}>
             {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </RailButton>
           <RailButton title="Настройки" active={settingsOpen} onClick={() => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setSettingsOpen(true); setActiveChatID(undefined); }}><Settings size={18} /></RailButton>
@@ -905,7 +1018,11 @@ export function MorganCRMWorkspace() {
         onLane={selectLane}
         onAspect={selectSidebarAspect}
         onSearch={setSearch}
-        onOpenChat={(chat) => openChat(chat.id)}
+        onOpenChat={(chat, event) => {
+          if (pickingSplit || event?.metaKey || event?.ctrlKey) { openBeside(chat.id); return; }
+          setSplitChatIDs((current) => current.filter((id) => id !== chat.id));
+          openChat(chat.id);
+        }}
         onOpenGlobalSearch={() => setCommandMode('search')}
         onNewChat={() => setCommandMode('new-chat')}
       />
@@ -922,43 +1039,34 @@ export function MorganCRMWorkspace() {
         ) : instagramOpen ? (
           <InstagramFormatter />
         ) : activeChat ? (
-          <MessageTimeline
-            key={activeChat.id}
-            chat={activeChat}
-            chatChoices={allChats}
-            catalog={catalog}
-            details={details[activeChat.id]}
-            typing={typing[activeChat.id]}
-            chatActions={chatActions}
-            page={messages[activeChat.id]}
-            initialTargetMessageID={targetMessageID}
-            onEnsureOpen={ensureOpen}
-            onPage={(page, direction) => handlePage(activeChat.id, page, direction)}
-            onSend={(text, replyTo, scheduledFor, mentions) =>
-              handleSend(activeChat.id, text, replyTo, scheduledFor, undefined, mentions)
-            }
-            onRetry={(messageID) => retryMessage(activeChat.id, messageID)}
-            onSendToChat={handleSend}
-            onSendMedia={(file, caption, replyTo, options) =>
-              handleSendMedia(
-                activeChat.id,
-                file,
-                caption,
-                replyTo,
-                options,
-              )
-            }
-            onSendAlbum={(files, caption, replyTo) =>
-              handleSendAlbum(activeChat.id, files, caption, replyTo)
-            }
-            primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
-            onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
-            onReaction={async (messageID, emoji, isChosen) => { await api.reaction(activeChat.id, messageID, emoji, isChosen); }}
-            viewportMemory={viewportMemory.current}
-            onClose={closeActiveChat}
-            onMinimize={() => minimizeChat(activeChat.id)}
-            onOpenChat={(chatID) => openChat(chatID)}
-          />
+          <div
+            className="split-panes"
+            onDragOver={(event) => { if (event.dataTransfer.types.includes('application/morgancrm-chat')) noteChatDrag(chatDragOver === 'active' ? 'active' : 'zone'); }}
+          >
+            <div className="split-pane">{conversationPane(activeChat, 'primary')}</div>
+            {splitChats.map((paneChat) => (
+              <div className="split-pane" key={paneChat.id}>{conversationPane(paneChat, 'split')}</div>
+            ))}
+            {pickingSplit && (
+              <div className="split-pick-banner" role="status">
+                Выберите чат в списке слева — он откроется рядом
+                <button type="button" onClick={() => setPickingSplit(false)}>Отмена</button>
+              </div>
+            )}
+            {chatDragOver !== 'none' && (
+              <div
+                className={`split-drop-zone ${chatDragOver === 'active' ? 'active' : ''}`}
+                onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; noteChatDrag('active'); }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  const chatID = event.dataTransfer.getData('application/morgancrm-chat');
+                  if (chatID) openBeside(chatID);
+                }}
+              >
+                Отпустите — откроется рядом
+              </div>
+            )}
+          </div>
         ) : showFocus ? (
           <FocusDashboard
             mentions={mentions}
@@ -1079,8 +1187,8 @@ export function MorganCRMWorkspace() {
                 onPage={(page, direction) =>
                   handlePage(quickChat.id, page, direction)
                 }
-                onSend={(text, replyTo, scheduledFor, mentions) =>
-                  handleSend(quickChat.id, text, replyTo, scheduledFor, undefined, mentions)
+                onSend={(text, replyTo, scheduledFor, mentions, quote) =>
+                  handleSend(quickChat.id, text, replyTo, scheduledFor, undefined, mentions, quote)
                 }
                 onRetry={(messageID) =>
                   retryMessage(quickChat.id, messageID)
@@ -1155,6 +1263,7 @@ export function MorganCRMWorkspace() {
         onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
       />}
       <TextExpander />
+      <MessageDragLayer onOpenChat={(chatID) => openChat(chatID)} />
       <ChatOrbs
         chats={allChats}
         catalog={catalog}

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { AtSign, Bookmark, ExternalLink, FileDown, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
+import { AtSign, Bookmark, Columns2, ExternalLink, FileDown, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
 import { ChatMenu, type ChatActions } from './ChatMenu';
 import { FloatingPanel, useAnchoredMenu } from './ui/Menu';
 import { ChatAvatar } from './ChatAvatar';
@@ -18,7 +18,7 @@ import type { Chat, ChatDetails, ChatParticipant, CRMCatalog, FocusScheduledMess
  * where it sits in the CRM. Kept to two lines — the full card is the
  * inspector's job, and a header that grows is a header nobody reads.
  */
-export function ConversationHeader({ chat, catalog, details, typing, actions, onMinimize, onClose, onExport }: {
+export function ConversationHeader({ chat, catalog, details, typing, actions, onMinimize, onClose, onExport, onOpenBeside }: {
   chat: Chat;
   catalog: CRMCatalog;
   details?: ChatDetails;
@@ -28,6 +28,8 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
   onMinimize?: () => void;
   /** Opens the history export. */
   onExport?: () => void;
+  /** Lets the user pick a chat to open beside this one. */
+  onOpenBeside?: () => void;
 }) {
   const menu = useAnchoredMenu();
   const participantsMenu = useAnchoredMenu();
@@ -225,6 +227,18 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
             onClick={onClose}
           >
             <X size={16} />
+          </button>
+        )}
+
+        {onOpenBeside && (
+          <button
+            type="button"
+            className="icon-button conversation-split-button"
+            aria-label="Открыть другой чат рядом"
+            title="Открыть рядом — выберите чат в списке (или ⌘-клик по чату)"
+            onClick={onOpenBeside}
+          >
+            <Columns2 size={16} />
           </button>
         )}
 

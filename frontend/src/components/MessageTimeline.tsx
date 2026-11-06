@@ -25,6 +25,8 @@ import { api } from '@/lib/api';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
 import { chatsLabel, ForwardDialog } from './ForwardDialog';
 import { ExportHistoryDialog } from './ExportHistoryDialog';
+import { QuoteSelection, type ReplyQuote } from './QuoteSelection';
+import { armMessageDrag, type DragPayload } from './MessageDrag';
 import {
   appendToNote, DeleteMessagesDialog, isSelectable, messagesCount, SelectionToolbar, selectionRange, selectionText, TaskFromMessagesDialog,
 } from './MessageSelection';
@@ -50,7 +52,10 @@ type Props = {
   initialTargetMessageID?: string;
   onEnsureOpen: (chatID: string) => void;
   onPage: (page: MessagePage, direction: 'replace' | 'older' | 'newer') => void;
-  onSend: (text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[]) => Promise<void>;
+  onSend: (
+    text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[],
+    quote?: { text: string; position: number },
+  ) => Promise<void>;
   onRetry: (messageID: string) => Promise<void>;
   onSendToChat?: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
   onSendMedia: (
@@ -72,6 +77,8 @@ type Props = {
   onClose?: () => void;
   /** Opens another chat, e.g. the one a message was just forwarded to. */
   onOpenChat?: (chatID: string) => void;
+  /** Asks the workspace to open another chat beside this one. */
+  onOpenBeside?: () => void;
 };
 
 /** What Telegram says may be done with one message. Asked, never assumed. */
@@ -99,6 +106,9 @@ export function MessageTimeline(props: Props) {
   const [historyError, setHistoryError] = useState('');
   const [historyErrorDirection, setHistoryErrorDirection] = useState<'older' | 'newer'>('older');
   const [reply, setReply] = useState<Message | undefined>();
+  /** Part of `reply` chosen with «Цитировать»; dropped when the reply changes. */
+  const [replyQuote, setReplyQuote] = useState<ReplyQuote>();
+  useEffect(() => { if (!reply) setReplyQuote(undefined); }, [reply]);
   const [editing, setEditing] = useState<Message | undefined>();
   const [unseenCount, setUnseenCount] = useState(0);
   const [composerError, setComposerError] = useState('');
@@ -282,6 +292,13 @@ export function MessageTimeline(props: Props) {
     clearSelection();
     requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
   }, [clearSelection, selectedMessages]);
+
+  /** What a drag from this message carries: the selection it is part of, or its album. */
+  const dragPayloadFor = useCallback((message: Message, members?: Message[]): DragPayload | undefined => {
+    const carried = selectedIDs.has(message.id) ? selectedMessages : (members?.length ? members : [message]);
+    const usable = carried.filter(isSelectable);
+    return usable.length ? { fromChatID: chatID, fromTitle: chat.title, messages: usable } : undefined;
+  }, [chat.title, chatID, selectedIDs, selectedMessages]);
 
   /** Delete for one message (its album) or for the selection it belongs to. */
   const deleteFrom = useCallback((message: Message, members?: Message[]) => {
@@ -586,7 +603,10 @@ export function MessageTimeline(props: Props) {
   const handleSend = async (text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[]) => {
     setComposerError('');
     try {
-      await props.onSend(text, replyTo, scheduledFor, mentions);
+      const quote = replyTo && replyQuote?.messageID === replyTo ? { text: replyQuote.text, position: replyQuote.position } : undefined;
+      // Without a quote the call stays exactly what it always was.
+      if (quote) await props.onSend(text, replyTo, scheduledFor, mentions, quote);
+      else await props.onSend(text, replyTo, scheduledFor, mentions);
       setReply(undefined);
     } catch (error) {
       setComposerError(error instanceof Error ? error.message : 'Не удалось отправить сообщение.');
@@ -653,6 +673,8 @@ export function MessageTimeline(props: Props) {
     <section
       className="chat-workspace"
       ref={sectionRef}
+      data-forward-target={chatID}
+      data-forward-title={chat.title}
       onPointerDownCapture={() => { activeTimeline = timelineToken.current; }}
       onMouseDownCapture={() => { activeTimeline = timelineToken.current; }}
       onFocusCapture={() => { activeTimeline = timelineToken.current; }}
@@ -666,6 +688,7 @@ export function MessageTimeline(props: Props) {
         onClose={props.onClose}
         onMinimize={props.onMinimize}
         onExport={() => setExportDraft({ selectedIDs: selectedMessages.map((message) => message.id) })}
+        onOpenBeside={props.onOpenBeside}
       />
 
       <div className={`timeline-shell ${selecting ? 'selecting' : ''}`}>
@@ -728,7 +751,7 @@ export function MessageTimeline(props: Props) {
                       onSelectPress={(shift) => pressSelect(entry.members.map((member) => member.id), shift)}
                       onSelectEnter={() => enterSelect(entry.members.map((member) => member.id))}
                       isEditing={editing?.id === message.id}
-                      onReply={() => setReply(message)}
+                      onReply={() => { setReply(message); setReplyQuote(undefined); }}
                       onOpenQuoted={() => void openQuoted(message.replyToMessageID)}
                       onReaction={(emoji, chosen) => void handleReaction(message, emoji, chosen)}
                       onLoadCapabilities={() => void loadCapabilities(message)}
@@ -741,6 +764,7 @@ export function MessageTimeline(props: Props) {
                       onPin={() => void pinMessage(message)}
                       onToggleSelect={() => toggleSelected(entry.members.map((member) => member.id))}
                       onForward={() => forwardFrom(message, entry.members)}
+                      onDragArm={(event) => armMessageDrag(event, () => dragPayloadFor(message, entry.members))}
                       onPreview={(url, name) => setPreview({ url, name })}
                       resolveQuoted={(id) => messages.find((item) => item.id === id)}
                     />
@@ -762,6 +786,16 @@ export function MessageTimeline(props: Props) {
             </div>
           )}
         </div>
+        <QuoteSelection
+          container={scrollRef}
+          messages={messages}
+          disabled={selecting}
+          onQuote={(message, quote) => {
+            setReply(message);
+            setReplyQuote(quote);
+            requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+          }}
+        />
         {selecting && (
           <SelectionToolbar
             selected={selectedMessages}
@@ -777,6 +811,7 @@ export function MessageTimeline(props: Props) {
             onPin={() => { const [only] = selectedMessages; if (only) { void pinMessage(only); clearSelection(); } }}
             onDelete={() => setDeleteDraft(selectedMessages)}
             onExport={() => setExportDraft({ selectedIDs: selectedMessages.map((message) => message.id) })}
+            onDragHandle={(event) => armMessageDrag(event, () => ({ fromChatID: chatID, fromTitle: chat.title, messages: selectedMessages }), 'move')}
           />
         )}
         {messages.length > 0 && (
@@ -864,6 +899,7 @@ export function MessageTimeline(props: Props) {
         chatChoices={props.chatChoices ?? []}
         primaryMeetURL={props.primaryMeetURL ?? ''}
         reply={reply}
+        replyQuote={replyQuote?.messageID === reply?.id ? replyQuote?.text : undefined}
         canSend={props.details?.canSendMessages !== false}
         onCancelReply={() => setReply(undefined)}
         onSend={handleSend}
@@ -916,6 +952,8 @@ function MessageRow(props: {
   onSelectPress: (shift: boolean) => void;
   onSelectEnter: () => void;
   onForward: () => void;
+  /** A press that may become a drag to another chat. */
+  onDragArm: (event: React.PointerEvent<HTMLElement>) => void;
   onPreview: (url: string, name: string) => void;
   resolveQuoted: (id: string) => Message | undefined;
 }) {
@@ -964,6 +1002,7 @@ function MessageRow(props: {
         props.onSelectPress(event.shiftKey);
       }}
       onMouseEnter={(event) => { if (event.buttons === 1) props.onSelectEnter(); }}
+      onPointerDown={(event) => { if (!props.selecting && !props.isEditing) props.onDragArm(event); }}
       onClickCapture={(event) => {
         // While selecting, a click selects: links, media and buttons inside wait.
         if (!props.selecting) return;
@@ -2031,11 +2070,13 @@ function secondsOf(value: DateValue): number {
   return typeof value === 'number' ? value : Math.floor(new Date(value).valueOf() / 1000);
 }
 
-function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, onCancelReply, onSend, onSendToChat, onSendMedia, onSendAlbum, onSaveMeetingLink }: {
+function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote, canSend, onCancelReply, onSend, onSendToChat, onSendMedia, onSendAlbum, onSaveMeetingLink }: {
   chat: Chat;
   chatChoices: Chat[];
   primaryMeetURL: string;
   reply?: Message;
+  /** The quoted part of `reply`, when one was chosen. */
+  replyQuote?: string;
   canSend: boolean;
   onCancelReply: () => void;
   onSend: (text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[]) => Promise<void>;
@@ -2441,8 +2482,8 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
         <div className="reply-composer">
           <CornerUpLeft size={14} />
           <span>
-            <small>Ответ</small>
-            <strong>{reply.senderName || (reply.isOutgoing ? 'Вы' : 'Собеседник')}: {messagePreview(reply)}</strong>
+            <small>{replyQuote ? 'Цитата' : 'Ответ'}</small>
+            <strong>{reply.senderName || (reply.isOutgoing ? 'Вы' : 'Собеседник')}: {replyQuote ? <span className="reply-quote-text">«{replyQuote}»</span> : messagePreview(reply)}</strong>
           </span>
           <button onClick={onCancelReply} aria-label="Отменить ответ"><X size={14} /></button>
         </div>

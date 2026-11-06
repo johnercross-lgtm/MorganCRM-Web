@@ -44,7 +44,7 @@ type Props = {
   onLane: (lane: string) => void;
   onAspect?: (aspect: SidebarAspect) => void;
   onSearch: (value: string) => void;
-  onOpenChat: (chat: Chat) => void;
+  onOpenChat: (chat: Chat, event?: React.MouseEvent) => void;
   onOpenGlobalSearch?: () => void;
   onNewChat?: () => void;
 };
@@ -323,7 +323,7 @@ function ChatPane({
               })
             : chats
         ).map((chat) => (
-          <ChatRow key={chat.id} chat={chat} catalog={catalog} actions={chatActions} active={chat.id === activeChatID} onOpen={() => onOpenChat(chat)} />
+          <ChatRow key={chat.id} chat={chat} catalog={catalog} actions={chatActions} active={chat.id === activeChatID} onOpen={(event) => onOpenChat(chat, event)} />
         ))}
       </div>
       <div className="connection-indicator">

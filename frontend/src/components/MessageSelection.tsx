@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckSquare, ClipboardList, Copy, CornerUpLeft, Download, FileDown, Forward, LoaderCircle, NotebookPen, Pin, Trash2, X,
+  CheckSquare, ClipboardList, Copy, CornerUpLeft, Download, FileDown, Forward, GripVertical, LoaderCircle, NotebookPen, Pin, Trash2, X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/crm';
@@ -76,6 +76,8 @@ type ToolbarProps = {
   onPin: () => void;
   onDelete: () => void;
   onExport: () => void;
+  /** Press on the count to drag the whole selection onto another chat. */
+  onDragHandle: (event: React.PointerEvent<HTMLElement>) => void;
 };
 
 /** What can be done with the selection, one click each. */
@@ -84,11 +86,17 @@ export function SelectionToolbar(props: ToolbarProps) {
   const single = selected.length === 1;
   const files = selected.filter((message) => message.media?.fileID).length;
   return (
+    <div className="selection-toolbar-dock">
     <div className="selection-toolbar" role="toolbar" aria-label="Действия с выбранными сообщениями">
       <button type="button" className="selection-clear" onClick={props.onClear} aria-label="Снять выделение" title="Снять выделение (Esc)">
         <X size={15} />
       </button>
-      <span className="selection-count">
+      <span
+        className="selection-count selection-drag-handle"
+        title="Потяните на другой чат, чтобы переслать"
+        onPointerDown={props.onDragHandle}
+      >
+        <GripVertical size={13} aria-hidden="true" />
         <strong>{selected.length}</strong> выбрано
         {props.canSelectMore && <button type="button" className="selection-all" onClick={props.onSelectAll} title="Выбрать все загруженные (⌘A)">все</button>}
       </span>
@@ -102,6 +110,7 @@ export function SelectionToolbar(props: ToolbarProps) {
       <ToolbarButton icon={<FileDown size={15} />} label="Выгрузить" title="Выгрузить выбранное в файл — HTML, TXT, CSV или JSON" onClick={props.onExport} />
       {single && <ToolbarButton icon={<Pin size={15} />} label="Закрепить" onClick={props.onPin} />}
       <ToolbarButton icon={<Trash2 size={15} />} label="Удалить" title="Удалить (Delete)" onClick={props.onDelete} danger />
+    </div>
     </div>
   );
 }

@@ -211,7 +211,9 @@ public enum WebApplication {
                     text: input.text,
                     replyTo: input.replyToMessageID.flatMap(Int64.init),
                     scheduledFor: scheduledFor,
-                    mentions: input.mentions ?? []
+                    mentions: input.mentions ?? [],
+                    quote: input.replyQuote,
+                    quotePosition: input.replyQuotePosition
                 )
             }
             catch { throw httpError(error) }

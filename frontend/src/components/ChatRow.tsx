@@ -21,7 +21,8 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
   catalog: CRMCatalog;
   actions: ChatActions;
   active: boolean;
-  onOpen: () => void;
+  /** The click, so ⌘/Ctrl can mean "open beside". */
+  onOpen: (event?: React.MouseEvent) => void;
 }) {
   const menu = useAnchoredMenu();
   const status = statusOf(chat, catalog.statuses);
@@ -42,6 +43,8 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
     <div
       className={`chat-row ${active ? 'active' : ''}`}
       role="listitem"
+      data-forward-target={chat.id}
+      data-forward-title={chat.title}
       draggable
       onDragStart={(event) => {
         event.dataTransfer.setData('application/morgancrm-chat', chat.id);
@@ -49,7 +52,7 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
       }}
       onContextMenu={menu.openFromEvent}
     >
-      <button type="button" className="chat-row-hit" onClick={onOpen} title={chat.title}>
+      <button type="button" className="chat-row-hit" onClick={(event) => onOpen(event)} title={chat.title}>
         <ChatAvatar
           id={chat.id}
           title={chat.title}

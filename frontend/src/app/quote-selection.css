@@ -1,0 +1,56 @@
+/* "Цитировать" over selected message text (components/QuoteSelection.tsx). */
+
+.quote-pop {
+  position: fixed;
+  z-index: 245;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  transform: translateX(-50%);
+  transform-origin: 50% 100%;
+  border: 1px solid #3a3a3a;
+  border-radius: 11px;
+  background: rgba(26, 26, 26, .97);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .4);
+  animation: quote-pop-in 160ms cubic-bezier(.2, .9, .3, 1.2);
+}
+
+.quote-pop.below { transform-origin: 50% 0; }
+
+.quote-pop button {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  color: #f0f0f0;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.quote-pop button:hover { background: #2d2d2d; }
+.quote-pop .quote-pop-icon { width: 28px; padding: 0; justify-content: center; color: #b5b5b5; }
+
+@keyframes quote-pop-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(4px) scale(.92); }
+  to { opacity: 1; transform: translateX(-50%) scale(1); }
+}
+
+/* The composer shows the quote, not the whole message. */
+.reply-composer .reply-quote-text { font-style: italic; }
+
+html[data-theme='light'] .quote-pop { border-color: #dadada; background: rgba(255, 255, 255, .98); box-shadow: 0 10px 28px rgba(0, 0, 0, .14); }
+html[data-theme='light'] .quote-pop button { color: #1f1f1f; }
+html[data-theme='light'] .quote-pop button:hover { background: #f0f0f0; }
+html[data-theme='light'] .quote-pop .quote-pop-icon { color: #666; }
+
+@media (prefers-reduced-motion: reduce) {
+  .quote-pop { animation: none; }
+}

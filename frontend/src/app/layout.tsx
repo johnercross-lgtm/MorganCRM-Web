@@ -9,5 +9,6 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="ru"><body>{children}</body></html>;
+  // Light from the first paint; the workspace switches to dark only if that was chosen.
+  return <html lang="ru" data-theme="light"><body>{children}</body></html>;
 }

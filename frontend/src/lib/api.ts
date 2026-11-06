@@ -72,10 +72,17 @@ export const api = {
       },
     ),
 
-  sendMessage: (chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string, mentions?: import('./types').ComposerMention[]) =>
+  sendMessage: (
+    chatID: string, text: string, replyToMessageID?: string, scheduledFor?: string,
+    mentions?: import('./types').ComposerMention[], quote?: { text: string; position: number },
+  ) =>
     request<Message>(`/chats/${id(chatID)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text, replyToMessageID, scheduledFor, mentions: mentions?.length ? mentions : undefined }),
+      body: JSON.stringify({
+        text, replyToMessageID, scheduledFor, mentions: mentions?.length ? mentions : undefined,
+        replyQuote: replyToMessageID ? quote?.text : undefined,
+        replyQuotePosition: replyToMessageID ? quote?.position : undefined,
+      }),
     }),
   /** Working bookmarks pinned to the Focus sidebar. */
   focusLinks: () => request<import('./types').FocusLink[]>('/focus/links'),
