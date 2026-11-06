@@ -20,6 +20,7 @@ import {
 
 import { ChatAvatar } from './ChatAvatar';
 import { ChatRow } from './ChatRow';
+import { ProjectAccesses } from './ProjectAccesses';
 import type { ChatActions } from './ChatMenu';
 import {
   FloatingPanel,
@@ -704,6 +705,8 @@ export function ProjectsWorkspace({
             </div>
           )}
         </section>
+
+        {selectedFolder && <ProjectAccesses projectID={selectedFolder.id} projectTitle={selectedFolder.title} />}
 
         {selectedFolder && (
           <section className="projects-section project-chats-section">

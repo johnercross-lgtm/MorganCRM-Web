@@ -1978,7 +1978,9 @@ actor TelegramEngine {
     }
 
     func deleteFolder(id: String) async throws -> CRMCatalogDTO {
+        let accessIDs = try await repository.projectAccesses(projectID: id).map(\.id)
         try await repository.deleteFolder(id: id)
+        for accessID in accessIDs { try? ProjectAccessImportService.removeStoredSecret(for: accessID) }
         return try await publishedCatalog()
     }
 

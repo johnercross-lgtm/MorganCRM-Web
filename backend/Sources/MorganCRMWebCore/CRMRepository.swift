@@ -325,6 +325,7 @@ actor CRMRepository {
     /// the reference. No chat is ever deleted. Native `CRMCatalog.deleteFolder`.
     func deleteFolder(id: String) throws {
         guard let folder = try folder(id: id) else { throw RepositoryError.recordMissing }
+        try execute("DELETE FROM crm_project_accesses WHERE project_id = ?", values: [.text(id)])
         try execute("UPDATE crm_folders SET parent_id = ? WHERE parent_id = ?",
                     values: [.text(folder.parentID), .text(id)])
         try execute("UPDATE crm_chats SET project_id = NULL WHERE project_id = ?", values: [.text(id)])
@@ -616,6 +617,119 @@ actor CRMRepository {
         try execute("DELETE FROM crm_client_accesses WHERE id = ?", values: [.text(id)])
     }
 
+    func projectAccesses(projectID: String) throws -> [CRMProjectAccessRecord] {
+        try query("""
+            SELECT * FROM crm_project_accesses WHERE project_id = ?
+            ORDER BY sort_order, title
+            """, values: [.text(projectID)]).map(makeProjectAccess)
+    }
+
+    func allProjectAccesses() throws -> [CRMProjectAccessRecord] {
+        try query("SELECT * FROM crm_project_accesses ORDER BY project_id, sort_order, title")
+            .map(makeProjectAccess)
+    }
+
+    func projectAccess(id: String) throws -> CRMProjectAccessRecord? {
+        try query("SELECT * FROM crm_project_accesses WHERE id = ?", values: [.text(id)])
+            .first.map(makeProjectAccess)
+    }
+
+    func projectAccess(sourceKey: String) throws -> CRMProjectAccessRecord? {
+        try query("SELECT * FROM crm_project_accesses WHERE source_key = ?", values: [.text(sourceKey)])
+            .first.map(makeProjectAccess)
+    }
+
+    @discardableResult
+    func createProjectAccess(
+        projectID: String,
+        sourceKey: String,
+        sourceName: String,
+        title: String
+    ) throws -> CRMProjectAccessRecord {
+        guard try folder(id: projectID) != nil else { throw RepositoryError.recordMissing }
+        guard sourceKey.isEmpty == false else { throw RepositoryError.invalidProjectAccessMapping }
+        if let existing = try projectAccess(sourceKey: sourceKey) {
+            guard existing.projectID == projectID else { throw RepositoryError.projectAccessMappingConflict }
+            return existing
+        }
+
+        let id = UUID().uuidString.lowercased()
+        let order = (try projectAccesses(projectID: projectID).count)
+        try execute("""
+            INSERT INTO crm_project_accesses(
+                id, project_id, source_key, source_name, title, login,
+                login_sync_state, password_sync_state, sort_order
+            ) VALUES (?, ?, ?, ?, ?, '', 'initial', 'initial', ?)
+            """, values: [
+                .text(id), .text(projectID), .text(sourceKey), .text(sourceName),
+                .text(title.isEmpty ? sourceName : title), .integer(Int64(order))
+            ])
+        guard let access = try projectAccess(id: id) else { throw RepositoryError.recordMissing }
+        return access
+    }
+
+    @discardableResult
+    func remapProjectAccess(id: String, projectID: String, sourceKey: String, sourceName: String, title: String) throws -> CRMProjectAccessRecord {
+        guard try folder(id: projectID) != nil, try projectAccess(id: id) != nil else {
+            throw RepositoryError.recordMissing
+        }
+        guard sourceKey.isEmpty == false else { throw RepositoryError.invalidProjectAccessMapping }
+        if let existing = try projectAccess(sourceKey: sourceKey), existing.id != id {
+            throw RepositoryError.projectAccessMappingConflict
+        }
+        try execute("""
+            UPDATE crm_project_accesses
+            SET project_id = ?, source_key = ?, source_name = ?, title = ?
+            WHERE id = ?
+            """, values: [
+                .text(projectID), .text(sourceKey), .text(sourceName),
+                .text(title.isEmpty ? sourceName : title), .text(id)
+            ])
+        guard let access = try projectAccess(id: id) else { throw RepositoryError.recordMissing }
+        return access
+    }
+
+    @discardableResult
+    func updateProjectAccessMetadata(id: String, sourceName: String, title: String) throws -> CRMProjectAccessRecord {
+        guard try projectAccess(id: id) != nil else { throw RepositoryError.recordMissing }
+        try execute("""
+            UPDATE crm_project_accesses SET source_name = ?, title = ? WHERE id = ?
+            """, values: [.text(sourceName), .text(title.isEmpty ? sourceName : title), .text(id)])
+        guard let access = try projectAccess(id: id) else { throw RepositoryError.recordMissing }
+        return access
+    }
+
+    @discardableResult
+    func updateProjectAccessLogin(id: String, login: String, syncState: String, syncedAt: Date?) throws -> CRMProjectAccessRecord {
+        guard try projectAccess(id: id) != nil else { throw RepositoryError.recordMissing }
+        try execute("""
+            UPDATE crm_project_accesses
+            SET login = ?, login_sync_state = ?, last_synced_at = COALESCE(?, last_synced_at)
+            WHERE id = ?
+            """, values: [
+                .text(login), .text(syncState), .real(syncedAt?.timeIntervalSince1970), .text(id)
+            ])
+        guard let access = try projectAccess(id: id) else { throw RepositoryError.recordMissing }
+        return access
+    }
+
+    @discardableResult
+    func updateProjectAccessPasswordState(id: String, syncState: String, syncedAt: Date?) throws -> CRMProjectAccessRecord {
+        guard try projectAccess(id: id) != nil else { throw RepositoryError.recordMissing }
+        try execute("""
+            UPDATE crm_project_accesses
+            SET password_sync_state = ?, last_synced_at = COALESCE(?, last_synced_at)
+            WHERE id = ?
+            """, values: [.text(syncState), .real(syncedAt?.timeIntervalSince1970), .text(id)])
+        guard let access = try projectAccess(id: id) else { throw RepositoryError.recordMissing }
+        return access
+    }
+
+    func deleteProjectAccess(id: String) throws {
+        guard try projectAccess(id: id) != nil else { throw RepositoryError.recordMissing }
+        try execute("DELETE FROM crm_project_accesses WHERE id = ?", values: [.text(id)])
+    }
+
     func usefulLinks(telegramID: Int64) throws -> [CRMUsefulLinkRecord] {
         try query("""
             SELECT * FROM crm_useful_links WHERE telegram_chat_id = ?
@@ -806,6 +920,16 @@ actor CRMRepository {
                 sort_order INTEGER NOT NULL DEFAULT 0
             )
             """)
+        try execute("""
+            CREATE TABLE IF NOT EXISTS crm_project_accesses (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, source_key TEXT NOT NULL UNIQUE,
+                source_name TEXT NOT NULL, title TEXT NOT NULL, login TEXT NOT NULL DEFAULT '',
+                login_sync_state TEXT NOT NULL DEFAULT 'initial',
+                password_sync_state TEXT NOT NULL DEFAULT 'initial',
+                last_synced_at REAL, sort_order INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+        try execute("CREATE INDEX IF NOT EXISTS idx_crm_project_accesses_project ON crm_project_accesses(project_id, sort_order)")
         try execute("""
             CREATE TABLE IF NOT EXISTS crm_useful_links (
                 id TEXT PRIMARY KEY, telegram_chat_id TEXT NOT NULL, title TEXT NOT NULL,
@@ -1014,6 +1138,20 @@ actor CRMRepository {
         )
     }
 
+    private func makeProjectAccess(_ row: SQLiteRow) -> CRMProjectAccessRecord {
+        CRMProjectAccessRecord(
+            id: text(row, "id") ?? "",
+            projectID: text(row, "project_id") ?? "",
+            title: text(row, "title") ?? "",
+            sourceName: text(row, "source_name") ?? "",
+            sourceKey: text(row, "source_key") ?? "",
+            login: text(row, "login") ?? "",
+            loginSyncState: text(row, "login_sync_state") ?? "initial",
+            passwordSyncState: text(row, "password_sync_state") ?? "initial",
+            lastSyncedAt: real(row, "last_synced_at").map(Date.init(timeIntervalSince1970:))
+        )
+    }
+
     private func makeFocusLink(_ row: SQLiteRow) -> CRMFocusLink {
         CRMFocusLink(
             id: text(row, "id") ?? "",
@@ -1184,6 +1322,8 @@ actor CRMRepository {
         case duplicateName
         case folderCycle
         case systemStatus
+        case invalidProjectAccessMapping
+        case projectAccessMappingConflict
 
         var errorDescription: String? {
             switch self {
@@ -1201,6 +1341,8 @@ actor CRMRepository {
             case .duplicateName: "Такое название уже занято."
             case .folderCycle: "Папку нельзя переместить внутрь самой себя."
             case .systemStatus: "Встроенный статус нельзя удалить — его можно переименовать или скрыть."
+            case .invalidProjectAccessMapping: "Не удалось определить идентификатор доступа проекта."
+            case .projectAccessMappingConflict: "Этот доступ проекта уже связан с другой записью."
             }
         }
     }

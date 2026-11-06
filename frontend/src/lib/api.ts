@@ -1,7 +1,8 @@
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask, CRMTaskInput,
   SystemSnapshot, ReactionOption,
-    FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot, Message, MessagePage, ServerEvent, UsefulLink, UsefulLinkInput,
+    FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot,
+    Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -206,6 +207,11 @@ export const api = {
   googleCalendars: () => request<GoogleCalendar[]>('/calendar/google/calendars'),
   googleCalendarEvents: (date: string, calendarID: string) =>
     request<GoogleCalendarAgenda>(`/calendar/google/events?${new URLSearchParams({ date, calendarID }).toString()}`),
+  importProjectAccesses: (input: ProjectAccessImportInput) =>
+    request<ProjectAccessImportResult>('/project-accesses/import', { method: 'POST', body: JSON.stringify(input) }),
+  projectAccesses: (projectID: string) => request<ProjectAccess[]>(`/projects/${id(projectID)}/accesses`),
+  projectAccessPassword: (accessID: string) => request<{ value: string }>(`/project-accesses/${id(accessID)}/password`),
+  deleteProjectAccess: (accessID: string) => request<{ status: string }>(`/project-accesses/${id(accessID)}`, { method: 'DELETE' }),
   configureGoogleCalendar: (settings: import('./types').GoogleCalendarSettings) =>
     request<GoogleCalendarSnapshot>('/settings/google-calendar', { method: 'PUT', body: JSON.stringify(settings) }),
   meetingLink: () => request<import('./types').MeetingLinkSettings>('/settings/meeting-link'),

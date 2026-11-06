@@ -481,6 +481,52 @@ struct ClientAccessDTO: Codable, Identifiable, Sendable {
     }
 }
 
+struct ProjectAccessDTO: Codable, Identifiable, Sendable {
+    let id: String
+    let projectID: String
+    let title: String
+    let sourceName: String
+    let login: String
+    let hasPassword: Bool
+    let lastImportedAt: Date?
+
+    init(_ record: CRMProjectAccessRecord, hasPassword: Bool) {
+        id = record.id
+        projectID = record.projectID
+        title = record.title
+        sourceName = "Импорт вручную"
+        login = record.login
+        self.hasPassword = hasPassword
+        lastImportedAt = record.lastSyncedAt
+    }
+}
+
+struct ProjectAccessImportRowInput: Decodable, Sendable {
+    let projectID: String?
+    let chatID: String?
+    let chatTitle: String?
+    let title: String?
+    let login: String
+    let password: String?
+}
+
+struct ProjectAccessImportIssueDTO: Codable, Sendable {
+    let rowNumber: Int
+    let reason: String
+}
+
+struct ProjectAccessImportResultDTO: Codable, Sendable {
+    let created: Int
+    let updated: Int
+    let unchanged: Int
+    let failed: Int
+    let issues: [ProjectAccessImportIssueDTO]
+}
+
+struct ProjectAccessImportInput: Decodable, Sendable {
+    let rows: [ProjectAccessImportRowInput]
+}
+
 struct UsefulLinkDTO: Codable, Identifiable, Sendable {
     let id: String
     let title: String

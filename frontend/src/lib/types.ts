@@ -318,6 +318,26 @@ export type GoogleCalendarEvent = {
 };
 export type GoogleCalendarAgenda = { date: string; calendarID: string; events: GoogleCalendarEvent[] };
 export type GoogleCalendarSnapshot = { configured: boolean; connected: boolean; events: GoogleCalendarEvent[]; error?: string };
+export type ProjectAccess = {
+  id: string; projectID: string; title: string; sourceName: string; login: string;
+  hasPassword: boolean; lastImportedAt?: DateValue;
+};
+export type ProjectAccessImportRow = {
+  projectID: string;
+  chatID?: string;
+  chatTitle?: string;
+  title?: string;
+  login: string;
+  password?: string;
+};
+export type ProjectAccessImportInput = { rows: ProjectAccessImportRow[] };
+export type ProjectAccessImportResult = {
+  created: number;
+  updated: number;
+  unchanged: number;
+  failed: number;
+  issues: { rowNumber: number; reason: string }[];
+};
 export type MeetingLinkSettings = { primaryMeetURL: string };
 export type GoogleCalendarSettings = { clientID: string; clientSecret: string; redirectURI?: string };
 

@@ -25,6 +25,8 @@ extension FocusNoteDTO: ResponseCodable {}
 extension GoogleCalendarSnapshotDTO: ResponseCodable {}
 extension GoogleCalendarDTO: ResponseCodable {}
 extension GoogleCalendarAgendaDTO: ResponseCodable {}
+extension ProjectAccessDTO: ResponseCodable {}
+extension ProjectAccessImportResultDTO: ResponseCodable {}
 extension MeetingLinkSettingsDTO: ResponseCodable {}
 extension HealthDTO: ResponseCodable {}
 extension SystemSnapshotDTO: ResponseCodable {}
@@ -37,6 +39,8 @@ public enum WebApplication {
         let eventHub = EventHub()
         let telegram = TelegramEngine(repository: repository, eventHub: eventHub)
         let googleCalendar = GoogleCalendarService()
+        ProjectAccessImportService.removeLegacyGoogleSheetsConfiguration()
+        let projectAccessImport = ProjectAccessImportService(repository: repository)
         let meetingLink = MeetingLinkService()
         let systemMonitor = SystemMonitor()
         await telegram.start()
@@ -431,6 +435,28 @@ public enum WebApplication {
         }
         router.get("/api/calendar/google") { _, _ async -> GoogleCalendarSnapshotDTO in
             await googleCalendar.snapshot()
+        }
+        router.post("/api/project-accesses/import") { request, context async throws -> ProjectAccessImportResultDTO in
+            let input = try await request.decode(as: ProjectAccessImportInput.self, context: context)
+            do { return try await projectAccessImport.importRows(input.rows) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/projects/{projectID}/accesses") { _, context async throws -> [ProjectAccessDTO] in
+            let projectID = try context.parameters.require("projectID")
+            do { return try await projectAccessImport.projectAccesses(projectID: projectID) }
+            catch { throw httpError(error) }
+        }
+        router.get("/api/project-accesses/{id}/password") { _, context async throws -> SecretValueDTO in
+            let id = try context.parameters.require("id")
+            do { return try await projectAccessImport.projectAccessPassword(id: id) }
+            catch { throw httpError(error) }
+        }
+        router.delete("/api/project-accesses/{id}") { _, context async throws -> HealthDTO in
+            let id = try context.parameters.require("id")
+            do {
+                try await projectAccessImport.deleteProjectAccess(id: id)
+                return HealthDTO(status: "ok")
+            } catch { throw httpError(error) }
         }
         router.get("/api/calendar/google/calendars") { _, _ async throws -> [GoogleCalendarDTO] in
             do { return try await googleCalendar.calendars() }

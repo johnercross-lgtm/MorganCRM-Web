@@ -9,8 +9,44 @@ const forwardableHeaders = [
   'if-range',
 ];
 
+const localSensitiveRoutes = [
+  /^\/api\/chats\/[^/]+\/accesses$/,
+  /^\/api\/accesses\/[^/]+(?:\/password)?$/,
+  /^\/api\/projects\/[^/]+\/accesses$/,
+  /^\/api\/project-accesses\/[^/]+(?:\/password)?$/,
+  /^\/api\/project-accesses\/import$/,
+];
+
+function isSensitivePath(pathname: string): boolean {
+  return localSensitiveRoutes.some((route) => route.test(pathname));
+}
+
+function isLocalSensitiveRequest(request: NextRequest, pathname: string): boolean {
+  if (!isSensitivePath(pathname)) return true;
+
+  const hostHeader = request.headers.get('host');
+  let requestOrigin: string;
+  try {
+    requestOrigin = hostHeader
+      ? new URL(`${request.nextUrl.protocol}//${hostHeader}`).origin
+      : request.nextUrl.origin;
+  } catch {
+    return false;
+  }
+  const hostname = new URL(requestOrigin).hostname.toLowerCase();
+  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+  const origin = request.headers.get('origin');
+  const fetchSite = request.headers.get('sec-fetch-site');
+  const isSameOrigin = fetchSite === 'same-origin' && (!origin || origin === requestOrigin);
+
+  return isLocalHost && isSameOrigin;
+}
+
 async function forward(request: NextRequest): Promise<Response> {
   const incoming = new URL(request.url);
+  if (!isLocalSensitiveRequest(request, incoming.pathname)) {
+    return Response.json({ error: 'Эти доступы доступны только в локальном окне MorganCRM.' }, { status: 403 });
+  }
   const headers = new Headers();
   for (const name of forwardableHeaders) {
     const value = request.headers.get(name);
@@ -39,6 +75,7 @@ async function forward(request: NextRequest): Promise<Response> {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }
+    if (isSensitivePath(incoming.pathname)) responseHeaders.set('cache-control', 'no-store, private');
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch {
     return Response.json({ error: 'Сервер MorganCRM Web недоступен. Запустите локальный backend.' }, { status: 502 });
