@@ -13,6 +13,7 @@ import { MessageTimeline } from './MessageTimeline';
 import { ChatOrbs } from './ChatOrbs';
 import { ProjectsWorkspace } from './ProjectsWorkspace';
 import { FOCUS_LINKS_EVENT } from './FocusLinks';
+import { TextExpander } from './TextExpander';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
@@ -1152,6 +1153,7 @@ export function MorganCRMWorkspace() {
         onSendMeeting={(chatID, text, scheduledFor) => handleSend(chatID, text, undefined, scheduledFor)}
         onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
       />}
+      <TextExpander />
       <ChatOrbs
         chats={allChats}
         catalog={catalog}

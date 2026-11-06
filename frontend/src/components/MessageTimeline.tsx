@@ -2248,7 +2248,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
         </div>
       )}
 
-      <div className="composer">
+      <div className="composer" data-expand-scope>
         <input
           ref={fileInput}
           type="file"
@@ -2316,11 +2316,12 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, canSend, on
           placeholder="Сообщение…"
           rows={1}
           aria-label="Сообщение"
+          data-expand-title={`Сообщение · ${chat.title}`}
         />
         <span className="composer-hint">⌘V — файл · ⇧ Enter — новая строка</span>
         {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('audio')} title="Записать голосовое" disabled={busy} aria-label="Записать голосовое"><Mic size={16} /></button>}
         {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('video')} title="Записать видео" disabled={busy} aria-label="Записать видео"><Video size={16} /></button>}
-        <button className="send-button" onClick={() => void submit()} disabled={!canSubmit} aria-label="Отправить сообщение">
+        <button className="send-button" onClick={() => void submit()} disabled={!canSubmit} aria-label="Отправить сообщение" data-expand-submit="Отправить">
           {busy ? <LoaderCircle size={17} className="spin" /> : <Send size={16} />}
         </button>
       </div>
