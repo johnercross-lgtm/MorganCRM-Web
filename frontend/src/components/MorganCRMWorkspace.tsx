@@ -637,7 +637,8 @@ export function MorganCRMWorkspace() {
     if (!quickChatID) return undefined;
 
     const handleQuickChatKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeQuickChat();
+      // A dialog opened from the quick chat (tasks, a meeting) takes the first Esc.
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.cc-overlay, .meeting-invite-backdrop')) closeQuickChat();
     };
 
     window.addEventListener('keydown', handleQuickChatKeyDown);

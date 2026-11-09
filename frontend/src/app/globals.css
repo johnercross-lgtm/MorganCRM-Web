@@ -3251,7 +3251,8 @@ html[data-theme='light'] .quick-chat-content .conversation-header {
 
 /* Photo/video preview and meeting dialog. */
 .media-preview-backdrop,
-.meeting-invite-backdrop {
+.meeting-invite-backdrop,
+.cc-overlay {
   z-index: 260 !important;
 }
 
