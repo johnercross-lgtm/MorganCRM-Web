@@ -788,7 +788,9 @@ function CalendarPanel({
       .catch((reason) => {
         if (!cancelled) {
           onMonthEvents([]);
-          console.error('Не удалось загрузить события месяца:', reason);
+          // The day's request shows the reason on the card; a second, red
+          // console error for the same expired authorization is only noise.
+          console.warn('Не удалось загрузить события месяца:', reason);
         }
       });
 
