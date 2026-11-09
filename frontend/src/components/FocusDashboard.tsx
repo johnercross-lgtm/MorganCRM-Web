@@ -18,6 +18,7 @@ import { ChatAvatar } from './ChatAvatar';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { api } from '@/lib/api';
 import { formatAgendaDate, formatAgendaTime, kyivDateKey } from '@/lib/google-calendar';
+import { NoteSheet, noteHeading } from './NoteSheet';
 import type { Chat, CRMCatalog, CRMTask, FocusData, FocusNote, GoogleCalendar, MentionFeedItem, GoogleCalendarEvent, GoogleCalendarSnapshot } from '@/lib/types';
 
 
@@ -252,6 +253,8 @@ export function FocusDashboard({
 
           <WorkspaceNotesWidget
             notes={workspaceNotes}
+            chatChoices={chatChoices}
+            onSend={onSendMeeting}
             onCreate={onCreateWorkspaceNote}
             onUpdate={onUpdateWorkspaceNote}
             onDelete={onDeleteWorkspaceNote}
@@ -1064,117 +1067,21 @@ function CalendarEventRow({ event }: { event: GoogleCalendarEvent }) {
 
 function WorkspaceNotesWidget({
   notes,
+  chatChoices,
   onCreate,
   onUpdate,
   onDelete,
+  onSend,
 }: {
   notes: FocusNote[];
+  chatChoices: Chat[];
   onCreate: (title: string, text: string) => Promise<void>;
   onUpdate: (id: string, title: string, text: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onSend: (chatID: string, text: string, scheduledFor?: string) => Promise<void>;
 }) {
-  const [open, setOpen] = useState(false);
-  const [activeNote, setActiveNote] = useState<FocusNote>();
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  const noteTitle = (note: FocusNote) => {
-    const explicit = note.title?.trim();
-    if (explicit) return explicit;
-
-    const firstLine = note.text
-      .split(/\r?\n/)
-      .map((part) => part.trim())
-      .find(Boolean);
-
-    return firstLine?.slice(0, 80) || 'Без названия';
-  };
-
-  const createNote = () => {
-    setActiveNote(undefined);
-    setTitle('');
-    setBody('');
-    setError('');
-    setOpen(true);
-  };
-
-  const openNote = (note: FocusNote) => {
-    setActiveNote(note);
-    setTitle(noteTitle(note));
-    setBody(note.text);
-    setError('');
-    setOpen(true);
-  };
-
-  const close = () => {
-    if (saving) return;
-    setOpen(false);
-    setActiveNote(undefined);
-    setError('');
-  };
-
-  const save = async () => {
-    const cleanTitle = title.trim();
-    const cleanBody = body.trim();
-
-    if (!cleanTitle) {
-      setError('Напишите тему заметки.');
-      return;
-    }
-
-    if (!cleanBody) {
-      setError('Напишите текст заметки.');
-      return;
-    }
-
-    setSaving(true);
-    setError('');
-
-    try {
-      if (activeNote) {
-        await onUpdate(activeNote.id, cleanTitle, cleanBody);
-      } else {
-        await onCreate(cleanTitle, cleanBody);
-      }
-
-      setOpen(false);
-      setActiveNote(undefined);
-      setTitle('');
-      setBody('');
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : 'Не удалось сохранить заметку.',
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const remove = async () => {
-    if (!activeNote || saving) return;
-    if (!window.confirm(`Удалить заметку «${noteTitle(activeNote)}»?`)) return;
-
-    setSaving(true);
-    setError('');
-
-    try {
-      await onDelete(activeNote.id);
-      setOpen(false);
-      setActiveNote(undefined);
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : 'Не удалось удалить заметку.',
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
+  // `null` is a new note; a note is opened as a sheet, never straight into an editor.
+  const [sheet, setSheet] = useState<FocusNote | null>();
 
   return (
     <>
@@ -1183,7 +1090,7 @@ function WorkspaceNotesWidget({
         className="focus-note-add"
         aria-label="Добавить заметку"
         title="Добавить заметку"
-        onClick={createNote}
+        onClick={() => setSheet(null)}
       >
         <Plus size={15} />
       </button>
@@ -1195,10 +1102,10 @@ function WorkspaceNotesWidget({
               key={note.id}
               type="button"
               className="focus-note-topic"
-              onClick={() => openNote(note)}
+              onClick={() => setSheet(note)}
             >
               <NotebookPen size={12} />
-              <span>{noteTitle(note)}</span>
+              <span>{noteHeading(note)}</span>
             </button>
           ))}
         </div>
@@ -1206,111 +1113,24 @@ function WorkspaceNotesWidget({
         <button
           type="button"
           className="focus-note-empty"
-          onClick={createNote}
+          onClick={() => setSheet(null)}
         >
           <Plus size={13} />
           Первая заметка
         </button>
       )}
 
-      {open && (
-        <div
-          className="focus-note-dialog-backdrop"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) close();
-          }}
-        >
-          <section
-            className="focus-note-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={activeNote ? 'Заметка' : 'Новая заметка'}
-          >
-            <header>
-              <div>
-                <span className="focus-note-dialog-kicker">
-                  {activeNote ? 'ЗАМЕТКА' : 'НОВАЯ ЗАМЕТКА'}
-                </span>
-                <strong>
-                  {activeNote ? noteTitle(activeNote) : 'Добавить заметку'}
-                </strong>
-              </div>
-
-              <button
-                type="button"
-                className="focus-note-dialog-close"
-                onClick={close}
-                disabled={saving}
-                aria-label="Закрыть"
-              >
-                ×
-              </button>
-            </header>
-
-            <label className="focus-note-field">
-              <span>Тема</span>
-              <input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder="Например: План на неделю"
-                maxLength={160}
-                autoFocus
-                disabled={saving}
-              />
-            </label>
-
-            <label className="focus-note-field">
-              <span>Текст</span>
-              <textarea
-                value={body}
-                onChange={(event) => setBody(event.target.value)}
-                placeholder="Напишите заметку…"
-                disabled={saving}
-              />
-            </label>
-
-            {error && (
-              <p className="workspace-note-error" role="status">
-                {error}
-              </p>
-            )}
-
-            <footer>
-              {activeNote && (
-                <button
-                  type="button"
-                  className="focus-note-delete"
-                  onClick={() => void remove()}
-                  disabled={saving}
-                >
-                  <Trash2 size={13} />
-                  Удалить
-                </button>
-              )}
-
-              <span />
-
-              <button
-                type="button"
-                className="focus-note-secondary"
-                onClick={close}
-                disabled={saving}
-              >
-                Отмена
-              </button>
-
-              <button
-                type="button"
-                className="focus-note-save"
-                onClick={() => void save()}
-                disabled={saving || !title.trim() || !body.trim()}
-              >
-                {saving ? 'Сохраняю…' : 'Сохранить'}
-              </button>
-            </footer>
-          </section>
-        </div>
+      {sheet !== undefined && (
+        <NoteSheet
+          key={sheet?.id ?? 'new'}
+          note={sheet ?? undefined}
+          chatChoices={chatChoices}
+          onClose={() => setSheet(undefined)}
+          onCreate={onCreate}
+          onUpdate={onUpdate}
+          onDelete={onDelete}
+          onSend={onSend}
+        />
       )}
     </>
   );
