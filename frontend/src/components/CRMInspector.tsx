@@ -8,6 +8,7 @@ import {
 import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
 import type { CatalogActions } from './WorkspaceSidebar';
+import { CatalogPicker, type PickerItem } from './CatalogPicker';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { ClientResources } from './ClientResources';
 import { ChatAvatar } from './ChatAvatar';
@@ -90,6 +91,21 @@ export function CRMInspector({
 
   const status = statusOf(chat, catalog.statuses);
   const folders = chatFolders(chat, catalog.folders);
+  const folderItems: PickerItem[] = folderTree(catalog.folders, new Set()).map(({ folder }) => {
+    const names: string[] = [];
+    for (let at: typeof folder | undefined = folder, guard = 0; at && guard < 8; guard += 1) {
+      names.unshift(at.title);
+      at = at.parentID ? catalog.folders.find((entry) => entry.id === at!.parentID) : undefined;
+    }
+    return { id: folder.id, title: folder.title, color: folder.color, depth: names.length - 1, path: names.join(' / '), count: folder.chatCount };
+  });
+  /** Ticks a folder on or off. The first one ticked is the main one; removing it promotes the next. */
+  const toggleFolder = async (id: string) => {
+    const ids = folders.map((folder) => folder.id);
+    const next = ids.includes(id) ? ids.filter((entry) => entry !== id) : [...ids, id];
+    if (next.length === 0) await save({ clearProject: true, additionalProjectIDs: [] });
+    else await save({ projectID: next[0], additionalProjectIDs: next.slice(1) });
+  };
   const tags = lookup(catalog.tags, chat.tagIDs);
   const labels = lookup(catalog.labels, chat.labelIDs);
   const openTasks = tasks.filter((task) => !task.isCompleted);
@@ -113,81 +129,38 @@ export function CRMInspector({
           <div className="cc-rows">
             <Row label="Папка">
               <div className="cc-chip-line">
-                <PickerButton
-                  label={folders[0]?.title ?? 'Без папки'}
-                  tone={folders[0]?.color}
-                  icon={<Folder size={12} />}
-                  render={(close) => (
-                    <div className="menu-panel">
-                      <MenuHeading>Основная папка</MenuHeading>
-                      <MenuItem label="Без папки" icon={<CircleSlash size={13} />} onClick={() => { void save({ clearProject: true }); close(); }} />
-                      {folderTree(catalog.folders, new Set()).map(({ folder, depth }) => (
-                        <MenuItem
-                          key={folder.id}
-                          label={`${'  '.repeat(depth)}${folder.title}`}
-                          icon={<Folder size={13} className={chat.projectID === folder.id ? 'chosen-icon' : ''} />}
-                          onClick={() => { void save({ projectID: folder.id }); close(); }}
-                        />
-                      ))}
-                      <MenuSeparator />
-                      {folders[0] && <InlineTextForm
-                        initialValue={folders[0].title}
-                        placeholder="Переименовать папку"
-                        submitLabel="Сохранить"
-                        autoFocus={false}
-                        onSubmit={(title) => { void catalogActions.updateFolder(folders[0]!.id, { title }); close(); }}
-                      />}
-                      <InlineTextForm
-                        placeholder="Новая папка"
-                        submitLabel="Создать"
-                        autoFocus={false}
-                        onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
-                          const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
-                          if (created) void save({ projectID: created.id });
-                          close();
-                        })}
-                      />
-                    </div>
-                  )}
-                />
-                {folders.slice(1).map((folder) => (
-                  <span key={folder.id} className={`cc-chip tone-${folder.color}`}>
+                {folders.map((folder, index) => (
+                  <span key={folder.id} className={`cc-chip tone-${folder.color}`} title={index === 0 ? 'Основная папка' : 'Дополнительная папка'}>
+                    <Folder size={10} />
                     <span>{folder.title}</span>
-                    <button type="button" aria-label={`Убрать из «${folder.title}»`}
-                      onClick={() => void save({ additionalProjectIDs: chat.additionalProjectIDs.filter((id) => id !== folder.id) })}>
+                    <button type="button" aria-label={`Убрать из «${folder.title}»`} onClick={() => void toggleFolder(folder.id)}>
                       <X size={10} />
                     </button>
                   </span>
                 ))}
                 <PickerButton
-                  compact
-                  label="+"
-                  hint="Добавить папку"
+                  compact={folders.length > 0}
+                  label={folders.length ? '+' : 'Без папки'}
+                  hint={folders.length ? 'Папки' : 'Выбрать папку'}
+                  icon={folders.length ? undefined : <Folder size={12} />}
                   render={(close) => (
-                    <div className="menu-panel">
-                      <MenuHeading>Добавить в папку</MenuHeading>
-                      {folderTree(catalog.folders, new Set())
-                        .filter(({ folder }) => folder.id !== chat.projectID && !chat.additionalProjectIDs.includes(folder.id))
-                        .map(({ folder, depth }) => (
-                          <MenuItem
-                            key={folder.id}
-                            label={`${'  '.repeat(depth)}${folder.title}`}
-                            icon={<Folder size={13} />}
-                            onClick={() => { void save({ additionalProjectIDs: [...chat.additionalProjectIDs, folder.id] }); close(); }}
-                          />
-                        ))}
-                      <MenuSeparator />
-                      <InlineTextForm
-                        placeholder="Новая папка"
-                        submitLabel="Создать"
-                        autoFocus={false}
-                        onSubmit={(title) => void catalogActions.createFolder(title).then((next) => {
-                          const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
-                          if (created) void save({ additionalProjectIDs: [...chat.additionalProjectIDs, created.id] });
-                          close();
-                        })}
-                      />
-                    </div>
+                    <CatalogPicker
+                      heading="Папки"
+                      mode="multi"
+                      kind="folder"
+                      items={folderItems}
+                      selected={folders.map((folder) => folder.id)}
+                      primaryID={chat.projectID}
+                      onToggle={(id) => void toggleFolder(id)}
+                      onPrimary={(id) => void save({ projectID: id, additionalProjectIDs: folders.map((folder) => folder.id).filter((entry) => entry !== id) })}
+                      createNoun="папку"
+                      onCreate={async (title) => {
+                        const next = await catalogActions.createFolder(title);
+                        const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                        if (created) await toggleFolder(created.id);
+                      }}
+                      onClose={close}
+                    />
                   )}
                 />
               </div>
@@ -199,35 +172,21 @@ export function CRMInspector({
                 tone={status?.color}
                 dot={Boolean(status)}
                 render={(close) => (
-                  <div className="menu-panel">
-                    <MenuHeading>Статус</MenuHeading>
-                    {statusChoices(chat, catalog).map((option) => (
-                      <MenuItem
-                        key={option.id}
-                        label={option.title}
-                        icon={<span className={`dot tone-${option.color} ${option.id === chat.statusID ? 'chosen' : ''}`} />}
-                        onClick={() => { void save({ statusID: option.id }); close(); }}
-                      />
-                    ))}
-                    <MenuSeparator />
-                    {status && <InlineTextForm
-                      initialValue={status.title}
-                      placeholder="Переименовать статус"
-                      submitLabel="Сохранить"
-                      autoFocus={false}
-                      onSubmit={(title) => { void catalogActions.updateStatus(status.id, { title }); close(); }}
-                    />}
-                    <InlineTextForm
-                      placeholder="Новый статус"
-                      submitLabel="Создать"
-                      autoFocus={false}
-                      onSubmit={(title) => void catalogActions.createStatus(title).then((next) => {
-                        const created = next.statuses.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
-                        if (created) void save({ statusID: created.id });
-                        close();
-                      })}
-                    />
-                  </div>
+                  <CatalogPicker
+                    heading="Статус"
+                    mode="single"
+                    kind="dot"
+                    items={statusChoices(chat, catalog).map((option) => ({ id: option.id, title: option.title, color: option.color, count: option.chatCount }))}
+                    selected={chat.statusID ? [chat.statusID] : []}
+                    onToggle={(id) => void save({ statusID: id })}
+                    createNoun="статус"
+                    onCreate={async (title) => {
+                      const next = await catalogActions.createStatus(title);
+                      const created = next.statuses.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+                      if (created) await save({ statusID: created.id });
+                    }}
+                    onClose={close}
+                  />
                 )}
               />
             </Row>
@@ -543,7 +502,7 @@ function PickerButton({ label, tone, icon, hint, dot = false, compact = false, r
   );
 }
 
-function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '', onCreate, onRename }: {
+function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '', onCreate }: {
   assigned: CRMVocabulary[];
   all: CRMVocabulary[];
   onChange: (ids: string[]) => void;
@@ -551,7 +510,7 @@ function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '',
   icon: React.ReactNode;
   prefix?: string;
   onCreate: (title: string) => Promise<import('@/lib/types').CRMCatalog>;
-  onRename: (id: string, title: string) => Promise<import('@/lib/types').CRMCatalog>;
+  onRename?: (id: string, title: string) => Promise<import('@/lib/types').CRMCatalog>;
 }) {
   const assignedIDs = assigned.map((entry) => entry.id);
   return (
@@ -569,39 +528,22 @@ function VocabularyLine({ assigned, all, onChange, emptyHint, icon, prefix = '',
         label={assigned.length ? '+' : emptyHint}
         hint={emptyHint}
         render={(close) => (
-          <div className="menu-panel">
-            <MenuHeading>{emptyHint}</MenuHeading>
-            {all.filter((entry) => !assignedIDs.includes(entry.id)).length === 0 && (
-              <div className="menu-empty">Всё уже добавлено. Создать новую можно в левой панели.</div>
-            )}
-            {all.filter((entry) => !assignedIDs.includes(entry.id)).map((entry) => (
-              <MenuItem
-                key={entry.id}
-                label={entry.title}
-                icon={<span className={`dot tone-${entry.color}`} />}
-                onClick={() => { onChange([...assignedIDs, entry.id]); close(); }}
-              />
-            ))}
-            <MenuSeparator />
-            {assigned[0] && <InlineTextForm
-              initialValue={vocabularyTitle(assigned[0].title)}
-              placeholder="Переименовать"
-              submitLabel="Сохранить"
-              autoFocus={false}
-              onSubmit={(title) => { void onRename(assigned[0]!.id, title); close(); }}
-            />}
-            <InlineTextForm
-              placeholder={prefix ? 'Новая метка' : 'Новый ярлык'}
-              submitLabel="Создать"
-              autoFocus={false}
-              onSubmit={(title) => void onCreate(title).then((next) => {
-                const entries = prefix ? next.tags : next.labels;
-                const created = entries.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
-                if (created) onChange([...assignedIDs, created.id]);
-                close();
-              })}
-            />
-          </div>
+          <CatalogPicker
+            heading={prefix ? 'Метки' : 'Ярлыки'}
+            mode="multi"
+            kind="dot"
+            items={all.map((entry) => ({ id: entry.id, title: vocabularyTitle(entry.title), color: entry.color, count: entry.chatCount }))}
+            selected={assignedIDs}
+            onToggle={(id) => onChange(assignedIDs.includes(id) ? assignedIDs.filter((entry) => entry !== id) : [...assignedIDs, id])}
+            createNoun={prefix ? 'метку' : 'ярлык'}
+            onCreate={async (title) => {
+              const next = await onCreate(title);
+              const entries = prefix ? next.tags : next.labels;
+              const created = entries.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
+              if (created) onChange([...assignedIDs, created.id]);
+            }}
+            onClose={close}
+          />
         )}
       />
     </div>

@@ -1,0 +1,132 @@
+/* The searchable list for folders, statuses, labels and tags (components/CatalogPicker.tsx). */
+
+.floating-panel:has(.catalog-picker) { width: 272px; max-width: 272px; padding: 0; overflow: hidden; }
+
+.catalog-picker { display: grid; }
+
+.catalog-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 6px 6px 2px;
+  padding: 0 9px;
+  height: 32px;
+  border: 1px solid #e4e8ee;
+  border-radius: 9px;
+  color: #98a1ab;
+  background: #f7f8fa;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.catalog-search:focus-within { border-color: #7aa6ec; background: #fff; }
+
+.catalog-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  color: #1f2933;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.catalog-list { display: grid; gap: 1px; max-height: 292px; padding: 4px 5px 5px; overflow-y: auto; scrollbar-width: thin; }
+
+.catalog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  color: #3a4552;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.catalog-row.active { background: #f0f3f7; }
+.catalog-row.chosen { color: #1f2933; font-weight: 600; }
+.catalog-row:disabled { opacity: .6; cursor: default; }
+
+.catalog-mark { display: grid; width: 16px; flex: none; place-items: center; color: var(--tone, #98a1ab); }
+.catalog-row.none .catalog-mark,
+.catalog-row.create .catalog-mark { color: #98a1ab; }
+.catalog-row.create { color: #2f66b3; }
+.catalog-row.create .catalog-mark { color: #2f66b3; }
+
+.catalog-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tone, #98a1ab); }
+.catalog-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog-count { flex: none; color: #98a1ab; font-size: 11px; font-variant-numeric: tabular-nums; }
+.catalog-check { flex: none; color: #3f7bd0; }
+.catalog-row kbd { flex: none; padding: 1px 5px; border: 1px solid #d6dce4; border-radius: 5px; color: #8793a0; background: #fff; font: inherit; font-size: 10.5px; }
+.catalog-empty { padding: 12px 8px; color: #98a1ab; font-size: 12px; text-align: center; }
+
+.catalog-star {
+  flex: none;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: #b3bcc7;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease, color 100ms ease;
+}
+
+.catalog-row:hover .catalog-star,
+.catalog-star.on,
+.catalog-star:focus-visible { opacity: 1; }
+.catalog-star:hover { color: #d9a23f; background: #fbf5e0; }
+.catalog-star.on { color: #d9a23f; }
+.catalog-star.on svg { fill: currentColor; }
+
+.catalog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 6px 12px;
+  border-top: 1px solid #eef0f4;
+  color: #8793a0;
+  font-size: 11.5px;
+}
+
+.catalog-foot button {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  color: #fff;
+  background: #3f7bd0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.catalog-foot button:hover { background: #4a88df; }
+
+/* Dark theme (the app's dark palette is the one in globals.css without data-theme='light'). */
+html:not([data-theme='light']) .catalog-search { border-color: #3a3a3a; color: #8a8a8a; background: #181818; }
+html:not([data-theme='light']) .catalog-search:focus-within { border-color: #4a86d8; background: #121212; }
+html:not([data-theme='light']) .catalog-search input { color: #eee; }
+html:not([data-theme='light']) .catalog-row { color: #cfcfcf; }
+html:not([data-theme='light']) .catalog-row.active { background: #2a2a2a; }
+html:not([data-theme='light']) .catalog-row.chosen { color: #fff; }
+html:not([data-theme='light']) .catalog-row.create,
+html:not([data-theme='light']) .catalog-row.create .catalog-mark { color: #8db6ef; }
+html:not([data-theme='light']) .catalog-row kbd { border-color: #444; color: #9a9a9a; background: #1a1a1a; }
+html:not([data-theme='light']) .catalog-foot { border-top-color: #333; color: #9a9a9a; }
+
+@media (prefers-reduced-motion: reduce) {
+  .catalog-search, .catalog-star { transition: none; }
+}
