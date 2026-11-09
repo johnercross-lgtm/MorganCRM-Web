@@ -1,0 +1,42 @@
+/* Translation card over selected English text (components/TranslateSelection.tsx). */
+
+.translate-card {
+  position: fixed;
+  z-index: 244;
+  width: 320px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 9px 12px 11px;
+  border: 1px solid #343434;
+  border-radius: 13px;
+  color: #ececec;
+  background: rgba(26, 26, 26, .94);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, .38);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  animation: translate-in 220ms cubic-bezier(.2, .8, .2, 1);
+  scrollbar-width: thin;
+}
+
+.translate-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; color: #8d8d8d; font-size: 10.5px; font-weight: 650; letter-spacing: .06em; }
+.translate-head span { flex: 1; }
+.translate-head button { width: 22px; height: 22px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 7px; color: #9a9a9a; background: transparent; cursor: pointer; }
+.translate-head button:hover { color: #fff; background: #2d2d2d; }
+.translate-card p { margin: 0; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line; animation: translate-text 260ms ease-out; }
+
+.translate-skeleton { display: grid; gap: 6px; padding: 3px 0; }
+.translate-skeleton span { height: 9px; border-radius: 5px; background: linear-gradient(90deg, #2a2a2a 25%, #3a3a3a 50%, #2a2a2a 75%); background-size: 200% 100%; animation: translate-shimmer 1.2s linear infinite; }
+.translate-skeleton span:last-child { width: 62%; }
+
+@keyframes translate-in { from { opacity: 0; transform: translateY(-5px) scale(.97); } }
+@keyframes translate-text { from { opacity: 0; } }
+@keyframes translate-shimmer { to { background-position: -200% 0; } }
+
+html[data-theme='light'] .translate-card { color: #1f1f1f; border-color: #e0e0e0; background: rgba(255, 255, 255, .95); box-shadow: 0 14px 38px rgba(0, 0, 0, .13); }
+html[data-theme='light'] .translate-head { color: #8a8a8a; }
+html[data-theme='light'] .translate-head button:hover { color: #111; background: #f0f0f0; }
+html[data-theme='light'] .translate-skeleton span { background: linear-gradient(90deg, #ececec 25%, #f6f6f6 50%, #ececec 75%); background-size: 200% 100%; }
+
+@media (prefers-reduced-motion: reduce) {
+  .translate-card, .translate-card p, .translate-skeleton span { animation: none; }
+}

@@ -15,6 +15,7 @@ import { ProjectsWorkspace } from './ProjectsWorkspace';
 import { FOCUS_LINKS_EVENT } from './FocusLinks';
 import { TextExpander } from './TextExpander';
 import { MessageDragLayer } from './MessageDrag';
+import { TranslateSelection } from './TranslateSelection';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
@@ -1264,6 +1265,7 @@ export function MorganCRMWorkspace() {
       />}
       <TextExpander />
       <MessageDragLayer onOpenChat={(chatID) => openChat(chatID)} />
+      <TranslateSelection />
       <ChatOrbs
         chats={allChats}
         catalog={catalog}

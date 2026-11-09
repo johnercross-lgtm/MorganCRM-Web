@@ -631,6 +631,12 @@ public enum WebApplication {
             headers[.contentDisposition] = "attachment; filename*=UTF-8''\(encodedName)"
             return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
         }
+        let translation = TranslationService()
+        router.post("/api/translate") { request, context async throws -> TranslationDTO in
+            let input = try await request.decode(as: TranslateInput.self, context: context)
+            do { return try await translation.translate(input.text, target: input.target ?? "ru") }
+            catch { throw httpError(error) }
+        }
         router.get("/api/media/{fileID}") { request, context async throws -> Response in
             let rawFileID = try context.parameters.require("fileID")
 

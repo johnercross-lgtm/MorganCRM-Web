@@ -74,3 +74,13 @@ final class ChatExportRendererTests: XCTestCase {
         XCTAssertEqual(ChatExportRenderer.uniqueFileName("../x", used: &used), ".._x")
     }
 }
+
+final class TranslationParsingTests: XCTestCase {
+    func testParsesJoinedSegmentsAndDetectedLanguage() {
+        let json = #"[[["Привет, ","Hello, ",null,null,1],["мир","world",null,null,1]],null,"en"]"#
+        let result = TranslationService.parse(Data(json.utf8))
+        XCTAssertEqual(result?.text, "Привет, мир")
+        XCTAssertEqual(result?.detected, "en")
+        XCTAssertNil(TranslationService.parse(Data("[]".utf8)))
+    }
+}
