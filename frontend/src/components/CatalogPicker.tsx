@@ -30,7 +30,8 @@ type Props = {
   primaryID?: string;
   onPrimary?: (id: string) => void;
   createNoun: string;
-  onCreate: (title: string) => Promise<void> | void;
+  /** Without it the list only chooses; it never offers to create. */
+  onCreate?: (title: string) => Promise<void> | void;
   onClose: () => void;
 };
 
@@ -57,7 +58,7 @@ export function CatalogPicker({
   const searching = trimmed.length > 0;
   const visible = useMemo(() => items.filter((item) => matches(item, query)), [items, query]);
   const exact = items.some((item) => item.title.trim().toLowerCase() === trimmed.toLowerCase().replace(/^#+/, ''));
-  const canCreate = searching && !exact;
+  const canCreate = Boolean(onCreate) && searching && !exact;
   // Rows the keyboard walks: the "none" row (when not searching), matches, then "create".
   const rowCount = (noneLabel && !searching ? 1 : 0) + visible.length + (canCreate ? 1 : 0);
 
@@ -71,7 +72,7 @@ export function CatalogPicker({
     if (!canCreate || busy) return;
     setBusy(true);
     try {
-      await onCreate(trimmed.replace(/^#+\s*/, ''));
+      await onCreate?.(trimmed.replace(/^#+\s*/, ''));
       setQuery('');
       if (mode === 'single') onClose();
     } finally {

@@ -43,4 +43,16 @@ final class AlbumSendRequestTests: XCTestCase {
         let reply = request["reply_to"] as? [String: Any]
         XCTAssertEqual(reply?["message_id"] as? Int64, 123)
     }
+
+    func testFilesAlbumTakesAnyTypeAndKeepsOriginalBytes() {
+        XCTAssertFalse(AlbumSendRequest.accepts(["image/jpeg", "application/pdf"]))
+        XCTAssertTrue(AlbumSendRequest.accepts(["image/jpeg", "application/pdf"], asFile: true))
+        XCTAssertFalse(AlbumSendRequest.accepts(["image/jpeg"], asFile: true))
+
+        let content = TelegramEngine.documentContent(file: ["@type": "inputFileLocal", "path": "/x.jpg"], caption: "hi")
+        XCTAssertEqual(content["@type"] as? String, "inputMessageDocument")
+        let document = content["document"] as? [String: Any]
+        XCTAssertEqual(document?["disable_content_type_detection"] as? Bool, true)
+        XCTAssertEqual((content["caption"] as? [String: Any])?["text"] as? String, "hi")
+    }
 }

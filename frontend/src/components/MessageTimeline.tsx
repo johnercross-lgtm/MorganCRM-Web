@@ -64,10 +64,11 @@ type Props = {
     replyTo?: string,
     options?: {
       asVideoNote?: boolean;
+      asFile?: boolean;
       duration?: number;
     },
   ) => Promise<void>;
-  onSendAlbum: (files: File[], caption: string, replyTo?: string) => Promise<void>;
+  onSendAlbum: (files: File[], caption: string, replyTo?: string, asFile?: boolean) => Promise<void>;
   onReaction: (messageID: string, emoji: string, isChosen: boolean) => Promise<void>;
   primaryMeetURL?: string;
   onSaveMeetingLink?: (url: string) => Promise<void>;
@@ -630,10 +631,11 @@ export function MessageTimeline(props: Props) {
     files: File[],
     caption: string,
     replyTo?: string,
+    asFile?: boolean,
   ) => {
     setComposerError('');
     try {
-      await props.onSendAlbum(files, caption, replyTo);
+      await props.onSendAlbum(files, caption, replyTo, asFile);
     } catch (error) {
       setComposerError(
         error instanceof Error
@@ -1296,6 +1298,7 @@ function AlbumMediaGrid({
       {members.map((message, index) => {
         const media = message.media;
         const url = media?.fileID ? api.mediaURL(media.fileID) : undefined;
+        const fullURL = media?.fullFileID ? api.mediaURL(media.fullFileID) : url;
         const name = media?.name || `Фото ${index + 1}`;
 
         if (!url) {
@@ -1329,7 +1332,7 @@ function AlbumMediaGrid({
             key={message.id}
             data-message-id={message.id}
             aria-label={`Открыть фото ${index + 1}`}
-            onClick={() => onPreview(url, name)}
+            onClick={() => onPreview(fullURL ?? url, name)}
           >
             <img src={url} alt={`Фото ${index + 1}`} loading="lazy" />
           </button>
@@ -1867,7 +1870,7 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
       <button
         type="button"
         className="photo-frame"
-        onClick={() => onPreview(url, media.name || 'Фото')}
+        onClick={() => onPreview(media.fullFileID ? api.mediaURL(media.fullFileID) : url, media.name || 'Фото')}
         onContextMenu={(event) => event.stopPropagation()}
         style={{ aspectRatio: media.width && media.height ? `${media.width}/${media.height}` : '4/3' }}
       >
@@ -2070,6 +2073,157 @@ function secondsOf(value: DateValue): number {
   return typeof value === 'number' ? value : Math.floor(new Date(value).valueOf() / 1000);
 }
 
+function useFileThumb(file: File): string | undefined {
+  const [thumb, setThumb] = useState<string>();
+  useEffect(() => {
+    if (!file.type.startsWith('image/') || typeof URL.createObjectURL !== 'function') return;
+    const url = URL.createObjectURL(file);
+    setThumb(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return thumb;
+}
+
+function fileSizeLabel(file: File): string {
+  return file.size >= 1024 * 1024
+    ? `${(file.size / 1024 / 1024).toFixed(1)} МБ`
+    : `${Math.max(1, Math.round(file.size / 1024))} КБ`;
+}
+
+/** One staged file in the composer strip: thumbnail, name, remove. */
+function AttachmentDraft({ file, index, total, busy, onRemove, onOpen }: {
+  file: File;
+  index: number;
+  total: number;
+  busy: boolean;
+  onRemove: () => void;
+  onOpen: () => void;
+}) {
+  const thumb = useFileThumb(file);
+  return (
+    <div className={`attachment-draft ${thumb ? 'with-thumb' : ''}`}>
+      {total > 1 && <span className="attachment-draft-order">{index + 1}</span>}
+      <button type="button" className="attachment-draft-icon" aria-label={`Открыть ${file.name}`} onClick={onOpen} disabled={busy || total < 2}>
+        {thumb
+          // eslint-disable-next-line @next/next/no-img-element
+          ? <img src={thumb} alt="" draggable={false} />
+          : file.type.startsWith('video/') ? '🎬' : '📎'}
+      </button>
+      <span className="attachment-draft-info">
+        <strong>{file.name}</strong>
+        <small>{fileSizeLabel(file)}</small>
+      </span>
+      <button type="button" onClick={onRemove} disabled={busy} aria-label={`Убрать ${file.name}`} title="Убрать вложение">
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
+
+function ArrangeTile({ file, index, last, over, dragging, onMove, onRemove, onDragStart, onDragEnter, onDragEnd }: {
+  file: File;
+  index: number;
+  last: boolean;
+  over: boolean;
+  dragging: boolean;
+  onMove: (to: number) => void;
+  onRemove: () => void;
+  onDragStart: () => void;
+  onDragEnter: () => void;
+  onDragEnd: () => void;
+}) {
+  const thumb = useFileThumb(file);
+  return (
+    <div
+      className={`arrange-tile ${dragging ? 'dragging' : ''} ${over ? 'over' : ''}`}
+      draggable
+      onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', String(index)); onDragStart(); }}
+      onDragEnter={onDragEnter}
+      onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }}
+      onDrop={(event) => { event.preventDefault(); onDragEnd(); }}
+      onDragEnd={onDragEnd}
+    >
+      <span className="arrange-number">{index + 1}</span>
+      <button type="button" className="arrange-remove" onClick={onRemove} aria-label={`Убрать ${file.name}`} title="Убрать">
+        <X size={14} />
+      </button>
+      <div className="arrange-thumb">
+        {thumb
+          // eslint-disable-next-line @next/next/no-img-element
+          ? <img src={thumb} alt={file.name} draggable={false} />
+          : <span>{file.type.startsWith('video/') ? '🎬' : '📎'}</span>}
+      </div>
+      <div className="arrange-meta">
+        <strong title={file.name}>{file.name}</strong>
+        <small>{fileSizeLabel(file)}</small>
+      </div>
+      <div className="arrange-arrows">
+        <button type="button" disabled={index === 0} onClick={() => onMove(index - 1)} aria-label={`Сдвинуть ${file.name} раньше`}>‹</button>
+        <button type="button" disabled={last} onClick={() => onMove(index + 1)} aria-label={`Сдвинуть ${file.name} позже`}>›</button>
+      </div>
+    </div>
+  );
+}
+
+/** A window to lay the staged files out by mouse: drag tiles into the order they will be sent in. */
+function AttachmentArrangeDialog({ files, onMove, onRemove, onClose }: {
+  files: File[];
+  onMove: (from: number, to: number) => void;
+  onRemove: (file: File) => void;
+  onClose: () => void;
+}) {
+  const [from, setFrom] = useState<number>();
+  const [over, setOver] = useState<number>();
+  // While dragging, the tile follows the cursor: each time it enters a slot it moves there.
+  const enter = (index: number) => {
+    setOver(index);
+    if (from !== undefined && from !== index) { onMove(from, index); setFrom(index); }
+  };
+  const end = () => { setFrom(undefined); setOver(undefined); };
+
+  return (
+    <div
+      className="arrange-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Порядок вложений"
+      onClick={onClose}
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.nativeEvent.stopImmediatePropagation(); onClose(); } }}
+    >
+      <div className="arrange-window" onClick={(event) => event.stopPropagation()}>
+        <header>
+          <div>
+            <h3>Порядок вложений</h3>
+            <p>Перетащите фото мышкой — в таком порядке они уйдут. Первое — в начале альбома.</p>
+          </div>
+          <button type="button" className="arrange-close" onClick={onClose} aria-label="Закрыть"><X size={17} /></button>
+        </header>
+        <div className="arrange-grid">
+          {files.map((file, index) => (
+            <ArrangeTile
+              key={`${file.name}-${file.size}-${file.lastModified}`}
+              file={file}
+              index={index}
+              last={index === files.length - 1}
+              over={over === index && from !== undefined}
+              dragging={from === index}
+              onMove={(to) => onMove(index, to)}
+              onRemove={() => onRemove(file)}
+              onDragStart={() => setFrom(index)}
+              onDragEnter={() => enter(index)}
+              onDragEnd={end}
+            />
+          ))}
+        </div>
+        <footer>
+          <span>{files.length} {files.length === 1 ? 'файл' : 'файлов'}</span>
+          <button type="button" autoFocus className="arrange-done" onClick={onClose}>Готово</button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
 function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote, canSend, onCancelReply, onSend, onSendToChat, onSendMedia, onSendAlbum, onSaveMeetingLink }: {
   chat: Chat;
   chatChoices: Chat[];
@@ -2087,10 +2241,11 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
     replyTo?: string,
     options?: {
       asVideoNote?: boolean;
+      asFile?: boolean;
       duration?: number;
     },
   ) => Promise<void>;
-  onSendAlbum: (files: File[], caption: string, replyTo?: string) => Promise<void>;
+  onSendAlbum: (files: File[], caption: string, replyTo?: string, asFile?: boolean) => Promise<void>;
   onSaveMeetingLink: (url: string) => Promise<void>;
 }) {
   const [text, setText] = useState(chat.draftText ?? '');
@@ -2115,6 +2270,11 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
   const [emojiTheme, setEmojiTheme] = useState<Theme>(Theme.DARK);
   const [recorderKind, setRecorderKind] = useState<'audio' | 'video'>();
   const [attachments, setAttachments] = useState<File[]>([]);
+  const [arranging, setArranging] = useState(false);
+  /** Photos and videos as documents: no recompression by Telegram. */
+  const [asFile, setAsFile] = useState(false);
+  useEffect(() => { if (attachments.length === 0) setAsFile(false); }, [attachments.length]);
+  const hasMedia = attachments.some((file) => file.type.startsWith('image/') || file.type.startsWith('video/'));
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const canSubmit = (text.trim().length > 0 || attachments.length > 0) && canSend && !busy;
@@ -2331,20 +2491,22 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
         let caption = value;
         let replyTo = reply?.id;
 
+        const sendAsFile = asFile && hasMedia;
         const albumEligible =
           queuedFiles.length >= 2 &&
           queuedFiles.length <= 10 &&
           queuedFiles.reduce((sum, file) => sum + file.size, 0)
-            <= 48 * 1024 * 1024 &&
-          queuedFiles.every(
-            (file) =>
-              file.type.startsWith('image/') ||
-              file.type.startsWith('video/')
-          );
+            <= (sendAsFile ? 64 : 48) * 1024 * 1024 &&
+          (sendAsFile ||
+            queuedFiles.every(
+              (file) =>
+                file.type.startsWith('image/') ||
+                file.type.startsWith('video/')
+            ));
 
         if (albumEligible) {
           // Одна операция TDLib вместо нескольких sendMessage.
-          await onSendAlbum(queuedFiles, caption, replyTo);
+          await onSendAlbum(queuedFiles, caption, replyTo, sendAsFile);
 
           setAttachments((current) =>
             current.filter((file) => !queuedFiles.includes(file))
@@ -2355,7 +2517,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
           // Документы, одиночные фото и неподходящие наборы
           // продолжают использовать существующую отправку.
           for (const file of queuedFiles) {
-            await onSendMedia(file, caption, replyTo);
+            await onSendMedia(file, caption, replyTo, sendAsFile ? { asFile: true } : undefined);
 
             setAttachments((current) =>
               current.filter((item) => item !== file)
@@ -2418,6 +2580,19 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
 
     // Разрешает повторно выбрать тот же самый файл.
     if (fileInput.current) fileInput.current.value = '';
+  };
+
+  const arrangeOpen = arranging && attachments.length > 0;
+
+  const moveAttachment = (from: number, to: number) => {
+    if (busy || from === to || to < 0) return;
+    setAttachments((current) => {
+      if (to >= current.length) return current;
+      const next = [...current];
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item!);
+      return next;
+    });
   };
 
   const removeAttachment = (file: File) => {
@@ -2491,35 +2666,37 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
       {attachments.length > 0 && (
         <div className="attachment-drafts" aria-label="Прикрепленные файлы">
           {attachments.map((file, index) => (
-            <div
-              className="attachment-draft"
-              key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
-            >
-              <span className="attachment-draft-icon" aria-hidden>
-                {file.type.startsWith('image/') ? '🖼️' : file.type.startsWith('video/') ? '🎬' : '📎'}
-              </span>
-
-              <span className="attachment-draft-info">
-                <strong>{file.name}</strong>
-                <small>
-                  {file.size >= 1024 * 1024
-                    ? `${(file.size / 1024 / 1024).toFixed(1)} МБ`
-                    : `${Math.max(1, Math.round(file.size / 1024))} КБ`}
-                </small>
-              </span>
-
-              <button
-                type="button"
-                onClick={() => removeAttachment(file)}
-                disabled={busy}
-                aria-label={`Убрать ${file.name}`}
-                title="Убрать вложение"
-              >
-                <X size={14} />
-              </button>
-            </div>
+            <AttachmentDraft
+              key={`${file.name}-${file.size}-${file.lastModified}`}
+              file={file}
+              index={index}
+              total={attachments.length}
+              busy={busy}
+              onRemove={() => removeAttachment(file)}
+              onOpen={() => setArranging(true)}
+            />
           ))}
+          {hasMedia && (
+            <label className={`attachment-asfile ${asFile ? 'on' : ''}`} title="Фото и видео уйдут файлами — Telegram не будет их сжимать">
+              <input type="checkbox" checked={asFile} disabled={busy} onChange={(event) => setAsFile(event.target.checked)} />
+              Без сжатия (файлом)
+            </label>
+          )}
+          {attachments.length > 1 && (
+            <button type="button" className="attachment-arrange" disabled={busy} onClick={() => setArranging(true)}>
+              Порядок и состав
+            </button>
+          )}
         </div>
+      )}
+
+      {arrangeOpen && (
+        <AttachmentArrangeDialog
+          files={attachments}
+          onMove={moveAttachment}
+          onRemove={removeAttachment}
+          onClose={() => setArranging(false)}
+        />
       )}
 
       {suggestions.length > 0 && (

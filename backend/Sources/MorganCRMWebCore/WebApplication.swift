@@ -631,6 +631,18 @@ public enum WebApplication {
             headers[.contentDisposition] = "attachment; filename*=UTF-8''\(encodedName)"
             return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
         }
+        router.get("/api/system/folders") { _, _ async throws -> FolderListDTO in
+            FolderListDTO(folders: SystemFolders.common())
+        }
+        router.post("/api/system/choose-folder") { _, _ async throws -> PickedFolderDTO in
+            PickedFolderDTO(path: await SystemFolders.choose())
+        }
+        router.post("/api/system/reveal") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: RevealInput.self, context: context)
+            do { try SystemFolders.reveal(path: input.path) }
+            catch { throw HTTPError(.badRequest, message: error.localizedDescription) }
+            return HealthDTO(status: "ok")
+        }
         let translation = TranslationService()
         router.post("/api/translate") { request, context async throws -> TranslationDTO in
             let input = try await request.decode(as: TranslateInput.self, context: context)

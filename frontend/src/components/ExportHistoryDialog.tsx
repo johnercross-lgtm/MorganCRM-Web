@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, FileDown, LoaderCircle, TriangleAlert, X } from 'lucide-react';
+import { CheckCircle2, Download, FileDown, Folder, FolderOpen, Globe, LoaderCircle, TriangleAlert, X } from 'lucide-react';
 import { api } from '@/lib/api';
-import type { ChatExportFormat, ChatExportInput, ChatExportJob } from '@/lib/types';
+import type { ChatExportFormat, ChatExportInput, ChatExportJob, ChatExportKind, FolderChoice } from '@/lib/types';
 import '../app/chat-export.css';
 
 type Scope = 'all' | 'period' | 'latest' | 'selected';
+type Mode = 'history' | 'files';
 
 const PREFS_KEY = 'morgancrm.export.prefs';
 
@@ -17,20 +18,34 @@ const FORMATS: { value: ChatExportFormat; title: string; hint: string }[] = [
   { value: 'json', title: 'JSON', hint: 'для программ' },
 ];
 
-function readPrefs(): { format: ChatExportFormat; includeMedia: boolean } {
+const ALL_KINDS: { value: ChatExportKind; title: string }[] = [
+  { value: 'photo', title: 'Фото' },
+  { value: 'video', title: 'Видео' },
+  { value: 'audio', title: 'Аудио и голосовые' },
+  { value: 'document', title: 'Документы' },
+];
+
+type Prefs = { format: ChatExportFormat; includeMedia: boolean; mode: Mode; kinds: ChatExportKind[]; saveTo?: string; subfolder: boolean };
+
+function readPrefs(): Prefs {
   try {
     const parsed = JSON.parse(window.localStorage.getItem(PREFS_KEY) ?? '{}');
+    const kinds = Array.isArray(parsed.kinds) ? ALL_KINDS.map((item) => item.value).filter((kind) => parsed.kinds.includes(kind)) : [];
     return {
       format: FORMATS.some((item) => item.value === parsed.format) ? parsed.format : 'html',
       includeMedia: parsed.includeMedia === true,
+      mode: parsed.mode === 'files' ? 'files' : 'history',
+      kinds: kinds.length ? kinds : ALL_KINDS.map((item) => item.value),
+      saveTo: typeof parsed.saveTo === 'string' ? parsed.saveTo : undefined,
+      subfolder: parsed.subfolder !== false,
     };
   } catch {
-    return { format: 'html', includeMedia: false };
+    return { format: 'html', includeMedia: false, mode: 'history', kinds: ALL_KINDS.map((item) => item.value), subfolder: true };
   }
 }
 
-function savePrefs(format: ChatExportFormat, includeMedia: boolean) {
-  try { window.localStorage.setItem(PREFS_KEY, JSON.stringify({ format, includeMedia })); } catch { /* convenience only */ }
+function savePrefs(prefs: Prefs) {
+  try { window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* convenience only */ }
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
@@ -49,9 +64,21 @@ export function dayBoundaryISO(value: string, end: boolean): string | undefined 
 /** What the dialog asks the backend for. `undefined` when the choice is incomplete. */
 export function exportRequest(
   scope: Scope,
-  options: { format: ChatExportFormat; includeMedia: boolean; from: string; to: string; latest: number; messageIDs: string[] },
+  options: {
+    format: ChatExportFormat; includeMedia: boolean; from: string; to: string; latest: number; messageIDs: string[];
+    /** A files-only export: no text file, only the photos, videos and documents. */
+    filesOnly?: boolean; kinds?: ChatExportKind[]; saveTo?: string; subfolder?: boolean;
+  },
 ): ChatExportInput | undefined {
-  const base = { format: options.format, includeMedia: options.includeMedia || undefined };
+  const base: ChatExportInput = options.filesOnly
+    ? {
+      filesOnly: true,
+      kinds: options.kinds && options.kinds.length > 0 && options.kinds.length < ALL_KINDS.length ? options.kinds : undefined,
+      saveTo: options.saveTo || undefined,
+      subfolder: options.saveTo ? options.subfolder : undefined,
+    }
+    : { format: options.format, includeMedia: options.includeMedia || undefined };
+  if (options.filesOnly && options.kinds && options.kinds.length === 0) return undefined;
   if (scope === 'all') return base;
   if (scope === 'selected') return options.messageIDs.length ? { ...base, messageIDs: options.messageIDs } : undefined;
   if (scope === 'latest') return options.latest > 0 ? { ...base, limit: Math.floor(options.latest) } : undefined;
@@ -105,14 +132,29 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
   const [from, setFrom] = useState(() => dateInputValue(new Date(Date.now() - 30 * 24 * 3600 * 1000)));
   const [to, setTo] = useState(() => dateInputValue(new Date()));
   const [latest, setLatest] = useState(500);
+  const [mode, setMode] = useState<Mode>(prefs.mode);
+  const [kinds, setKinds] = useState<ChatExportKind[]>(prefs.kinds);
+  const [saveTo, setSaveTo] = useState<string | undefined>(prefs.saveTo);
+  const [subfolder, setSubfolder] = useState(prefs.subfolder);
+  const [folders, setFolders] = useState<FolderChoice[]>([]);
+  const [choosing, setChoosing] = useState(false);
   const [job, setJob] = useState<ChatExportJob>();
   const [error, setError] = useState('');
   const jobRef = useRef<ChatExportJob | undefined>(undefined);
   jobRef.current = job;
   const downloaded = useRef<string | undefined>(undefined);
 
-  const input = exportRequest(scope, { format, includeMedia, from, to, latest, messageIDs: selectedIDs });
+  const filesOnly = mode === 'files';
+  const input = exportRequest(scope, { format, includeMedia, from, to, latest, messageIDs: selectedIDs, filesOnly, kinds, saveTo, subfolder });
   const running = job?.state === 'running';
+
+  // The usual folders, once the person asks for files.
+  useEffect(() => {
+    if (!filesOnly || folders.length > 0) return;
+    let alive = true;
+    api.systemFolders().then((result) => { if (alive) setFolders(result.folders); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [filesOnly, folders.length]);
 
   // Poll the job while it runs; save the file the moment it is ready.
   useEffect(() => {
@@ -123,7 +165,7 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
         const next = await api.exportStatus(job.id);
         if (!alive) return;
         setJob(next);
-        if (next.state === 'done' && downloaded.current !== next.id) {
+        if (next.state === 'done' && !next.savedTo && downloaded.current !== next.id) {
           downloaded.current = next.id;
           download(next);
         }
@@ -143,7 +185,7 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
   const start = async () => {
     if (!input || running) return;
     setError('');
-    savePrefs(format, includeMedia);
+    savePrefs({ format, includeMedia, mode, kinds, saveTo, subfolder });
     try {
       setJob(await api.startExport(chatID, input));
     } catch (reason) {
@@ -156,6 +198,23 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
     await api.cancelExport(job.id).catch(() => undefined);
     setJob({ ...job, state: 'cancelled' });
   };
+
+  const chooseFolder = async () => {
+    setChoosing(true);
+    setError('');
+    try {
+      const picked = await api.chooseFolder();
+      if (picked.path) setSaveTo(picked.path);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Не удалось открыть выбор папки.');
+    } finally {
+      setChoosing(false);
+    }
+  };
+
+  const toggleKind = (kind: ChatExportKind) => setKinds((current) => (
+    current.includes(kind) ? current.filter((entry) => entry !== kind) : [...current, kind]
+  ));
 
   const setPreset = (days: number | 'month' | 'year') => {
     const now = new Date();
@@ -194,7 +253,7 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
         <header className="export-head">
           <span className="export-icon"><FileDown size={17} /></span>
           <div>
-            <h2 id="export-title">Выгрузить историю</h2>
+            <h2 id="export-title">{filesOnly ? 'Выгрузить файлы' : 'Выгрузить историю'}</h2>
             <small>«{chatTitle}»</small>
           </div>
           <button type="button" className="export-close" onClick={onClose} aria-label="Закрыть"><X size={17} /></button>
@@ -202,6 +261,11 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
 
         {!job || job.state === 'cancelled' || job.state === 'failed' ? (
           <div className="export-body">
+            <div className="export-modes" role="tablist" aria-label="Что получить">
+              <button type="button" role="tab" aria-selected={!filesOnly} className={!filesOnly ? 'active' : ''} onClick={() => setMode('history')}>История чата</button>
+              <button type="button" role="tab" aria-selected={filesOnly} className={filesOnly ? 'active' : ''} onClick={() => setMode('files')}>Только файлы</button>
+            </div>
+
             <fieldset className="export-scope">
               <legend>Что выгрузить</legend>
               {selectedIDs.length > 0 && (
@@ -250,25 +314,65 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
               </label>
             </fieldset>
 
-            <div className="export-formats" role="radiogroup" aria-label="Формат">
-              {FORMATS.map((item) => (
-                <button
-                  key={item.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={format === item.value}
-                  className={format === item.value ? 'active' : ''}
-                  onClick={() => setFormat(item.value)}
-                >
-                  <strong>{item.title}</strong><small>{item.hint}</small>
-                </button>
-              ))}
-            </div>
+            {filesOnly ? (
+              <>
+                <div className="export-kinds" role="group" aria-label="Какие файлы">
+                  {ALL_KINDS.map((item) => (
+                    <button key={item.value} type="button" aria-pressed={kinds.includes(item.value)} className={kinds.includes(item.value) ? 'active' : ''} onClick={() => toggleKind(item.value)}>
+                      {item.title}
+                    </button>
+                  ))}
+                </div>
 
-            <label className="export-media">
-              <input type="checkbox" checked={includeMedia} onChange={(event) => setIncludeMedia(event.target.checked)} />
-              <span>С файлами — фото, видео, документы<small>Всё вместе придёт ZIP-архивом. Большая история с медиа может качаться долго.</small></span>
-            </label>
+                <fieldset className="export-where">
+                  <legend>Куда сохранить</legend>
+                  <div className="export-places" role="radiogroup" aria-label="Куда сохранить">
+                    <button type="button" role="radio" aria-checked={!saveTo} className={!saveTo ? 'active' : ''} onClick={() => setSaveTo(undefined)}>
+                      <Globe size={14} /> Загрузки браузера
+                    </button>
+                    {folders.map((folder) => (
+                      <button key={folder.path} type="button" role="radio" aria-checked={saveTo === folder.path} className={saveTo === folder.path ? 'active' : ''} onClick={() => setSaveTo(folder.path)}>
+                        <Folder size={14} /> {folder.title}
+                      </button>
+                    ))}
+                    <button type="button" className={saveTo && !folders.some((folder) => folder.path === saveTo) ? 'active' : ''} onClick={() => void chooseFolder()} disabled={choosing}>
+                      <FolderOpen size={14} /> {choosing ? 'Жду выбор…' : 'Другая папка…'}
+                    </button>
+                  </div>
+                  {saveTo && !folders.some((folder) => folder.path === saveTo) && <p className="export-path" title={saveTo}>{saveTo}</p>}
+                  {saveTo && (
+                    <label className="export-media">
+                      <input type="checkbox" checked={subfolder} onChange={(event) => setSubfolder(event.target.checked)} />
+                      <span>Отдельная папка с названием чата<small>Файлы не смешаются с тем, что уже лежит в «{saveTo.split('/').filter(Boolean).pop()}».</small></span>
+                    </label>
+                  )}
+                  {!saveTo && <p className="export-muted">Один файл придёт как есть, несколько — одним ZIP-архивом.</p>}
+                </fieldset>
+              </>
+            ) : (
+              <>
+                <div className="export-formats" role="radiogroup" aria-label="Формат">
+                  {FORMATS.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={format === item.value}
+                      className={format === item.value ? 'active' : ''}
+                      onClick={() => setFormat(item.value)}
+                    >
+                      <strong>{item.title}</strong><small>{item.hint}</small>
+                    </button>
+                  ))}
+                </div>
+
+                <label className="export-media">
+                  <input type="checkbox" checked={includeMedia} onChange={(event) => setIncludeMedia(event.target.checked)} />
+                  <span>С файлами — фото, видео, документы<small>Всё вместе придёт ZIP-архивом. Большая история с медиа может качаться долго.</small></span>
+                </label>
+
+              </>
+            )}
 
             {job?.state === 'failed' && <p className="export-error" role="alert"><TriangleAlert size={14} /> {job.error || 'Выгрузка не удалась.'}</p>}
             {job?.state === 'cancelled' && <p className="export-muted">Выгрузка остановлена.</p>}
@@ -298,14 +402,20 @@ export function ExportHistoryDialog({ chatID, chatTitle, selectedIDs = [], onClo
             ) : (
               <>
                 <CheckCircle2 size={28} className="export-done-icon" />
-                <strong>Готово: {plural(job.fetched, 'сообщение', 'сообщения', 'сообщений')}</strong>
-                <small>
-                  {job.fileName}{job.byteSize ? ` · ${bytes(job.byteSize)}` : ''}
+                <strong>
+                  {job.savedTo
+                    ? `Сохранено: ${plural(job.fileCount ?? 0, 'файл', 'файла', 'файлов')}`
+                    : filesOnly ? `Готово: ${plural(job.fileCount ?? 1, 'файл', 'файла', 'файлов')}` : `Готово: ${plural(job.fetched, 'сообщение', 'сообщения', 'сообщений')}`}
+                </strong>
+                <small title={job.savedTo}>
+                  {job.savedTo ?? job.fileName}{!job.savedTo && job.byteSize ? ` · ${bytes(job.byteSize)}` : ''}
                   {job.mediaFailed > 0 ? ` · не скачалось файлов: ${job.mediaFailed}` : ''}
                 </small>
                 <footer className="export-foot">
                   <button type="button" className="export-ghost" onClick={() => { setJob(undefined); downloaded.current = undefined; }}>Другая выгрузка</button>
-                  <button type="button" className="export-ghost" onClick={() => download(job)}><Download size={14} /> Скачать ещё раз</button>
+                  {job.savedTo
+                    ? <button type="button" className="export-ghost" onClick={() => void api.revealPath(job.savedTo!).catch(() => undefined)}><FolderOpen size={14} /> Показать в Finder</button>
+                    : <button type="button" className="export-ghost" onClick={() => download(job)}><Download size={14} /> Скачать ещё раз</button>}
                   <button type="button" className="export-primary" onClick={onClose}>Закрыть</button>
                 </footer>
               </>

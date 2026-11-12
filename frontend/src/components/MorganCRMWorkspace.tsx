@@ -16,6 +16,7 @@ import { FOCUS_LINKS_EVENT } from './FocusLinks';
 import { TextExpander } from './TextExpander';
 import { MessageDragLayer } from './MessageDrag';
 import { TranslateSelection } from './TranslateSelection';
+import { isMessageLane } from '@/lib/space';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
@@ -64,7 +65,7 @@ export function MorganCRMWorkspace() {
   const [minimizedChatIDs, setMinimizedChatIDs] = useState<string[]>([]);
   const [minimizedChatsReady, setMinimizedChatsReady] = useState(false);
   const [lane, setLane] = useState('all');
-  const [sidebarAspect, setSidebarAspect] = useState<SidebarAspect>('chats');
+  const [sidebarAspect, setSidebarAspect] = useState<SidebarAspect>('space');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [instagramOpen, setInstagramOpen] = useState(false);
   const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
@@ -705,6 +706,7 @@ export function MorganCRMWorkspace() {
     replyTo?: string,
     options?: {
       asVideoNote?: boolean;
+      asFile?: boolean;
       duration?: number;
     },
   ) => {
@@ -732,6 +734,7 @@ export function MorganCRMWorkspace() {
     files: File[],
     caption: string,
     replyTo?: string,
+    asFile?: boolean,
   ) => {
     const prepared = await Promise.all(files.map(async (file) => ({
       fileName: file.name,
@@ -741,9 +744,17 @@ export function MorganCRMWorkspace() {
 
     // Backend publishes album messages through the existing WebSocket.
     // Do not insert the HTTP response again: it may contain temporary IDs.
-    await api.sendAlbum(chatID, prepared, caption, replyTo);
+    await api.sendAlbum(chatID, prepared, caption, replyTo, asFile);
   }, []);
 
+  const mentionChatIDs = useMemo(
+    () => new Set((mentions ?? []).filter((item) => item.isUnread).map((item) => item.chatID)),
+    [mentions],
+  );
+  const unreadChatCount = useMemo(
+    () => allChats.filter((chat) => chat.visibility === 'included' && !chat.isArchived && chat.unreadCount > 0).length,
+    [allChats],
+  );
   const chatActions: ChatActions = useMemo(() => ({
     patch: async (chatID, patch) => {
       const updated = await api.updateCRM(chatID, patch);
@@ -876,7 +887,7 @@ export function MorganCRMWorkspace() {
       setLane('focus');
       return;
     }
-    if (next === 'chats') setLane('all');
+    if (next === 'chats' || next === 'space') setLane('all');
     if (next === 'projects' || next === 'statuses' || next === 'triage') setLane('all');
   }, [activeChatID]);
 
@@ -957,8 +968,8 @@ export function MorganCRMWorkspace() {
                 options,
               )
             }
-            onSendAlbum={(files, caption, replyTo) =>
-              handleSendAlbum(paneChat.id, files, caption, replyTo)
+            onSendAlbum={(files, caption, replyTo, asFile) =>
+              handleSendAlbum(paneChat.id, files, caption, replyTo, asFile)
             }
             primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
             onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
@@ -972,21 +983,18 @@ export function MorganCRMWorkspace() {
   );
 
   const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen;
-  const showChatHub = sidebarAspect === 'chats' && !activeChat && !settingsOpen && !instagramOpen;
+  const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen;
   const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen;
 
   return (
     <PeopleProvider value={peopleActions}>
     <div className={`app-shell ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация">
-        <button className="rail-logo" aria-label="Чаты" title="Чаты" onClick={() => selectSidebarAspect('chats')}><House size={18} /></button>
+        <button className="rail-logo" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
         <div className="rail-group">
           <RailButton title="Фокус" active={sidebarAspect === 'focus'} onClick={() => selectSidebarAspect('focus')}><Crosshair size={19} /></RailButton>
-          <RailButton title="Все рабочие" active={sidebarAspect === 'chats' && lane === 'all'} onClick={() => selectLane('all')}><MessagesSquare size={19} /></RailButton>
-          <RailButton title="Ожидание" active={sidebarAspect === 'chats' && lane === 'waiting'} onClick={() => selectLane('waiting')}><Clock3 size={19} /></RailButton>
-          <RailButton title="Архив" active={sidebarAspect === 'chats' && lane === 'archive'} onClick={() => selectLane('archive')}><Archive size={19} /></RailButton>
-          <RailButton title="Проекты" active={sidebarAspect === 'projects'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
-          <RailButton title="Статусы и метки" active={sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('statuses')}><SlidersHorizontal size={19} /></RailButton>
+          <RailButton title="Сообщения" badge={unreadChatCount} active={sidebarAspect === 'chats'} onClick={() => selectLane(isMessageLane(lane) ? lane : 'all')}><MessagesSquare size={19} /></RailButton>
+          <RailButton title="Папки и статусы" active={sidebarAspect === 'projects' || sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
           <RailButton title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
           <RailButton title="Instagram Formatter" active={instagramOpen} onClick={() => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); }}><ImagePlus size={19} /></RailButton>
         </div>
@@ -1011,6 +1019,7 @@ export function MorganCRMWorkspace() {
         activeChatID={activeChatID}
         lane={lane}
         aspect={sidebarAspect}
+        mentionChatIDs={mentionChatIDs}
         search={search}
         connected={isReady}
         chatsLoading={chatsLoading}
@@ -1119,13 +1128,14 @@ export function MorganCRMWorkspace() {
             actions={chatActions}
             onOpenChat={openChat}
             onLane={selectLane}
+            mentionChatIDs={mentionChatIDs}
           />
         ) : (
           <div className="welcome-state">
             <span className="welcome-mark">M</span>
             <p className="eyebrow">MORGAN CRM</p>
-            <h1>Рабочее пространство</h1>
-            <p>Выберите диалог слева или откройте Фокус, чтобы увидеть ближайшие действия.</p>
+            <h1>Сообщения</h1>
+            <p>Выберите диалог слева. Вкладки над списком: новые, упоминания, ждут ответа, архив.</p>
             {chatsLoading && <span className="inline-loading"><LoaderCircle size={15} className="spin" /> Загружаем чаты</span>}
           </div>
         )}
@@ -1205,8 +1215,8 @@ export function MorganCRMWorkspace() {
                     options,
                   )
                 }
-                onSendAlbum={(files, caption, replyTo) =>
-                  handleSendAlbum(quickChat.id, files, caption, replyTo)
+                onSendAlbum={(files, caption, replyTo, asFile) =>
+                  handleSendAlbum(quickChat.id, files, caption, replyTo, asFile)
                 }
                 primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
                 onSaveMeetingLink={async (url) => {
@@ -1290,15 +1300,18 @@ export function MorganCRMWorkspace() {
   );
 }
 
-function RailButton({ title, active, onClick, children }: {
+function RailButton({ title, active, onClick, children, badge }: {
   title: string;
   active: boolean;
   onClick: () => void;
   children: React.ReactNode;
+  /** A count worth seeing from anywhere, e.g. unread chats. */
+  badge?: number;
 }) {
   return (
-    <button className={`rail-button ${active ? 'selected' : ''}`} onClick={onClick} aria-label={title} title={title}>
+    <button className={`rail-button ${active ? 'selected' : ''}`} onClick={onClick} aria-label={badge ? `${title}: ${badge}` : title} title={title}>
       {children}
+      {badge ? <span className="rail-badge">{badge > 99 ? '99+' : badge}</span> : null}
     </button>
   );
 }

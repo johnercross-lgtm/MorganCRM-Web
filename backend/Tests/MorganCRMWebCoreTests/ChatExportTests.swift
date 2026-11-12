@@ -84,3 +84,50 @@ final class TranslationParsingTests: XCTestCase {
         XCTAssertNil(TranslationService.parse(Data("[]".utf8)))
     }
 }
+
+final class ChatExportFilesTests: XCTestCase {
+    func testKindsGroupIntoWhatAPersonAsksFor() {
+        XCTAssertEqual(ChatExportFiles.group(of: "photo"), "photo")
+        XCTAssertEqual(ChatExportFiles.group(of: "videoNote"), "video")
+        XCTAssertEqual(ChatExportFiles.group(of: "video"), "video")
+        XCTAssertEqual(ChatExportFiles.group(of: "voice"), "audio")
+        XCTAssertEqual(ChatExportFiles.group(of: "audio"), "audio")
+        XCTAssertEqual(ChatExportFiles.group(of: "document"), "document")
+        XCTAssertNil(ChatExportFiles.group(of: "sticker"))
+    }
+
+    func testNeverOverwritesAnExistingFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertEqual(ChatExportFiles.freeDestination(for: "фото.jpg", in: folder).lastPathComponent, "фото.jpg")
+        try Data().write(to: folder.appendingPathComponent("фото.jpg"))
+        XCTAssertEqual(ChatExportFiles.freeDestination(for: "фото.jpg", in: folder).lastPathComponent, "фото 2.jpg")
+        try Data().write(to: folder.appendingPathComponent("фото 2.jpg"))
+        XCTAssertEqual(ChatExportFiles.freeDestination(for: "фото.jpg", in: folder).lastPathComponent, "фото 3.jpg")
+        XCTAssertEqual(ChatExportFiles.freeDestination(for: "README", in: folder).lastPathComponent, "README")
+    }
+
+    func testOnlyAbsoluteWritableFoldersAreAccepted() throws {
+        XCTAssertNoThrow(try ChatExportFiles.validateFolder(NSTemporaryDirectory()))
+        XCTAssertThrowsError(try ChatExportFiles.validateFolder("relative/path"))
+        XCTAssertThrowsError(try ChatExportFiles.validateFolder("/definitely/not/here"))
+    }
+
+    func testRequestWithoutFormatDefaultsToHTMLAndReadsFilesOnlyOptions() throws {
+        let json = #"{"filesOnly":true,"kinds":["photo"],"saveTo":"/tmp","subfolder":true,"messageIDs":["1"]}"#
+        let input = try JSONDecoder().decode(ChatExportInput.self, from: Data(json.utf8))
+        XCTAssertEqual(input.format, .html)
+        XCTAssertEqual(input.filesOnly, true)
+        XCTAssertEqual(input.kinds, ["photo"])
+        XCTAssertEqual(input.saveTo, "/tmp")
+        XCTAssertEqual(input.subfolder, true)
+    }
+
+    func testCommonFoldersListOnlyThoseThatExist() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Downloads"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        XCTAssertEqual(SystemFolders.common(home: home).map(\.title), ["Загрузки"])
+    }
+}

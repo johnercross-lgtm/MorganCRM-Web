@@ -107,6 +107,7 @@ export const api = {
     replyToMessageID?: string,
     options?: {
       asVideoNote?: boolean;
+      asFile?: boolean;
       duration?: number;
     },
   ) =>
@@ -122,6 +123,7 @@ export const api = {
           replyToMessageID,
           asVideoNote: options?.asVideoNote ?? false,
           duration: options?.duration,
+          asFile: options?.asFile ?? false,
         }),
       },
     ),
@@ -130,10 +132,11 @@ export const api = {
     files: { fileName: string; mimeType: string; dataBase64: string }[],
     caption: string,
     replyToMessageID?: string,
+    asFile?: boolean,
   ) =>
     request<Message[]>(`/chats/${id(chatID)}/media/album`, {
       method: 'POST',
-      body: JSON.stringify({ files, caption, replyToMessageID }),
+      body: JSON.stringify({ files, caption, replyToMessageID, asFile }),
     }),
 
 
@@ -155,6 +158,11 @@ export const api = {
   exportStatus: (exportID: string) => request<import('./types').ChatExportJob>(`/exports/${id(exportID)}`),
   cancelExport: (exportID: string) => request<{ status: string }>(`/exports/${id(exportID)}`, { method: 'DELETE' }),
   exportFileURL: (exportID: string) => `/api/exports/${id(exportID)}/file`,
+  /** The usual folders on this Mac (Загрузки, Рабочий стол…). */
+  systemFolders: () => request<{ folders: import('./types').FolderChoice[] }>('/system/folders'),
+  /** The system's own folder sheet; `path` is null when cancelled. */
+  chooseFolder: () => request<{ path: string | null }>('/system/choose-folder', { method: 'POST' }),
+  revealPath: (path: string) => request<{ status: string }>('/system/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
   translate: (text: string, target = 'ru') =>
     request<{ text: string; detected: string }>('/translate', { method: 'POST', body: JSON.stringify({ text, target }) }),
   pinMessage: (chatID: string, messageID: string) =>

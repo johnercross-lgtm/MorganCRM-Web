@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 
-import { ChatAvatar } from './ChatAvatar';
+import { SpaceAnalytics, SpaceAttention, SpaceKpis, SpaceQueue } from './SpaceSections';
 import type { ChatActions } from './ChatMenu';
 
 import type {
@@ -40,7 +40,10 @@ type Props = {
   actions: ChatActions;
   onOpenChat: (chatID: string) => void;
   onLane: (lane: string) => void;
+  mentionChatIDs?: ReadonlySet<string>;
 };
+
+const NO_MENTIONS: ReadonlySet<string> = new Set();
 
 function timestamp(value?: DateValue): number {
   if (value === undefined || value === null) return 0;
@@ -148,7 +151,9 @@ export function ChatHub({
   actions,
   onOpenChat,
   onLane,
+  mentionChatIDs = NO_MENTIONS,
 }: Props) {
+  const queueRef = useRef<HTMLElement>(null);
   const [openDockID, setOpenDockID] =
     useState<string>();
 
@@ -404,229 +409,57 @@ export function ChatHub({
     >
       <div className="chat-hub-v2-inner">
 
-        <header className="chat-hub-v2-header">
-          <div className="chat-hub-v2-title">
-            <div className="chat-hub-v2-kicker">
-              <Sparkles size={12} />
-              CHAT HUB
-            </div>
-
-            <h1>Диалоги</h1>
-
-            <p>
-              Вся активность и быстрая
-              маршрутизация разговоров.
-            </p>
+        <header className="space-header">
+          <div className="chat-hub-v2-kicker">
+            <Sparkles size={12} />
+            ПРОСТРАНСТВО
           </div>
-
-          <div className="chat-hub-stat-strip">
-            {stats.map((stat) => {
-              const clickable = Boolean(stat.lane);
-              const active =
-                stat.lane === lane;
-
-              return (
-                <button
-                  key={stat.id}
-                  type="button"
-                  className={[
-                    'chat-hub-stat',
-                    clickable ? 'clickable' : '',
-                    active ? 'active' : '',
-                  ].filter(Boolean).join(' ')}
-                  disabled={!clickable}
-                  onClick={() => {
-                    if (stat.lane) {
-                      onLane(stat.lane);
-                    }
-                  }}
-                >
-                  {stat.icon}
-
-                  <span>{stat.title}</span>
-
-                  <strong>
-                    {stat.value}
-                  </strong>
-                </button>
-              );
-            })}
-          </div>
-
+          <h1>Рабочее пространство</h1>
+          <p>Что требует ответа, где лежат диалоги и куда их разложить.</p>
           {draggingChat && (
             <div className="chat-hub-routing-toast">
               <MoveRight size={14} />
-              Перетащите диалог в нужный проект
+              Отпустите диалог на нужную папку
             </div>
           )}
         </header>
 
+        <SpaceKpis
+          catalog={catalog}
+          chats={chats}
+          mentionChatIDs={mentionChatIDs}
+          onLane={onLane}
+          onToFile={() => queueRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+        />
 
-        <section className="chat-hub-v2-section now">
-          <div className="chat-hub-v2-section-head">
-            <div>
-              <h2>Сейчас</h2>
-              <p>Самые свежие разговоры</p>
-            </div>
+        <div className="space-columns">
+          <SpaceAttention
+            chats={chats}
+            mentionChatIDs={mentionChatIDs}
+            onOpenChat={onOpenChat}
+            onDragChat={beginChatDrag}
+            onLane={onLane}
+          />
+          <SpaceQueue
+            chats={chats}
+            catalog={catalog}
+            anchor={queueRef}
+            onOpenChat={onOpenChat}
+            onDragChat={beginChatDrag}
+            onMove={(chatID, folderID) => void moveChat(chatID, folderID)}
+          />
+        </div>
 
-            <span>
-              {recentChats.length}
-            </span>
-          </div>
-
-          {recentChats.length > 0 ? (
-            <div className="chat-now-layout">
-
-              <div className="chat-now-heroes">
-                {heroChats.map((chat) => (
-                  <button
-                    key={chat.id}
-                    type="button"
-                    draggable
-                    className="chat-now-hero"
-                    onClick={() =>
-                      onOpenChat(chat.id)
-                    }
-                    onDragStart={(event) =>
-                      beginChatDrag(
-                        event,
-                        chat.id,
-                      )
-                    }
-                  >
-                    <div className="chat-now-hero-top">
-                      <ChatAvatar
-                        id={chat.id}
-                        title={chat.title}
-                        fileID={chat.avatarFileID}
-                        className="chat-now-hero-avatar"
-                      />
-
-                      <time>
-                        {relativeTime(
-                          chat.lastMessageAt,
-                        )}
-                      </time>
-                    </div>
-
-                    <strong>
-                      {chat.title}
-                    </strong>
-
-                    <p>
-                      {chat.preview
-                        || 'Нет текста сообщения'}
-                    </p>
-
-                    <footer>
-                      <span
-                        className={
-                          chat.projectID
-                            ? ''
-                            : 'unfiled'
-                        }
-                      >
-                        {chat.projectID
-                          ? <Folder size={10} />
-                          : <Inbox size={10} />
-                        }
-
-                        {directFolderTitle(
-                          chat,
-                          catalog,
-                        )}
-                      </span>
-
-                      {chat.unreadCount > 0 && (
-                        <em>
-                          {chat.unreadCount > 99
-                            ? '99+'
-                            : chat.unreadCount}
-                        </em>
-                      )}
-                    </footer>
-                  </button>
-                ))}
-              </div>
-
-              <div className="chat-now-compact-list">
-                {compactChats.map((chat) => (
-                  <button
-                    key={chat.id}
-                    type="button"
-                    draggable
-                    className="chat-now-compact"
-                    onClick={() =>
-                      onOpenChat(chat.id)
-                    }
-                    onDragStart={(event) =>
-                      beginChatDrag(
-                        event,
-                        chat.id,
-                      )
-                    }
-                  >
-                    <ChatAvatar
-                      id={chat.id}
-                      title={chat.title}
-                      fileID={chat.avatarFileID}
-                      className="chat-now-compact-avatar"
-                    />
-
-                    <span>
-                      <strong>
-                        {chat.title}
-                      </strong>
-
-                      <small>
-                        {chat.preview
-                          || 'Нет текста сообщения'}
-                      </small>
-                    </span>
-
-                    <div>
-                      <time>
-                        {relativeTime(
-                          chat.lastMessageAt,
-                        )}
-                      </time>
-
-                      {chat.unreadCount > 0 && (
-                        <em>
-                          {chat.unreadCount > 99
-                            ? '99+'
-                            : chat.unreadCount}
-                        </em>
-                      )}
-                    </div>
-                  </button>
-                ))}
-
-                {compactChats.length === 0 && (
-                  <div className="chat-now-compact-empty">
-                    Последних диалогов пока немного
-                  </div>
-                )}
-              </div>
-
-            </div>
-          ) : (
-            <div className="chat-hub-v2-empty">
-              <MessageCircle size={19} />
-              Здесь появится свежая активность
-            </div>
-          )}
-        </section>
-
+        <SpaceAnalytics catalog={catalog} chats={chats} onLane={onLane} />
 
         <section className="chat-hub-v2-section routing">
           <div className="chat-hub-v2-section-head">
             <div>
-              <h2>Куда разложить</h2>
+              <h2>Папки</h2>
 
               <p>
-                Проекты остаются компактными,
-                пока они вам не нужны
+                Нажмите — откроется список.
+                Перетащите диалог — он ляжет в папку
               </p>
             </div>
 
@@ -780,6 +613,17 @@ export function ChatHub({
                           ? <FolderOpen size={18} />
                           : <Folder size={18} />
                         }
+                      </span>
+
+                      <span
+                        role="link"
+                        tabIndex={0}
+                        className="routing-dock-open"
+                        title="Открыть диалоги папки"
+                        onClick={(event) => { event.stopPropagation(); onLane(`folder:${folder.id}`); }}
+                        onKeyDown={(event) => { if (event.key === 'Enter') { event.stopPropagation(); onLane(`folder:${folder.id}`); } }}
+                      >
+                        Открыть
                       </span>
 
                       {folder.unreadCount > 0 && (

@@ -22,7 +22,7 @@ enum ChatExportFormat: String, Codable, Sendable, CaseIterable {
 }
 
 struct ChatExportInput: Decodable, Sendable {
-    let format: ChatExportFormat
+    var format: ChatExportFormat = .html
     var from: Date?
     var to: Date?
     /// The newest N messages.
@@ -31,6 +31,36 @@ struct ChatExportInput: Decodable, Sendable {
     var messageIDs: [String]?
     /// Download photos, videos and files too; the export becomes a ZIP.
     var includeMedia: Bool?
+    /// Only the files of the messages: no text, no HTML — just the photos,
+    /// videos and documents themselves.
+    var filesOnly: Bool?
+    /// With `filesOnly`: which kinds to take — `photo`, `video`, `audio`, `document`. Empty means all.
+    var kinds: [String]?
+    /// With `filesOnly`: an absolute folder on this Mac to put the files into,
+    /// instead of handing them to the browser.
+    var saveTo: String?
+    /// With `saveTo`: put the files into a subfolder named after the chat.
+    var subfolder: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case format, from, to, limit, messageIDs, includeMedia, filesOnly, kinds, saveTo, subfolder
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        format = try values.decodeIfPresent(ChatExportFormat.self, forKey: .format) ?? .html
+        from = try values.decodeIfPresent(Date.self, forKey: .from)
+        to = try values.decodeIfPresent(Date.self, forKey: .to)
+        limit = try values.decodeIfPresent(Int.self, forKey: .limit)
+        messageIDs = try values.decodeIfPresent([String].self, forKey: .messageIDs)
+        includeMedia = try values.decodeIfPresent(Bool.self, forKey: .includeMedia)
+        filesOnly = try values.decodeIfPresent(Bool.self, forKey: .filesOnly)
+        kinds = try values.decodeIfPresent([String].self, forKey: .kinds)
+        saveTo = try values.decodeIfPresent(String.self, forKey: .saveTo)
+        subfolder = try values.decodeIfPresent(Bool.self, forKey: .subfolder)
+    }
+
+    init(format: ChatExportFormat = .html) { self.format = format }
 }
 
 struct ChatExportJobDTO: Codable, Sendable {
@@ -47,6 +77,9 @@ struct ChatExportJobDTO: Codable, Sendable {
     var fileName: String?
     var byteSize: Int?
     var error: String?
+    /// Files-only export saved straight into a folder: where, and how many.
+    var savedTo: String?
+    var fileCount: Int?
 }
 
 // MARK: - Jobs
@@ -76,6 +109,10 @@ actor ChatExportService {
             throw ChatExportError.invalidRange
         }
         if let limit = input.limit, limit <= 0 { throw ChatExportError.invalidRange }
+        if let target = input.saveTo {
+            guard input.filesOnly == true else { throw ChatExportError.invalidFolder }
+            try ChatExportFiles.validateFolder(target)
+        }
         removeStaleFolders()
         let id = UUID().uuidString.lowercased()
         let dto = ChatExportJobDTO(id: id, chatID: String(chatID), state: "running", phase: "messages",
@@ -122,6 +159,10 @@ actor ChatExportService {
             try Task.checkCancellation()
 
             let base = ChatExportRenderer.baseName(chatTitle: export.chatTitle, messages: export.messages)
+            if input.filesOnly == true {
+                try await runFilesOnly(id: id, folder: folder, base: base, input: input, messages: export.messages)
+                return
+            }
             var mediaPaths: [String: String] = [:]
             let includeMedia = input.includeMedia == true
             let packageFolder = folder.appendingPathComponent(base, isDirectory: true)
@@ -176,8 +217,7 @@ actor ChatExportService {
                 $0.byteSize = size
                 $0.fetched = export.messages.count
             }
-            jobs[id]?.output = output
-            jobs[id]?.dto.state = jobs[id]?.dto.state == "running" ? "done" : jobs[id]?.dto.state ?? "done"
+            finish(id, output: output)
         } catch is CancellationError {
             try? FileManager.default.removeItem(at: folder)
         } catch {
@@ -188,6 +228,83 @@ actor ChatExportService {
                 jobs[id] = job
             }
         }
+    }
+
+    /// Marks a job done. One copy out, one write back: reading `jobs[id]` while
+    /// writing it in the same statement is an exclusivity violation, and Swift
+    /// aborts the whole server for it.
+    private func finish(_ id: String, output: URL?) {
+        guard var job = jobs[id] else { return }
+        job.output = output
+        if job.dto.state == "running" { job.dto.state = "done" }
+        jobs[id] = job
+    }
+
+    /// Photos, videos and documents of the chosen messages, and nothing else.
+    private func runFilesOnly(id: String, folder: URL, base: String, input: ChatExportInput, messages: [MessageDTO]) async throws {
+        let wanted = Set((input.kinds ?? []).map { $0.lowercased() })
+        let files = messages.compactMap { message -> String? in
+            guard let media = message.media, let fileID = media.fileID, let group = ChatExportFiles.group(of: media.kind) else { return nil }
+            return wanted.isEmpty || wanted.contains(group) ? fileID : nil
+        }
+        let unique = Array(NSOrderedSet(array: files)) as? [String] ?? files
+        guard unique.isEmpty == false else { throw ChatExportError.noFiles }
+        update(id) { $0.phase = "media"; $0.mediaTotal = unique.count }
+
+        let staging = folder.appendingPathComponent(base, isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        var used = Set<String>()
+        var names: [String] = []
+        for fileID in unique {
+            try Task.checkCancellation()
+            do {
+                guard let numeric = Int64(fileID) else { throw ChatExportError.notFound }
+                let file = try await telegram.exportMediaFile(fileID: numeric)
+                let name = ChatExportRenderer.uniqueFileName(file.fileName, used: &used)
+                try FileManager.default.copyItem(at: file.url, to: staging.appendingPathComponent(name))
+                names.append(name)
+                update(id) { $0.mediaDone += 1 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                update(id) { $0.mediaDone += 1; $0.mediaFailed += 1 }
+            }
+        }
+        guard names.isEmpty == false else { throw ChatExportError.noFiles }
+        try Task.checkCancellation()
+
+        if let target = input.saveTo {
+            // Straight into the folder the person chose, never over an existing file.
+            var destination = URL(fileURLWithPath: target, isDirectory: true)
+            if input.subfolder == true { destination.appendPathComponent(base, isDirectory: true) }
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            for name in names {
+                let source = staging.appendingPathComponent(name)
+                try FileManager.default.moveItem(at: source, to: ChatExportFiles.freeDestination(for: name, in: destination))
+            }
+            try? FileManager.default.removeItem(at: folder)
+            update(id) { $0.phase = "done"; $0.savedTo = destination.path; $0.fileCount = names.count }
+            finish(id, output: nil)
+            return
+        }
+
+        // For the browser: the file itself when there is one, a ZIP of them otherwise.
+        let output: URL
+        let fileName: String
+        if names.count == 1 {
+            fileName = names[0]
+            output = staging.appendingPathComponent(fileName)
+            jobs[id]?.mimeType = ChatExportFiles.mimeType(forFileName: fileName)
+        } else {
+            update(id) { $0.phase = "packing" }
+            fileName = "\(base).zip"
+            output = folder.appendingPathComponent(fileName)
+            try Self.zip(staging, to: output)
+            jobs[id]?.mimeType = "application/zip"
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? NSNumber)?.intValue
+        update(id) { $0.phase = "done"; $0.fileName = fileName; $0.byteSize = size; $0.fileCount = names.count }
+        finish(id, output: output)
     }
 
     private func removeStaleFolders() {
@@ -210,7 +327,7 @@ actor ChatExportService {
 }
 
 enum ChatExportError: Error, LocalizedError {
-    case invalidRange, notFound, notReady, packingFailed
+    case invalidRange, notFound, notReady, packingFailed, noFiles, invalidFolder
 
     var errorDescription: String? {
         switch self {
@@ -218,6 +335,63 @@ enum ChatExportError: Error, LocalizedError {
         case .notFound: "Такой выгрузки нет — возможно, сервер перезапускался."
         case .notReady: "Выгрузка ещё не готова."
         case .packingFailed: "Не удалось упаковать архив."
+        case .noFiles: "В этих сообщениях нет файлов нужного вида — или они не скачались."
+        case .invalidFolder: "Эта папка недоступна. Выберите другую."
+        }
+    }
+}
+
+// MARK: - Files only
+
+enum ChatExportFiles {
+    /// `photo`, `video`, `audio` or `document`; stickers are not files a person asks for.
+    static func group(of kind: String) -> String? {
+        let value = kind.lowercased()
+        if value.contains("sticker") { return nil }
+        if value.contains("photo") { return "photo" }
+        if value.contains("video") || value.contains("animation") { return "video" }
+        if value.contains("voice") || value.contains("audio") { return "audio" }
+        return "document"
+    }
+
+    static func validateFolder(_ path: String) throws {
+        var isDirectory: ObjCBool = false
+        guard path.hasPrefix("/"),
+              FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue,
+              FileManager.default.isWritableFile(atPath: path)
+        else { throw ChatExportError.invalidFolder }
+    }
+
+    /// `name`, or `name 2.ext`, `name 3.ext`… — whichever is not taken in `folder`.
+    static func freeDestination(for name: String, in folder: URL) -> URL {
+        let candidate = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: candidate.path) else { return candidate }
+        let stem = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var index = 2
+        while true {
+            let next = folder.appendingPathComponent(ext.isEmpty ? "\(stem) \(index)" : "\(stem) \(index).\(ext)")
+            if FileManager.default.fileExists(atPath: next.path) == false { return next }
+            index += 1
+        }
+    }
+
+    static func mimeType(forFileName name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg": "image/jpeg"
+        case "png": "image/png"
+        case "gif": "image/gif"
+        case "webp": "image/webp"
+        case "heic": "image/heic"
+        case "mp4", "m4v": "video/mp4"
+        case "mov": "video/quicktime"
+        case "mp3": "audio/mpeg"
+        case "ogg", "oga", "opus": "audio/ogg"
+        case "m4a": "audio/mp4"
+        case "pdf": "application/pdf"
+        case "txt": "text/plain; charset=utf-8"
+        case "zip": "application/zip"
+        default: "application/octet-stream"
         }
     }
 }

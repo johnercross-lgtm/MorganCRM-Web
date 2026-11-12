@@ -155,6 +155,9 @@ struct MediaDTO: Codable, Sendable {
     /// Bytes Telegram expects the file to have, when it says. Lets a document
     /// card show its size before anything has been downloaded.
     var size: Int64? = nil
+    /// Photos: the largest rendition, for the full-screen viewer. `fileID` is
+    /// the bubble-sized one.
+    var fullFileID: String? = nil
 
     /// Telegram stores voice-note waveform as bit-packed 5-bit samples.
     /// Convert it once on the server so the browser receives ordinary
@@ -233,7 +236,8 @@ struct MediaDTO: Codable, Sendable {
         case .photo(let photo):
             let size = photo.previewFile.flatMap { file in photo.sizes.first { $0.file.id == file.id } }
             return MediaDTO(kind: "photo", fileID: photo.previewFile.map { String($0.id) }, name: "Фото",
-                            mimeType: "image/jpeg", width: size?.width, height: size?.height, duration: nil, waveform: nil)
+                            mimeType: "image/jpeg", width: size?.width, height: size?.height, duration: nil, waveform: nil,
+                            fullFileID: photo.displayFile.map { String($0.id) })
         case .video(let video):
             return MediaDTO(kind: "video", fileID: String(video.file.id), name: video.file.name,
                             mimeType: video.file.mimeType, width: video.width, height: video.height, duration: video.duration, waveform: nil)
@@ -792,6 +796,8 @@ struct SendAlbumInput: Decodable, Sendable {
     let files: [SendAlbumFileInput]
     let caption: String?
     let replyToMessageID: String?
+    /// Send every file as a document, which Telegram does not recompress.
+    let asFile: Bool?
 }
 
 struct SendMediaInput: Decodable, Sendable {
@@ -802,6 +808,8 @@ struct SendMediaInput: Decodable, Sendable {
     let replyToMessageID: String?
     let asVideoNote: Bool?
     let duration: Int?
+    /// Photos and videos go as a document: original bytes, no compression.
+    let asFile: Bool?
 }
 
 struct EditMessageInput: Decodable, Sendable {

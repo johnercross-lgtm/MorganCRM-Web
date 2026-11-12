@@ -61,7 +61,7 @@ describe('ExportHistoryDialog', () => {
     expect(await screen.findByText(/Готово: 1\s234 сообщения/, undefined, { timeout: 3000 })).toBeInTheDocument();
     expect(screen.getByText('Анна — история.txt · 51 КБ')).toBeInTheDocument();
     expect(click).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(storage.get('morgancrm.export.prefs') ?? '{}')).toEqual({ format: 'txt', includeMedia: false });
+    expect(JSON.parse(storage.get('morgancrm.export.prefs') ?? '{}')).toMatchObject({ format: 'txt', includeMedia: false, mode: 'history' });
   });
 
   it('preselects a selection and sends exactly those messages, with files', async () => {
@@ -83,5 +83,47 @@ describe('ExportHistoryDialog', () => {
     await userEvent.click(screen.getByRole('radio', { name: 'За период' }));
     await userEvent.click(screen.getByRole('button', { name: 'Этот год' }));
     expect(screen.getByLabelText('С даты')).toHaveValue(`${new Date().getFullYear()}-01-01`);
+  });
+
+  it('files only: no format, chosen kinds, and a folder to save into', async () => {
+    vi.spyOn(api, 'systemFolders').mockResolvedValue({ folders: [{ title: 'Загрузки', path: '/Users/me/Downloads' }] });
+    const start = vi.spyOn(api, 'startExport').mockResolvedValue(job({}));
+    vi.spyOn(api, 'exportStatus').mockResolvedValue(job({ state: 'done', phase: 'done', fileCount: 3, savedTo: '/Users/me/Downloads/Анна', mediaFailed: 0 }));
+    const reveal = vi.spyOn(api, 'revealPath').mockResolvedValue({ status: 'ok' });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+
+    render(<ExportHistoryDialog chatID="chat-1" chatTitle="Анна" selectedIDs={['7', '9']} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('tab', { name: 'Только файлы' }));
+    expect(screen.queryByRole('radio', { name: /TXT/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Видео' }));
+    await userEvent.click(await screen.findByRole('radio', { name: /Загрузки$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Выгрузить' }));
+    expect(start).toHaveBeenCalledWith('chat-1', {
+      filesOnly: true, kinds: ['photo', 'audio', 'document'], saveTo: '/Users/me/Downloads', subfolder: true, messageIDs: ['7', '9'],
+    });
+
+    expect(await screen.findByText('Сохранено: 3 файла', undefined, { timeout: 3000 })).toBeInTheDocument();
+    expect(click).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: /Показать в Finder/ }));
+    expect(reveal).toHaveBeenCalledWith('/Users/me/Downloads/Анна');
+  });
+
+  it('files only without a folder hands the file to the browser', async () => {
+    vi.spyOn(api, 'systemFolders').mockResolvedValue({ folders: [] });
+    const start = vi.spyOn(api, 'startExport').mockResolvedValue(job({}));
+    vi.spyOn(api, 'exportStatus').mockResolvedValue(job({}));
+    vi.spyOn(api, 'cancelExport').mockResolvedValue({ status: 'ok' });
+    storage.set('morgancrm.export.prefs', JSON.stringify({ mode: 'files' }));
+    render(<ExportHistoryDialog chatID="chat-1" chatTitle="Анна" onClose={vi.fn()} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Выгрузить' }));
+    expect(start).toHaveBeenLastCalledWith('chat-1', { filesOnly: true });
+  });
+
+  it('files only needs at least one kind', async () => {
+    storage.set('morgancrm.export.prefs', JSON.stringify({ mode: 'files', kinds: ['photo'] }));
+    vi.spyOn(api, 'systemFolders').mockResolvedValue({ folders: [] });
+    render(<ExportHistoryDialog chatID="chat-1" chatTitle="Анна" onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Фото' }));
+    expect(screen.getByRole('button', { name: 'Выгрузить' })).toBeDisabled();
   });
 });

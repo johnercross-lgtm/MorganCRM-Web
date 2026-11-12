@@ -12,6 +12,7 @@ import { FocusLinks } from './FocusLinks';
 import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
 import { COLOR_TOKENS, folderTree, vocabularyTitle } from '@/lib/crm';
+import { isMessageLane, MESSAGE_TABS, tabCounts } from '@/lib/space';
 import type { Chat, ColorToken, CRMCatalog, CRMFolder, CRMStatus, CRMVocabulary } from '@/lib/types';
 
 export type CatalogActions = {
@@ -26,7 +27,7 @@ export type CatalogActions = {
   deleteVocabulary: (kind: 'tags' | 'labels', entryID: string) => Promise<CRMCatalog>;
 };
 
-export type SidebarAspect = 'focus' | 'chats' | 'projects' | 'statuses' | 'triage';
+export type SidebarAspect = 'space' | 'focus' | 'chats' | 'projects' | 'statuses' | 'triage';
 
 type Props = {
   chats: Chat[];
@@ -47,13 +48,17 @@ type Props = {
   onOpenChat: (chat: Chat, event?: React.MouseEvent) => void;
   onOpenGlobalSearch?: () => void;
   onNewChat?: () => void;
+  /** Chats with an unread @-mention of you, for the Messages tabs. */
+  mentionChatIDs?: ReadonlySet<string>;
 };
 
+const NO_MENTIONS: ReadonlySet<string> = new Set();
 const COLLAPSED_KEY = 'morgancrm.sidebar.collapsedFolders';
 
 export function WorkspaceSidebar(props: Props) {
   const { chats, catalog, lane, search, connected, chatsLoading, onLane, onSearch } = props;
   const aspect = props.aspect ?? 'chats';
+  const messagesAspect = aspect === 'chats' || aspect === 'space';
   const searchInput = useRef<HTMLInputElement>(null);
   const notifications = useAnchoredMenu();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -130,7 +135,7 @@ export function WorkspaceSidebar(props: Props) {
           </section>
         )}
 
-        {aspect === 'chats' && (
+        {messagesAspect && (
           <ChatPane
             {...props}
             searchInput={searchInput}
@@ -289,9 +294,16 @@ function ContextHeading({ title, icon, onAdd, addHint }: { title: string; icon: 
 }
 
 function ChatPane({
-  chats, catalog, activeChatID, lane, search, connected, chatsLoading, accountName, chatActions,
-  onSearch, onOpenChat, searchInput, title, backLabel, onBack, onNewChat,
+  chats: laneChats, catalog, activeChatID, lane, search, connected, chatsLoading, accountName, chatActions,
+  onSearch, onOpenChat, onLane, searchInput, title, backLabel, onBack, onNewChat, mentionChatIDs, allChats,
 }: Props & { searchInput: React.RefObject<HTMLInputElement | null>; title: string; backLabel?: string; onBack?: () => void; onNewChat?: () => void }) {
+  const mentioned = mentionChatIDs ?? NO_MENTIONS;
+  // «Новые» and «Упоминания» are views of the working set, not lanes the server knows.
+  const chats = lane === 'unread' ? laneChats.filter((chat) => chat.unreadCount > 0)
+    : lane === 'mentions' ? laneChats.filter((chat) => mentioned.has(chat.id))
+    : laneChats;
+  const counts = useMemo(() => tabCounts(allChats ?? laneChats, catalog, mentioned), [allChats, laneChats, catalog, mentioned]);
+  const sorted = lane === 'all' || lane === 'unread' || lane === 'mentions';
   return (
     <div className="chat-pane chat-pane-full">
       <div className="chat-pane-head">
@@ -306,6 +318,25 @@ function ChatPane({
           <input ref={searchInput} value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Поиск" aria-label="Поиск по чатам" />
         </label>
       </div>
+      {!backLabel && isMessageLane(lane) && (
+        <div className="message-tabs" role="tablist" aria-label="Сообщения">
+          {MESSAGE_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={lane === tab.id}
+              aria-label={tab.hint}
+              title={tab.hint}
+              className={`message-tab ${lane === tab.id ? 'active' : ''}`}
+              onClick={() => onLane(tab.id)}
+            >
+              {tab.title}
+              {counts[tab.id] > 0 && <span className={tab.id === 'unread' || tab.id === 'mentions' ? 'hot' : ''}>{counts[tab.id] > 999 ? '999+' : counts[tab.id]}</span>}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="chat-list" role="list">
         {chats.length === 0 ? (
           <div className="sidebar-empty">
@@ -315,7 +346,7 @@ function ChatPane({
               : 'Подключите Telegram, чтобы увидеть диалоги.'}
           </div>
         ) : (
-          lane === 'all'
+          sorted
             ? [...chats].sort((left, right) => {
                 const leftTime = left.lastMessageAt ? new Date(left.lastMessageAt).valueOf() : 0;
                 const rightTime = right.lastMessageAt ? new Date(right.lastMessageAt).valueOf() : 0;
@@ -340,7 +371,7 @@ function laneHeading(lane: string, catalog: CRMCatalog): string {
   if (lane.startsWith('tag:')) return catalog.tags.find((t) => t.id === lane.slice(4))?.title ?? 'Метка';
   if (lane.startsWith('label:')) return catalog.labels.find((l) => l.id === lane.slice(6))?.title ?? 'Ярлык';
   return ({
-    all: 'Все рабочие', waiting: 'Ожидание', archive: 'Архив',
+    all: 'Сообщения', unread: 'Новые', mentions: 'Упоминания', waiting: 'Ждут ответа', archive: 'Архив',
     unsorted: 'Не разобраны', excluded: 'Исключённые', focus: 'Фокус',
   } as Record<string, string>)[lane] ?? 'Чаты';
 }
@@ -348,6 +379,8 @@ function laneHeading(lane: string, catalog: CRMCatalog): string {
 function emptyLaneCopy(lane: string): string {
   if (lane === 'unsorted') return 'Все чаты разобраны.';
   if (lane === 'excluded') return 'Ничего не исключено.';
+  if (lane === 'unread') return 'Всё прочитано.';
+  if (lane === 'mentions') return 'Новых упоминаний нет.';
   if (lane === 'all') return 'Ни один чат ещё не добавлен в MorganCRM. Откройте «Не разобраны».';
   return 'В этом разделе пока нет чатов.';
 }

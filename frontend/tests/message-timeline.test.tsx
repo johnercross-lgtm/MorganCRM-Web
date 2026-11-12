@@ -705,6 +705,17 @@ describe('composer', () => {
     });
   });
 
+  it('sends photos as uncompressed files when asked', async () => {
+    const { props } = renderTimeline(pageOf([makeMessage({ id: '1' })]));
+    const photo = new File(['p'], 'one.jpg', { type: 'image/jpeg' });
+    await userEvent.upload(screen.getByLabelText('Вложения'), [photo]);
+    await userEvent.click(screen.getByLabelText(/Без сжатия/));
+    await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
+    await waitFor(() => {
+      expect(props.onSendMedia).toHaveBeenCalledWith(photo, '', undefined, { asFile: true });
+    });
+  });
+
   it('sends multiple photos as one Telegram album', async () => {
     const { props } = renderTimeline(
       pageOf([makeMessage({ id: '1' })])
@@ -738,7 +749,8 @@ describe('composer', () => {
     expect(props.onSendAlbum).toHaveBeenCalledWith(
       [first, second],
       'Общая подпись',
-      undefined
+      undefined,
+      false
     );
 
     expect(props.onSendMedia).not.toHaveBeenCalled();

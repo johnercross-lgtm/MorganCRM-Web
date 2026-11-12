@@ -168,6 +168,8 @@ export type Media = {
   waveform?: number[];
   /** Bytes Telegram expects the file to have, when it says. */
   size?: number;
+  /** Photos: the largest rendition, for the viewer. */
+  fullFileID?: string;
 };
 
 /** Where one Telegram file stands on this machine, in TDLib's own numbers. */
@@ -391,8 +393,11 @@ export type SystemSnapshot = {
 
 export type ChatExportFormat = 'html' | 'txt' | 'json' | 'csv';
 
+export type ChatExportKind = 'photo' | 'video' | 'audio' | 'document';
+
 export type ChatExportInput = {
-  format: ChatExportFormat;
+  /** Omitted for a files-only export. */
+  format?: ChatExportFormat;
   /** ISO 8601 without milliseconds. */
   from?: string;
   to?: string;
@@ -402,6 +407,14 @@ export type ChatExportInput = {
   messageIDs?: string[];
   /** Files too; the export then comes as a ZIP. */
   includeMedia?: boolean;
+  /** Just the photos, videos and documents — no text file at all. */
+  filesOnly?: boolean;
+  /** With `filesOnly`: which kinds; omitted means all. */
+  kinds?: ChatExportKind[];
+  /** With `filesOnly`: an absolute folder on this Mac to save into. */
+  saveTo?: string;
+  /** With `saveTo`: put them in a subfolder named after the chat. */
+  subfolder?: boolean;
 };
 
 export type ChatExportJob = {
@@ -416,4 +429,9 @@ export type ChatExportJob = {
   fileName?: string;
   byteSize?: number;
   error?: string;
+  /** A files-only export saved into a folder: where, and how many files. */
+  savedTo?: string;
+  fileCount?: number;
 };
+
+export type FolderChoice = { title: string; path: string };

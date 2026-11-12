@@ -209,3 +209,28 @@ html[data-theme='light'] .export-bar { background: #ececec; }
 @media (prefers-reduced-motion: reduce) {
   .export-bar span.indeterminate { animation: none; width: 100%; opacity: .5; }
 }
+
+/* Files only: the mode switch, kind chips and where to put them. */
+.export-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 11px; background: #eceff3; }
+.export-modes button { height: 32px; border: 0; border-radius: 9px; color: #5b6673; background: transparent; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.export-modes button.active { color: #1f2933; background: #fff; box-shadow: 0 1px 3px rgba(20, 30, 45, .14); }
+
+.export-kinds, .export-places { display: flex; flex-wrap: wrap; gap: 6px; }
+.export-kinds button, .export-places button {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 13px;
+  border: 1px solid #dcdfe5; border-radius: 999px; color: #36424f; background: #fff;
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.export-kinds button.active, .export-places button.active { border-color: #3f7bd0; color: #1d4f99; background: #e9f1fc; }
+.export-kinds button:hover:not(.active), .export-places button:hover:not(.active) { background: #f3f5f8; }
+.export-places button:disabled { opacity: .6; cursor: default; }
+.export-where { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.export-where legend { padding: 0; margin-bottom: 8px; color: #7a8591; font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.export-path { margin: 0; overflow: hidden; color: #5b6673; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+
+html:not([data-theme='light']) .export-modes { background: #262626; }
+html:not([data-theme='light']) .export-modes button { color: #aaa; }
+html:not([data-theme='light']) .export-modes button.active { color: #fff; background: #3a3a3a; box-shadow: none; }
+html:not([data-theme='light']) .export-kinds button, html:not([data-theme='light']) .export-places button { color: #ddd; border-color: #3a3a3a; background: #232323; }
+html:not([data-theme='light']) .export-kinds button.active, html:not([data-theme='light']) .export-places button.active { color: #fff; border-color: #4a86d8; background: #1f2f47; }
+html:not([data-theme='light']) .export-path { color: #aaa; }

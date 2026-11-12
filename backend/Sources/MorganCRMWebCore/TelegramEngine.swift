@@ -332,6 +332,18 @@ actor TelegramEngine {
         return dto
     }
 
+    /// A document, with content-type detection off so Telegram keeps the
+    /// original bytes instead of turning a photo or video into a recompressed one.
+    static func documentContent(file: [String: Any], caption: Any) -> [String: Any] {
+        let formatted: Any = (caption as? String).map {
+            ["@type": "formattedText", "text": $0, "entities": []] as [String: Any]
+        } ?? caption
+        return ["@type": "inputMessageDocument",
+                "document": ["@type": "inputDocument", "document": file,
+                             "thumbnail": NSNull(), "disable_content_type_detection": true],
+                "caption": formatted]
+    }
+
     func sendMedia(chatID: Int64, input: SendMediaInput) async throws -> MessageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         guard let data = Data(base64Encoded: input.dataBase64), !data.isEmpty,
@@ -379,6 +391,8 @@ actor TelegramEngine {
             videoNoteDiagnostics = prepared
 
             content = Self.videoNoteContent(prepared)
+        } else if input.asFile == true {
+            content = Self.documentContent(file: file, caption: caption)
         } else if normalizedMimeType.hasPrefix("image/") {
             content = ["@type": "inputMessagePhoto", "photo": [
                 "@type": "inputPhoto", "photo": file, "thumbnail": NSNull(), "video": NSNull(),
@@ -435,7 +449,8 @@ actor TelegramEngine {
             throw EngineError.telegramNotReady
         }
 
-        guard AlbumSendRequest.accepts(input.files.map(\.mimeType)) else {
+        let asFile = input.asFile == true
+        guard AlbumSendRequest.accepts(input.files.map(\.mimeType), asFile: asFile) else {
             throw EngineError.invalidMedia
         }
 
@@ -452,7 +467,7 @@ actor TelegramEngine {
             }
 
             totalBytes += data.count
-            guard totalBytes <= 48 * 1_024 * 1_024 else {
+            guard totalBytes <= (asFile ? 64 : 48) * 1_024 * 1_024 else {
                 throw EngineError.invalidMedia
             }
 
@@ -487,7 +502,9 @@ actor TelegramEngine {
 
             let content: [String: Any]
 
-            if item.mimeType.lowercased().hasPrefix("image/") {
+            if asFile {
+                content = Self.documentContent(file: file, caption: formatted)
+            } else if item.mimeType.lowercased().hasPrefix("image/") {
                 content = [
                     "@type": "inputMessagePhoto",
                     "photo": [
@@ -2592,12 +2609,12 @@ private struct HistoryDiagnostics: Sendable {
 
 
 enum AlbumSendRequest {
-    static func accepts(_ mimeTypes: [String]) -> Bool {
+    static func accepts(_ mimeTypes: [String], asFile: Bool = false) -> Bool {
         (2...10).contains(mimeTypes.count)
-            && mimeTypes.allSatisfy {
+            && (asFile || mimeTypes.allSatisfy {
                 let mime = $0.lowercased()
                 return mime.hasPrefix("image/") || mime.hasPrefix("video/")
-            }
+            })
     }
 
     static func make(
