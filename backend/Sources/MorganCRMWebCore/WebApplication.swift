@@ -703,6 +703,45 @@ public enum WebApplication {
             }
         }
 
+        // Same events as the WebSocket, as Server-Sent Events. A phone on the
+        // network cannot reach this loopback socket, but it can reach this route
+        // through the web app's own /api proxy.
+        router.get("/api/events/stream") { _, _ async throws -> Response in
+            let (subscriptionID, events) = await eventHub.subscribe()
+            var headers = HTTPFields()
+            headers[.contentType] = "text/event-stream; charset=utf-8"
+            headers[.cacheControl] = "no-cache, no-transform"
+            return Response(status: .ok, headers: headers, body: .init { writer in
+                let (frames, sink) = AsyncStream<ByteBuffer>.makeStream(bufferingPolicy: .bufferingNewest(512))
+                let encoder = WebSocketEventEncoder.make()
+                let pump = Task {
+                    for await event in events {
+                        guard let data = try? encoder.encode(event),
+                              let text = String(data: data, encoding: .utf8) else { continue }
+                        sink.yield(ByteBuffer(string: "data: \(text)\n\n"))
+                    }
+                    sink.finish()
+                }
+                // Keeps proxies and the phone's radio from idling the stream out.
+                let ping = Task {
+                    sink.yield(ByteBuffer(string: "retry: 1500\n\n"))
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(15))
+                        sink.yield(ByteBuffer(string: ": ping\n\n"))
+                    }
+                }
+                // Graceful shutdown waits for open connections; end this one with it.
+                let shutdown = Task {
+                    _ = try? await cancelWhenGracefulShutdown { try await Task.sleep(for: .seconds(86_400 * 365)) }
+                    sink.finish()
+                }
+                defer { pump.cancel(); ping.cancel(); shutdown.cancel() }
+                do { for await frame in frames { try await writer.write(frame) } } catch { }
+                await eventHub.unsubscribe(subscriptionID)
+                try await writer.finish(nil)
+            })
+        }
+
         let webSocketRouter = Router(context: BasicWebSocketRequestContext.self)
         webSocketRouter.ws("/api/events") { request, _ in
             let origin = request.headers[.origin] ?? ""

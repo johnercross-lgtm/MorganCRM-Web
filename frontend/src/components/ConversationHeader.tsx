@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { AtSign, Bookmark, Columns2, ExternalLink, FileDown, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
+import { AtSign, ChevronLeft, ContactRound, Bookmark, Columns2, ExternalLink, FileDown, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
 import { ChatMenu, type ChatActions } from './ChatMenu';
 import { FloatingPanel, useAnchoredMenu } from './ui/Menu';
 import { ChatAvatar } from './ChatAvatar';
@@ -162,6 +162,11 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
 
   return (
     <header className="conversation-header">
+      {onClose && (
+        <button type="button" className="mobile-only mobile-back" aria-label="Назад к списку" onClick={onClose}>
+          <ChevronLeft size={22} />
+        </button>
+      )}
       <div className="conversation-person">
         <ChatAvatar id={chat.id} title={chat.title} fileID={chat.avatarFileID} />
         <div className="conversation-identity">
@@ -174,6 +179,14 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
         </div>
       </div>
 
+      <button
+        type="button"
+        className="mobile-card-button"
+        aria-label="Карточка клиента"
+        onClick={() => window.dispatchEvent(new Event('morgancrm:mobile-card'))}
+      >
+        <ContactRound size={19} />
+      </button>
       <div className="conversation-crm">
         {chat.hasScheduledMessages && (
           <button

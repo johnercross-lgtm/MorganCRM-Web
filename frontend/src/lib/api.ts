@@ -255,6 +255,11 @@ export const api = {
     request<import('./types').FileProgress>(`/media/${id(fileID)}/download`, { method: 'DELETE' }),
 };
 
+function isLoopbackPage(): boolean {
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+}
+
 /** `onReconnect` runs when a socket opens after an earlier one closed: events sent in between were never delivered. */
 export function subscribeToEvents(onEvent: (event: ServerEvent) => void, onReconnect?: () => void): () => void {
   let socket: WebSocket | undefined;
@@ -262,9 +267,44 @@ export function subscribeToEvents(onEvent: (event: ServerEvent) => void, onRecon
   let stopped = false;
   let retryDelay = 500;
   let wasConnected = false;
+  let stream: EventSource | undefined;
+
+  // Opened from another device (a phone), the loopback socket is unreachable:
+  // the same events come through the page's own origin as a server-sent stream.
+  const connectStream = () => {
+    stream = new EventSource('/api/events/stream');
+    stream.addEventListener('open', () => {
+      if (wasConnected) onReconnect?.();
+      wasConnected = true;
+    });
+    stream.addEventListener('message', (message) => {
+      try { onEvent(JSON.parse(String(message.data)) as ServerEvent); }
+      catch { /* Malformed frames do not prevent later events from being handled. */ }
+    });
+    stream.addEventListener('error', () => {
+      // The browser reconnects by itself; if it gave up, start over.
+      if (stream?.readyState === EventSource.CLOSED && !stopped) {
+        stream = undefined;
+        retryTimer = window.setTimeout(connect, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 8_000);
+      }
+    });
+  };
+
+  // A phone that slept comes back with a dead connection: reopen it and catch up.
+  const onVisible = () => {
+    if (document.visibilityState !== 'visible' || stopped || isLoopbackPage()) return;
+    stream?.close();
+    stream = undefined;
+    if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+    wasConnected = true;
+    connect();
+  };
+  document.addEventListener('visibilitychange', onVisible);
 
   const connect = () => {
     if (stopped) return;
+    if (!isLoopbackPage()) { connectStream(); return; }
     socket = new WebSocket('ws://localhost:8081/api/events');
     socket.addEventListener('open', () => {
       retryDelay = 500;
@@ -287,7 +327,9 @@ export function subscribeToEvents(onEvent: (event: ServerEvent) => void, onRecon
   connect();
   return () => {
     stopped = true;
+    document.removeEventListener('visibilitychange', onVisible);
     if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     socket?.close();
+    stream?.close();
   };
 }

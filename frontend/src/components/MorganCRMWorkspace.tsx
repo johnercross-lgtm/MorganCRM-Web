@@ -26,6 +26,7 @@ import { publishFileProgress } from '@/lib/file-progress';
 import { PeopleProvider, type PeopleActions } from '@/lib/people-context';
 import { browserSendTrace, createConversationStore, type ConversationStore } from '@/lib/message-store';
 import { EMPTY_CATALOG, optimisticMessage, upsertChat } from '@/lib/crm';
+import '../app/mobile.css';
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ComposerMention, CRMCatalog, CRMTask, CRMTaskInput,
   MentionFeedItem, PersonTarget,
@@ -751,6 +752,31 @@ export function MorganCRMWorkspace() {
     () => new Set((mentions ?? []).filter((item) => item.isUnread).map((item) => item.chatID)),
     [mentions],
   );
+  // Phone layout: the client card is a full-screen sheet opened from the chat header.
+  const [mobileCardOpen, setMobileCardOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setMobileCardOpen(true);
+    window.addEventListener('morgancrm:mobile-card', open);
+    return () => window.removeEventListener('morgancrm:mobile-card', open);
+  }, []);
+  useEffect(() => { setMobileCardOpen(false); }, [activeChatID]);
+  const swipeStart = useRef<{ x: number; y: number; at: number; ok: boolean; mode: 'h' | 'v' | undefined; node: HTMLElement | null } | undefined>(undefined);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const tabBar = useRef<HTMLElement>(null);
+  const tabDrag = useRef<{ id: number; from: number; moved: boolean } | undefined>(undefined);
+  // iOS ignores user-scalable=no; stop the pinch here instead.
+  useEffect(() => {
+    const stopGesture = (event: Event) => event.preventDefault();
+    const stopPinch = (event: TouchEvent) => { if (event.touches.length > 1) event.preventDefault(); };
+    document.addEventListener('gesturestart', stopGesture);
+    document.addEventListener('gesturechange', stopGesture);
+    document.addEventListener('touchmove', stopPinch, { passive: false });
+    return () => {
+      document.removeEventListener('gesturestart', stopGesture);
+      document.removeEventListener('gesturechange', stopGesture);
+      document.removeEventListener('touchmove', stopPinch);
+    };
+  }, []);
   const unreadChatCount = useMemo(
     () => allChats.filter((chat) => chat.visibility === 'included' && !chat.isArchived && chat.unreadCount > 0).length,
     [allChats],
@@ -986,23 +1012,167 @@ export function MorganCRMWorkspace() {
   const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen;
   const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen;
 
+  // Which single screen a phone shows: the open chat, a full page, or the chat list.
+  // Bottom tabs, in bar order; swiping left/right on a tab screen walks this list.
+  const openInstagram = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); };
+  const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
+  const mobileTabs: (() => void)[] = [
+    () => selectSidebarAspect('space'),
+    () => selectSidebarAspect('focus'),
+    () => selectLane(isMessageLane(lane) ? lane : 'all'),
+    () => selectSidebarAspect('projects'),
+    () => selectSidebarAspect('triage'),
+    openInstagram,
+    openSettings,
+  ];
+  const mobileTabIndex = settingsOpen ? 6 : instagramOpen ? 5
+    : sidebarAspect === 'space' ? 0 : sidebarAspect === 'focus' ? 1 : sidebarAspect === 'chats' ? 2
+    : sidebarAspect === 'triage' ? 4 : 3;
+  const isPhone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
+  /** Something under the finger that scrolls sideways (tabs, chips) keeps the gesture. */
+  const scrollsSideways = (target: EventTarget | null) => {
+    for (let node = target as HTMLElement | null; node && node !== document.body; node = node.parentElement) {
+      if (node.matches?.('input, textarea, select, [contenteditable="true"], .no-swipe')) return true;
+      const style = window.getComputedStyle(node);
+      if ((style.overflowX === 'auto' || style.overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 2) return true;
+    }
+    return false;
+  };
+  /** The screen element that is on show right now — the one a swipe should drag. */
+  const visibleScreen = (): HTMLElement | null => {
+    const shell = shellRef.current;
+    if (!shell) return null;
+    if (mobileCardOpen) return shell.querySelector<HTMLElement>('.mobile-card-sheet');
+    return [...shell.querySelectorAll<HTMLElement>(':scope > .main-pane, :scope > .workspace-sidebar')]
+      .find((node) => node.offsetParent !== null || getComputedStyle(node).display !== 'none') ?? null;
+  };
+  /** What a swipe by `dx` would do here, if anything. */
+  const swipeAction = (dx: number): (() => void) | undefined => {
+    if (mobileCardOpen) return dx > 0 ? () => setMobileCardOpen(false) : undefined;
+    if (activeChat) return dx > 0 ? closePrimary : undefined;
+    return mobileTabs[mobileTabIndex + (dx < 0 ? 1 : -1)];
+  };
+  const swipeBlocked = () => Boolean(document.querySelector('.cc-overlay, .media-preview-backdrop, .note-sheet-backdrop, .arrange-backdrop, .quick-chat-backdrop, .workspace-overlay, .floating-panel, .text-expander-backdrop'));
+  const settle = (node: HTMLElement | null, ms = 200) => {
+    if (!node) return;
+    node.style.transition = `transform ${ms}ms cubic-bezier(.2,.8,.2,1), opacity ${ms}ms ease`;
+    node.style.transform = '';
+    node.style.opacity = '';
+    window.setTimeout(() => { node.style.transition = ''; node.style.willChange = ''; }, ms + 30);
+  };
+  const onShellTouchStart = (event: React.TouchEvent) => {
+    if (!isPhone() || event.touches.length !== 1) { swipeStart.current = undefined; return; }
+    const touch = event.touches[0]!;
+    swipeStart.current = { x: touch.clientX, y: touch.clientY, at: Date.now(), ok: !scrollsSideways(event.target) && !swipeBlocked(), mode: undefined, node: null };
+  };
+  const onShellTouchMove = (event: React.TouchEvent) => {
+    const start = swipeStart.current;
+    const touch = event.touches[0];
+    if (!start || !start.ok || !touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (!start.mode) {
+      if (Math.abs(dx) < 9 && Math.abs(dy) < 9) return;
+      start.mode = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v';
+      if (start.mode === 'h') {
+        start.node = visibleScreen();
+        if (start.node) { start.node.style.transition = 'none'; start.node.style.willChange = 'transform, opacity'; }
+      }
+    }
+    if (start.mode !== 'h' || !start.node) return;
+    // With nowhere to go the screen resists, like a rubber band.
+    const follow = swipeAction(dx) ? dx : dx * 0.22;
+    start.node.style.transform = `translate3d(${follow}px,0,0)`;
+    start.node.style.opacity = String(Math.max(0.55, 1 - Math.abs(follow) / 520));
+  };
+  const onShellTouchEnd = (event: React.TouchEvent) => {
+    const start = swipeStart.current;
+    swipeStart.current = undefined;
+    const touch = event.changedTouches[0];
+    if (!start || start.mode !== 'h' || !start.node || !touch) return;
+    const node = start.node;
+    const dx = touch.clientX - start.x;
+    const elapsed = Math.max(1, Date.now() - start.at);
+    const action = swipeAction(dx);
+    const flick = Math.abs(dx) / elapsed > 0.45 && Math.abs(dx) > 40;
+    if (!action || (Math.abs(dx) < 90 && !flick) || window.getSelection()?.toString()) { settle(node); return; }
+    // Carry it off the way it was heading, switch, then let the next screen glide in.
+    const dir = dx > 0 ? 1 : -1;
+    node.style.transition = 'transform 150ms ease-in, opacity 150ms ease-in';
+    node.style.transform = `translate3d(${dir * 38}%,0,0)`;
+    node.style.opacity = '0';
+    window.setTimeout(() => {
+      node.style.transition = ''; node.style.transform = ''; node.style.opacity = ''; node.style.willChange = '';
+      action();
+      window.setTimeout(() => {
+        const next = visibleScreen();
+        if (!next) return;
+        next.style.transition = 'none';
+        next.style.transform = `translate3d(${-dir * 26}%,0,0)`;
+        next.style.opacity = '0';
+        void next.offsetWidth;
+        settle(next, 240);
+      }, 30);
+    }, 150);
+  };
+
+  // The tab bar is one control: tap a tab, or drag along it and let go on the one you want.
+  const tabButtons = () => [...(tabBar.current?.querySelectorAll<HTMLElement>('.rail-logo, .rail-group > button, .rail-bottom > button[title^="Настройки"]') ?? [])];
+  const tabAt = (clientX: number) => {
+    const buttons = tabButtons();
+    let best = -1; let distance = Infinity;
+    buttons.forEach((node, index) => {
+      const box = node.getBoundingClientRect();
+      const gap = Math.abs(clientX - (box.left + box.width / 2));
+      if (gap < distance) { distance = gap; best = index; }
+    });
+    return best;
+  };
+  const peekTab = (index: number) => tabButtons().forEach((node, i) => node.classList.toggle('peek', i === index));
+  const onTabDown = (event: React.PointerEvent) => {
+    if (!isPhone()) return;
+    const index = tabAt(event.clientX);
+    tabDrag.current = { id: event.pointerId, from: index, moved: false };
+    try { tabBar.current?.setPointerCapture?.(event.pointerId); } catch { /* not capturable: taps still work */ }
+    peekTab(index);
+  };
+  const onTabMove = (event: React.PointerEvent) => {
+    const drag = tabDrag.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    const index = tabAt(event.clientX);
+    if (index !== drag.from) drag.moved = true;
+    peekTab(index);
+  };
+  const onTabUp = (event: React.PointerEvent) => {
+    const drag = tabDrag.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    tabDrag.current = undefined;
+    try { tabBar.current?.releasePointerCapture?.(event.pointerId); } catch { /* already released */ }
+    const index = tabAt(event.clientX);
+    peekTab(-1);
+    if (index >= 0 && index !== mobileTabIndex) mobileTabs[index]?.();
+  };
+  const onTabCancel = () => { tabDrag.current = undefined; peekTab(-1); };
+
+  const mobileScreen = activeChat ? 'chat' : showFocus || showChatHub || showProjects || settingsOpen || instagramOpen ? 'main' : 'list';
+
   return (
     <PeopleProvider value={peopleActions}>
-    <div className={`app-shell ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
-      <nav className="icon-rail" aria-label="Главная навигация">
-        <button className="rail-logo" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
+    <div ref={shellRef} onTouchStart={onShellTouchStart} onTouchMove={onShellTouchMove} onTouchEnd={onShellTouchEnd} onTouchCancel={() => { settle(swipeStart.current?.node ?? null); swipeStart.current = undefined; }} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
+      <nav className="icon-rail" aria-label="Главная навигация" ref={tabBar} onPointerDown={onTabDown} onPointerMove={onTabMove} onPointerUp={onTabUp} onPointerCancel={onTabCancel}>
+        <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
         <div className="rail-group">
-          <RailButton title="Фокус" active={sidebarAspect === 'focus'} onClick={() => selectSidebarAspect('focus')}><Crosshair size={19} /></RailButton>
-          <RailButton title="Сообщения" badge={unreadChatCount} active={sidebarAspect === 'chats'} onClick={() => selectLane(isMessageLane(lane) ? lane : 'all')}><MessagesSquare size={19} /></RailButton>
-          <RailButton title="Папки и статусы" active={sidebarAspect === 'projects' || sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
-          <RailButton title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
-          <RailButton title="Instagram Formatter" active={instagramOpen} onClick={() => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); }}><ImagePlus size={19} /></RailButton>
+          <RailButton short="Фокус" title="Фокус" active={sidebarAspect === 'focus'} onClick={() => selectSidebarAspect('focus')}><Crosshair size={19} /></RailButton>
+          <RailButton short="Чаты" title="Сообщения" badge={unreadChatCount} active={sidebarAspect === 'chats'} onClick={() => selectLane(isMessageLane(lane) ? lane : 'all')}><MessagesSquare size={19} /></RailButton>
+          <RailButton short="Папки" title="Папки и статусы" active={sidebarAspect === 'projects' || sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
+          <RailButton short="Разбор" title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
+          <RailButton short="Insta" title="Instagram Formatter" active={instagramOpen} onClick={openInstagram}><ImagePlus size={19} /></RailButton>
         </div>
         <div className="rail-bottom">
           <RailButton title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'} active={false} onClick={toggleTheme}>
             {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </RailButton>
-          <RailButton title="Настройки" active={settingsOpen} onClick={() => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setSettingsOpen(true); setActiveChatID(undefined); }}><Settings size={18} /></RailButton>
+          <RailButton short="Ещё" title="Настройки" active={settingsOpen} onClick={openSettings}><Settings size={18} /></RailButton>
           <button className="rail-button" aria-label="Справка" title="Правый клик по чату, папке или сообщению открывает действия">
             <CircleHelp size={18} />
           </button>
@@ -1090,7 +1260,8 @@ export function MorganCRMWorkspace() {
             calendar={googleCalendar}
             catalog={catalog}
             onOpenChat={openChat}
-            onOpenQuickChat={openQuickChat}
+            // A phone has no room for a floating dialog: open the chat as a screen.
+            onOpenQuickChat={(chatID) => (isPhone() ? openChat(chatID) : openQuickChat(chatID))}
             onOpenFolder={(folderID) => selectLane(`folder:${folderID}`)}
             onToggleTask={(task) => void toggleTask(task)}
             onCreateWorkspaceNote={createFocusNote}
@@ -1261,7 +1432,7 @@ export function MorganCRMWorkspace() {
         </div>
       )}
 
-      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && <CRMInspector
+      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && <div className="mobile-card-sheet"><div className="mobile-card-bar"><strong>Карточка клиента</strong><button type="button" onClick={() => setMobileCardOpen(false)}>Готово</button></div><CRMInspector
         context={activeContext}
         actions={chatActions}
         catalogActions={catalogActions}
@@ -1273,7 +1444,7 @@ export function MorganCRMWorkspace() {
         primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
         onSendMeeting={(chatID, text, scheduledFor) => handleSend(chatID, text, undefined, scheduledFor)}
         onSaveMeetingLink={async (url) => { setMeetingLink(await api.configureMeetingLink(url)); }}
-      />}
+      /></div>}
       <TextExpander />
       <MessageDragLayer onOpenChat={(chatID) => openChat(chatID)} />
       <TranslateSelection />
@@ -1300,8 +1471,10 @@ export function MorganCRMWorkspace() {
   );
 }
 
-function RailButton({ title, active, onClick, children, badge }: {
+function RailButton({ title, short, active, onClick, children, badge }: {
   title: string;
+  /** Caption under the icon in the phone tab bar. */
+  short?: string;
   active: boolean;
   onClick: () => void;
   children: React.ReactNode;
@@ -1309,7 +1482,7 @@ function RailButton({ title, active, onClick, children, badge }: {
   badge?: number;
 }) {
   return (
-    <button className={`rail-button ${active ? 'selected' : ''}`} onClick={onClick} aria-label={badge ? `${title}: ${badge}` : title} title={title}>
+    <button className={`rail-button ${active ? 'selected' : ''}`} data-label={short} onClick={onClick} aria-label={badge ? `${title}: ${badge}` : title} title={title}>
       {children}
       {badge ? <span className="rail-badge">{badge > 99 ? '99+' : badge}</span> : null}
     </button>

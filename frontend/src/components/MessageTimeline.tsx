@@ -6,7 +6,7 @@ import dynamic from 'next/dynamic';
 import { EmojiStyle, Theme, type EmojiClickData } from 'emoji-picker-react';
 import {
   ArrowDown, ArrowUp, CalendarClock, Check, CheckCheck, CheckSquare, Clock3, Copy, CornerUpLeft, Download, Forward, LoaderCircle,
-  Mic, MoreHorizontal, Pause, Pencil, Pin, Play, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
+  Maximize2, Mic, MoreHorizontal, Pause, Pencil, Pin, Play, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
 } from 'lucide-react';
 import { ChatAvatar } from './ChatAvatar';
 import { ConversationHeader } from './ConversationHeader';
@@ -112,6 +112,11 @@ export function MessageTimeline(props: Props) {
   useEffect(() => { if (!reply) setReplyQuote(undefined); }, [reply]);
   const [editing, setEditing] = useState<Message | undefined>();
   const [unseenCount, setUnseenCount] = useState(0);
+  // On a phone «Вниз» shows only while the list is moving.
+  const [scrollingNow, setScrollingNow] = useState(false);
+  const scrollIdle = useRef<number | undefined>(undefined);
+  const userScrolling = useRef(false);
+  useEffect(() => () => window.clearTimeout(scrollIdle.current), []);
   const [composerError, setComposerError] = useState('');
   const [quotedContext, setQuotedContext] = useState<{ target: string; page: MessagePage } | undefined>();
   const [capabilities, setCapabilities] = useState<Record<string, MessageCapabilities>>({});
@@ -697,8 +702,18 @@ export function MessageTimeline(props: Props) {
         <div
           className="timeline-scroll"
           ref={scrollRef}
-          onScroll={handleScroll}
-          onWheel={() => { quickOpenUserInteracted.current = true; }}
+          onScroll={() => {
+            handleScroll();
+            // Only a scroll the user drives counts; the app's own jumps do not.
+            if (!userScrolling.current) return;
+            const element = scrollRef.current;
+            const farFromEnd = element ? element.scrollHeight - element.scrollTop - element.clientHeight > 120 : false;
+            setScrollingNow(farFromEnd);
+            window.clearTimeout(scrollIdle.current);
+            scrollIdle.current = window.setTimeout(() => { setScrollingNow(false); userScrolling.current = false; }, 1400);
+          }}
+          onWheel={() => { quickOpenUserInteracted.current = true; userScrolling.current = true; }}
+          onTouchMove={() => { userScrolling.current = true; }}
           onTouchStart={() => { quickOpenUserInteracted.current = true; }}
           onPointerDown={() => { quickOpenUserInteracted.current = true; }}
         >
@@ -817,7 +832,7 @@ export function MessageTimeline(props: Props) {
           />
         )}
         {messages.length > 0 && (
-          <button className="jump-bottom" aria-label="Перейти в конец диалога" title="Перейти в конец диалога" onClick={() => { virtualizer.scrollToIndex(entries.length - 1, { align: 'end' }); setUnseenCount(0); }}>
+          <button className={`jump-bottom ${scrollingNow || unseenCount > 0 ? 'visible' : ''}`} aria-label="Перейти в конец диалога" title="Перейти в конец диалога" onClick={() => { virtualizer.scrollToIndex(entries.length - 1, { align: 'end' }); setUnseenCount(0); }}>
             <ArrowDown size={15} /> {unseenCount > 0 ? 'Новые сообщения' : 'Вниз'} {unseenCount > 0 && <span>{unseenCount}</span>}
           </button>
         )}
@@ -1024,6 +1039,12 @@ function MessageRow(props: {
             event.preventDefault();
             event.stopPropagation();
             props.onSelectPress(event.shiftKey);
+          }}
+          // Touch: the synthesized mouse events are unreliable here, so a tap selects directly.
+          onTouchEnd={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            props.onSelectPress(false);
           }}
         >
           {props.isSelected && <Check size={12} strokeWidth={3} />}
@@ -2792,6 +2813,15 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
           aria-label="Сообщение"
           data-expand-title={`Сообщение · ${chat.title}`}
         />
+        <button
+          type="button"
+          className="composer-action mobile-only composer-expand"
+          aria-label="Развернуть поле ввода"
+          title="Развернуть на весь экран"
+          onClick={() => window.dispatchEvent(new CustomEvent('morgancrm:expand', { detail: { target: textarea.current } }))}
+        >
+          <Maximize2 size={16} />
+        </button>
         <span className="composer-hint">⌘V — файл · ⇧ Enter — новая строка</span>
         {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('audio')} title="Записать голосовое" disabled={busy} aria-label="Записать голосовое"><Mic size={16} /></button>}
         {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('video')} title="Записать видео" disabled={busy} aria-label="Записать видео"><Video size={16} /></button>}
@@ -2801,6 +2831,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
       </div>
       {emojiOpen && (
         <div className="composer-emoji-picker" role="dialog" aria-label="Эмодзи">
+          <button type="button" className="mobile-only emoji-close" onClick={() => setEmojiOpen(false)}>Готово</button>
           <EmojiPicker
             theme={emojiTheme}
             emojiStyle={EmojiStyle.NATIVE}

@@ -53,6 +53,8 @@ async function forward(request: NextRequest): Promise<Response> {
     if (value) headers.set(name, value);
   }
 
+  // The event stream stays open for as long as the page does; it ends when the page leaves.
+  const streaming = incoming.pathname === '/api/events/stream';
   try {
     const upstream = await fetch(`${backendOrigin}${incoming.pathname}${incoming.search}`, {
       method: request.method,
@@ -60,7 +62,7 @@ async function forward(request: NextRequest): Promise<Response> {
       body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
       cache: 'no-store',
       redirect: 'manual',
-      signal: AbortSignal.timeout(120_000),
+      signal: streaming ? request.signal : AbortSignal.timeout(120_000),
     });
     const responseHeaders = new Headers();
     for (const name of [
@@ -76,6 +78,7 @@ async function forward(request: NextRequest): Promise<Response> {
       if (value) responseHeaders.set(name, value);
     }
     if (isSensitivePath(incoming.pathname)) responseHeaders.set('cache-control', 'no-store, private');
+    if (streaming) { responseHeaders.set('cache-control', 'no-cache, no-transform'); responseHeaders.set('x-accel-buffering', 'no'); }
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch {
     return Response.json({ error: 'Сервер MorganCRM Web недоступен. Запустите локальный backend.' }, { status: 502 });

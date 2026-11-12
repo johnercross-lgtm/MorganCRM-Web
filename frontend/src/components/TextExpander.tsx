@@ -104,11 +104,18 @@ export function TextExpander() {
       event.preventDefault();
       open(active);
     };
+    // A button of the owner's (the phone composer) can open its own field.
+    const onRequest = (event: Event) => {
+      const target = (event as CustomEvent<{ target?: HTMLTextAreaElement }>).detail?.target;
+      if (target && isExpandable(target)) open(target);
+    };
+    window.addEventListener('morgancrm:expand', onRequest);
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
     document.addEventListener('keydown', onKeyDown);
     if (isExpandable(document.activeElement)) setFocused(document.activeElement);
     return () => {
+      window.removeEventListener('morgancrm:expand', onRequest);
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       document.removeEventListener('keydown', onKeyDown);
