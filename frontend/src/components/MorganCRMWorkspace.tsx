@@ -27,6 +27,7 @@ import { PeopleProvider, type PeopleActions } from '@/lib/people-context';
 import { browserSendTrace, createConversationStore, type ConversationStore } from '@/lib/message-store';
 import { EMPTY_CATALOG, optimisticMessage, upsertChat } from '@/lib/crm';
 import '../app/mobile.css';
+import { attachSwipeNavigation, isPhone, type SwipeIntent } from '@/lib/swipe-nav';
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ComposerMention, CRMCatalog, CRMTask, CRMTaskInput,
   MentionFeedItem, PersonTarget,
@@ -761,7 +762,7 @@ export function MorganCRMWorkspace() {
     return () => window.removeEventListener('morgancrm:mobile-card', open);
   }, []);
   useEffect(() => { setMobileCardOpen(false); }, [activeChatID]);
-  const swipeStart = useRef<{ x: number; y: number; at: number; ok: boolean; mode: 'h' | 'v' | undefined; node: HTMLElement | null } | undefined>(undefined);
+  const swipeIntent = useRef<SwipeIntent | undefined>(undefined);
   const shellRef = useRef<HTMLDivElement>(null);
   const tabBar = useRef<HTMLElement>(null);
   const tabDrag = useRef<{ id: number; from: number; moved: boolean } | undefined>(undefined);
@@ -778,6 +779,11 @@ export function MorganCRMWorkspace() {
       document.removeEventListener('touchmove', stopPinch);
     };
   }, []);
+  useEffect(() => {
+    if (!isReady) return undefined;
+    const shell = shellRef.current;
+    return shell ? attachSwipeNavigation(shell, () => swipeIntent.current) : undefined;
+  }, [isReady]);
   const unreadChatCount = useMemo(
     () => allChats.filter((chat) => chat.visibility === 'included' && !chat.isArchived && chat.unreadCount > 0).length,
     [allChats],
@@ -1029,92 +1035,18 @@ export function MorganCRMWorkspace() {
   const mobileTabIndex = settingsOpen ? 6 : instagramOpen ? 5
     : sidebarAspect === 'space' ? 0 : sidebarAspect === 'focus' ? 1 : sidebarAspect === 'chats' ? 2
     : sidebarAspect === 'triage' ? 4 : 3;
-  const isPhone = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
-  /** Something under the finger that scrolls sideways (tabs, chips) keeps the gesture. */
-  const scrollsSideways = (target: EventTarget | null) => {
-    for (let node = target as HTMLElement | null; node && node !== document.body; node = node.parentElement) {
-      if (node.matches?.('input, textarea, select, [contenteditable="true"], .no-swipe')) return true;
-      const style = window.getComputedStyle(node);
-      if ((style.overflowX === 'auto' || style.overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 2) return true;
-    }
-    return false;
-  };
-  /** The screen element that is on show right now — the one a swipe should drag. */
-  const visibleScreen = (): HTMLElement | null => {
-    const shell = shellRef.current;
-    if (!shell) return null;
-    if (mobileCardOpen) return shell.querySelector<HTMLElement>('.mobile-card-sheet');
-    return [...shell.querySelectorAll<HTMLElement>(':scope > .main-pane, :scope > .workspace-sidebar')]
-      .find((node) => node.offsetParent !== null || getComputedStyle(node).display !== 'none') ?? null;
-  };
-  /** What a swipe by `dx` would do here, if anything. */
-  const swipeAction = (dx: number): (() => void) | undefined => {
-    if (mobileCardOpen) return dx > 0 ? () => setMobileCardOpen(false) : undefined;
-    if (activeChat) return dx > 0 ? closePrimary : undefined;
-    return mobileTabs[mobileTabIndex + (dx < 0 ? 1 : -1)];
-  };
-  const swipeBlocked = () => Boolean(document.querySelector('.cc-overlay, .media-preview-backdrop, .note-sheet-backdrop, .arrange-backdrop, .quick-chat-backdrop, .workspace-overlay, .floating-panel, .text-expander-backdrop'));
-  const settle = (node: HTMLElement | null, ms = 200) => {
-    if (!node) return;
-    node.style.transition = `transform ${ms}ms cubic-bezier(.2,.8,.2,1), opacity ${ms}ms ease`;
-    node.style.transform = '';
-    node.style.opacity = '';
-    window.setTimeout(() => { node.style.transition = ''; node.style.willChange = ''; }, ms + 30);
-  };
-  const onShellTouchStart = (event: React.TouchEvent) => {
-    if (!isPhone() || event.touches.length !== 1) { swipeStart.current = undefined; return; }
-    const touch = event.touches[0]!;
-    swipeStart.current = { x: touch.clientX, y: touch.clientY, at: Date.now(), ok: !scrollsSideways(event.target) && !swipeBlocked(), mode: undefined, node: null };
-  };
-  const onShellTouchMove = (event: React.TouchEvent) => {
-    const start = swipeStart.current;
-    const touch = event.touches[0];
-    if (!start || !start.ok || !touch) return;
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    if (!start.mode) {
-      if (Math.abs(dx) < 9 && Math.abs(dy) < 9) return;
-      start.mode = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'h' : 'v';
-      if (start.mode === 'h') {
-        start.node = visibleScreen();
-        if (start.node) { start.node.style.transition = 'none'; start.node.style.willChange = 'transform, opacity'; }
-      }
-    }
-    if (start.mode !== 'h' || !start.node) return;
-    // With nowhere to go the screen resists, like a rubber band.
-    const follow = swipeAction(dx) ? dx : dx * 0.22;
-    start.node.style.transform = `translate3d(${follow}px,0,0)`;
-    start.node.style.opacity = String(Math.max(0.55, 1 - Math.abs(follow) / 520));
-  };
-  const onShellTouchEnd = (event: React.TouchEvent) => {
-    const start = swipeStart.current;
-    swipeStart.current = undefined;
-    const touch = event.changedTouches[0];
-    if (!start || start.mode !== 'h' || !start.node || !touch) return;
-    const node = start.node;
-    const dx = touch.clientX - start.x;
-    const elapsed = Math.max(1, Date.now() - start.at);
-    const action = swipeAction(dx);
-    const flick = Math.abs(dx) / elapsed > 0.45 && Math.abs(dx) > 40;
-    if (!action || (Math.abs(dx) < 90 && !flick) || window.getSelection()?.toString()) { settle(node); return; }
-    // Carry it off the way it was heading, switch, then let the next screen glide in.
-    const dir = dx > 0 ? 1 : -1;
-    node.style.transition = 'transform 150ms ease-in, opacity 150ms ease-in';
-    node.style.transform = `translate3d(${dir * 38}%,0,0)`;
-    node.style.opacity = '0';
-    window.setTimeout(() => {
-      node.style.transition = ''; node.style.transform = ''; node.style.opacity = ''; node.style.willChange = '';
-      action();
-      window.setTimeout(() => {
-        const next = visibleScreen();
-        if (!next) return;
-        next.style.transition = 'none';
-        next.style.transform = `translate3d(${-dir * 26}%,0,0)`;
-        next.style.opacity = '0';
-        void next.offsetWidth;
-        settle(next, 240);
-      }, 30);
-    }, 150);
+  // What a swipe means on this screen; the gesture engine (lib/swipe-nav) reads it live.
+  swipeIntent.current = {
+    kind: activeChat || mobileCardOpen ? 'pop' : 'tab',
+    cardOpen: mobileCardOpen,
+    canGo: (direction) => (mobileCardOpen || activeChat
+      ? direction > 0
+      : Boolean(mobileTabs[mobileTabIndex + (direction < 0 ? 1 : -1)])),
+    go: (direction) => {
+      if (mobileCardOpen) { setMobileCardOpen(false); return; }
+      if (activeChat) { closePrimary(); return; }
+      mobileTabs[mobileTabIndex + (direction < 0 ? 1 : -1)]?.();
+    },
   };
 
   // The tab bar is one control: tap a tab, or drag along it and let go on the one you want.
@@ -1159,7 +1091,7 @@ export function MorganCRMWorkspace() {
 
   return (
     <PeopleProvider value={peopleActions}>
-    <div ref={shellRef} onTouchStart={onShellTouchStart} onTouchMove={onShellTouchMove} onTouchEnd={onShellTouchEnd} onTouchCancel={() => { settle(swipeStart.current?.node ?? null); swipeStart.current = undefined; }} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
+    <div ref={shellRef} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация" ref={tabBar} onPointerDown={onTabDown} onPointerMove={onTabMove} onPointerUp={onTabUp} onPointerCancel={onTabCancel}>
         <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
         <div className="rail-group">
