@@ -708,6 +708,7 @@ export function MorganCRMWorkspace() {
     options?: {
       asVideoNote?: boolean;
       asFile?: boolean;
+      asVoice?: boolean;
       duration?: number;
     },
   ) => {

@@ -315,7 +315,14 @@ async function serve() {
   const backendProcess = spawn(serverBinary, [], {
     cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const frontendProcess = spawn('npm', ['run', 'dev', '--prefix', 'frontend', '--', '--port', String(frontendPort)], {
+  // MORGANCRM_PROD=1: the optimized build (much faster on a phone) instead of the dev server.
+  const production = process.env.MORGANCRM_PROD === '1';
+  if (production) {
+    process.stdout.write('📦 Собираю боевую сборку frontend…\n');
+    const built = spawnSync('npm', ['run', 'build', '--prefix', 'frontend'], { cwd: root, stdio: 'inherit' });
+    if (built.status !== 0) throw new Error('Не удалось собрать боевую сборку frontend.');
+  }
+  const frontendProcess = spawn('npm', ['run', production ? 'start' : 'dev', '--prefix', 'frontend', '--', '--port', String(frontendPort)], {
     cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
   children.push(backendProcess, frontendProcess);

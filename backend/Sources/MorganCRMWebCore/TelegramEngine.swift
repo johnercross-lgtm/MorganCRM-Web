@@ -402,9 +402,16 @@ actor TelegramEngine {
             let info = await VideoProbe.inspect(fileURL)
             content = ["@type": "inputMessageVideo", "video": VideoProbe.inputVideo(file: file, info: info),
                        "caption": ["@type": "formattedText", "text": caption, "entities": []]]
+        } else if normalizedMimeType.hasPrefix("audio/") && input.asVoice != true {
+            // A file the user picked: an audio message that plays and keeps its name.
+            let title = URL(fileURLWithPath: safeName).deletingPathExtension().lastPathComponent
+            content = ["@type": "inputMessageAudio",
+                       "audio": ["@type": "inputAudio", "audio": file, "album_cover_thumbnail": NSNull(),
+                                 "duration": 0, "title": title, "performer": ""],
+                       "caption": ["@type": "formattedText", "text": caption, "entities": []]]
         } else if normalizedMimeType.hasPrefix("audio/") {
             content = ["@type": "inputMessageVoiceNote", "voice_note": [
-                "@type": "inputVoiceNote", "voice_note": file, "duration": 0, "waveform": ""
+                "@type": "inputVoiceNote", "voice_note": file, "duration": input.duration ?? 0, "waveform": ""
             ], "caption": ["@type": "formattedText", "text": caption, "entities": []],
             "self_destruct_type": NSNull()]
         } else {

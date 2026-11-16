@@ -108,6 +108,7 @@ export const api = {
     options?: {
       asVideoNote?: boolean;
       asFile?: boolean;
+      asVoice?: boolean;
       duration?: number;
     },
   ) =>
@@ -124,6 +125,7 @@ export const api = {
           asVideoNote: options?.asVideoNote ?? false,
           duration: options?.duration,
           asFile: options?.asFile ?? false,
+          asVoice: options?.asVoice ?? false,
         }),
       },
     ),

@@ -1,0 +1,9 @@
+{
+  "name": "Morgan CRM",
+  "short_name": "Morgan",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f8fa",
+  "theme_color": "#f7f8fa",
+  "orientation": "portrait"
+}

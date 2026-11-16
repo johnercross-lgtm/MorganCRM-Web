@@ -281,7 +281,21 @@ enum TelegramMessageMedia: Hashable {
                 height: video.int(forKey: "height") ?? 0
             ))
         case "messageAnimation": return .unsupported(label: "Анимация")
-        case "messageAudio": return .unsupported(label: "Аудио")
+        case "messageAudio":
+            // A music/audio file: playable, so it travels as a document with an audio type.
+            guard let audio = content.dictionary(forKey: "audio"),
+                  let parsed = audio.dictionary(forKey: "audio").flatMap(TelegramMediaFile.fromFileObject)
+            else { return .unsupported(label: "Аудио") }
+            let titled = [audio.string(forKey: "performer"), audio.string(forKey: "title")]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+            let fileName = audio.string(forKey: "file_name").flatMap { $0.isEmpty ? nil : $0 }
+                ?? (titled.isEmpty ? "audio-\(parsed.id).mp3" : "\(titled).mp3")
+            let mime = audio.string(forKey: "mime_type").flatMap { $0.isEmpty ? nil : $0 } ?? "audio/mpeg"
+            return .document(TelegramDocumentMedia(
+                file: parsed.withSuggestedType(name: fileName, mimeType: mime),
+                fileName: fileName,
+                mimeType: mime
+            ))
         case "messageSticker": return .unsupported(label: "Стикер")
         default: return nil
         }

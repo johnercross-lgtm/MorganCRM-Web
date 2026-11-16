@@ -115,7 +115,7 @@
   .split-panes { height: 100%; min-height: 0; }
   .split-pane { height: 100%; min-height: 0; min-width: 0; }
   .split-pane + .split-pane { display: none; }
-  .conversation-header { padding: calc(8px + var(--safe-top)) 8px 8px 4px; gap: 4px; align-items: center; }
+  .conversation-header { padding: 8px 8px 8px 4px; gap: 4px; align-items: center; }
   .conversation-person { min-width: 0; flex: 1; }
   .conversation-header .mobile-back,
   .conversation-header .mobile-card-button {
@@ -144,7 +144,15 @@
   .workspace-settings { padding-left: 14px; padding-right: 14px; }
   .projects-workspace { padding-left: 0; padding-right: 0; }
   .projects-workspace-inner, .chat-hub-v2-inner { padding-left: 12px !important; padding-right: 12px !important; }
-  .main-pane { padding-top: var(--safe-top); }
+  /* One place for the status-bar gap: the pane itself, tinted like the page. */
+  .main-pane { padding-top: var(--safe-top); background: #f7f8fa; }
+  /* Whatever sits under the status bar is painted in the page's colour, never left black. */
+  body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: var(--safe-top); background: #f7f8fa; z-index: 1000; pointer-events: none; }
+  html:not([data-theme='light']) body::before { background: #0d0d0d; }
+  .app-shell.m-chat > .main-pane .conversation-header { margin-top: 0; }
+  .app-shell > .workspace-sidebar { padding-top: var(--safe-top); }
+  html, body { background: #f7f8fa; }
+  html:not([data-theme='light']), html:not([data-theme='light']) body { background: #0d0d0d; }
 
   /* ── dialogs and sheets: full width, scroll inside ──────────── */
   .note-sheet-backdrop, .arrange-backdrop { padding: 0; align-items: end; }
@@ -168,7 +176,7 @@
   .space-header { padding-bottom: 12px; }
 
   /* ── focus: cards stack, mentions in one column ───────────── */
-  .focus-dashboard { width: 100%; padding: calc(14px + var(--safe-top)) 12px 24px; }
+  .focus-dashboard { width: 100%; padding: 14px 12px 24px; }
   .focus-bento-heading { flex-direction: column !important; align-items: stretch !important; gap: 10px !important; height: auto !important; }
   .focus-bento-heading > div { height: auto !important; flex: 0 0 auto !important; }
   .focus-bento-heading h1 { font-size: 26px; }

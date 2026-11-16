@@ -272,7 +272,7 @@ struct MessageDTO: Codable, Identifiable, Sendable {
         case .photo: label = "Фото"
         case .video: label = "Видео"
         case .voice: label = "Голосовое сообщение"
-        case .document: label = "Файл"
+        case .document(let document): label = document.mimeType.lowercased().hasPrefix("audio/") ? "Аудио" : "Файл"
         default: return message.text
         }
 
@@ -810,6 +810,8 @@ struct SendMediaInput: Decodable, Sendable {
     let duration: Int?
     /// Photos and videos go as a document: original bytes, no compression.
     let asFile: Bool?
+    /// A recording from the microphone: sent as a voice message, not as an audio file.
+    let asVoice: Bool?
 }
 
 struct EditMessageInput: Decodable, Sendable {

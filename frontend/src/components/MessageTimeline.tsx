@@ -65,6 +65,7 @@ type Props = {
     options?: {
       asVideoNote?: boolean;
       asFile?: boolean;
+      asVoice?: boolean;
       duration?: number;
     },
   ) => Promise<void>;
@@ -1920,6 +1921,15 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
       />
     );
   }
+  if (media.mimeType?.toLowerCase().startsWith('audio/')) {
+    // An audio file: playable in place, with the file card for saving it.
+    return (
+      <div className="audio-file">
+        <audio controls preload="none" src={url} aria-label={media.name || 'Аудио'} />
+        <DocumentAttachment fileID={media.fileID} name={media.name} mimeType={media.mimeType} size={media.size} />
+      </div>
+    );
+  }
   return <DocumentAttachment fileID={media.fileID} name={media.name} mimeType={media.mimeType} size={media.size} />;
 }
 
@@ -2128,7 +2138,7 @@ function AttachmentDraft({ file, index, total, busy, onRemove, onOpen }: {
         {thumb
           // eslint-disable-next-line @next/next/no-img-element
           ? <img src={thumb} alt="" draggable={false} />
-          : file.type.startsWith('video/') ? '🎬' : '📎'}
+          : file.type.startsWith('video/') ? '🎬' : file.type.startsWith('audio/') ? '🎵' : '📎'}
       </button>
       <span className="attachment-draft-info">
         <strong>{file.name}</strong>
@@ -2263,6 +2273,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
     options?: {
       asVideoNote?: boolean;
       asFile?: boolean;
+      asVoice?: boolean;
       duration?: number;
     },
   ) => Promise<void>;
@@ -2877,7 +2888,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
                     asVideoNote: true,
                     duration: meta.duration,
                   }
-                : undefined,
+                : { asVoice: true, duration: meta.duration },
             )
           }
         />
