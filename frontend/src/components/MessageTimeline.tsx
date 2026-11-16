@@ -255,17 +255,7 @@ export function MessageTimeline(props: Props) {
     return () => { window.removeEventListener('mouseup', stop); window.removeEventListener('blur', stop); };
   }, []);
 
-  const copySelected = useCallback(async () => {
-    const text = selectionText(selectedMessages, chat.title);
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setNotice({ text: `Скопировано: ${messagesCount(selectedMessages.length)}` });
-    } catch { setComposerError('Браузер не дал доступ к буферу обмена.'); }
-  }, [chat.title, selectedMessages]);
-
-  const downloadSelected = useCallback(() => {
-    const files = selectedMessages.filter((message) => message.media?.fileID);
+  const downloadFiles = useCallback((files: Message[]) => {
     files.forEach((message, index) => {
       // Spaced out: browsers drop a burst of simultaneous downloads.
       window.setTimeout(() => {
@@ -278,8 +268,150 @@ export function MessageTimeline(props: Props) {
         link.remove();
       }, index * 350);
     });
+  }, []);
+
+  // Photos of the selection are fetched ahead of the click: Safari only lets
+  // the clipboard be written inside the tap itself, never after an await.
+  const photoCache = useRef(new Map<string, { png: Blob; dataURL: string } | null>());
+  const loadPhoto = useCallback(async (message: Message) => {
+    const media = message.media!;
+    const key = (media.fullFileID || media.fileID)!;
+    const hit = photoCache.current.get(key);
+    if (hit !== undefined) return hit;
+    try {
+      const png = await clipboardImageBlob(await fetchImageBlob(api.mediaURL(key), media.name || 'photo.jpg'));
+      const dataURL = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(png);
+      });
+      const loaded = { png, dataURL };
+      photoCache.current.set(key, loaded);
+      return loaded;
+    } catch {
+      return null; // not cached on purpose: a later attempt may succeed
+    }
+  }, []);
+  const collageCache = useRef(new Map<string, Blob>());
+  const collageFor = useCallback(async (photos: Message[]) => {
+    const key = photos.map((message) => message.media!.fullFileID || message.media!.fileID).join('|');
+    const hit = collageCache.current.get(key);
+    if (hit) return { key, blob: hit };
+    const loaded = await Promise.all(photos.map(loadPhoto));
+    if (loaded.some((entry) => !entry)) return { key, blob: undefined };
+    const blob = await collagePNG(loaded.map((entry) => entry!.png)).catch(() => undefined);
+    if (blob) collageCache.current.set(key, blob);
+    return { key, blob };
+  }, [loadPhoto]);
+  const isPhoto = (message: Message) => /photo/i.test(message.media?.kind ?? '') && Boolean(message.media?.fullFileID || message.media?.fileID);
+  useEffect(() => {
+    if (selectedMessages.length > 30) return;
+    const photos = selectedMessages.filter(isPhoto);
+    photos.forEach((message) => void loadPhoto(message));
+    if (photos.length > 1) void collageFor(photos);
+  }, [collageFor, loadPhoto, selectedMessages]);
+
+  /**
+   * Text plus attachments. The clipboard can carry text and pictures but not
+   * arbitrary files, so photos travel inside the HTML flavour (and as the
+   * image flavour when there is exactly one), and every other attachment is
+   * saved next to the copy instead of being silently dropped.
+   */
+  const copySelected = useCallback(() => {
+    const text = selectionText(selectedMessages, chat.title);
+    const photos = selectedMessages.filter(isPhoto);
+    const others = selectedMessages.filter((message) => message.media?.fileID && !photos.includes(message));
+    if (!text && !photos.length && !others.length) return;
+
+    const render = (loaded: Map<Message, { png: Blob; dataURL: string } | null>) => {
+      const pngs: Blob[] = [];
+      const parts: string[] = [];
+      for (const message of selectedMessages) {
+        const piece: string[] = [];
+        const photo = loaded.get(message);
+        if (photo) {
+          pngs.push(photo.png);
+          piece.push(`<img src="${photo.dataURL}" alt="${escape(message.media?.name || 'Фото')}">`);
+        }
+        if (message.text) piece.push(`<p>${escape(message.text)}</p>`);
+        else if (!photos.includes(message) && message.media) piece.push(`<p>[${escape(message.media.name || 'Файл')}]</p>`);
+        if (piece.length) parts.push(piece.join(''));
+      }
+      return { pngs, html: `<div>${parts.join('<br>')}</div>` };
+    };
+    const finish = (pngCount: number, textOnly: boolean) => {
+      if (others.length) downloadFiles(others);
+      const extra = [
+        pngCount ? `фото: ${pngCount}` : '',
+        others.length ? `файлов скачано: ${others.length}` : '',
+      ].filter(Boolean).join(', ');
+      setNotice({ text: textOnly
+        ? `Скопирован только текст: ${messagesCount(selectedMessages.length)}`
+        : `Скопировано: ${messagesCount(selectedMessages.length)}${extra ? ` (${extra})` : ''}` });
+    };
+    const fail = () => setComposerError('Браузер не дал доступ к буферу обмена.');
+    const plainOnly = () => {
+      const done = () => finish(0, true);
+      if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).then(done, () => (copyRichFallback(`<div>${escape(text)}</div>`) ? done() : fail()));
+      else if (copyRichFallback(`<div>${escape(text)}</div>`)) done();
+      else fail();
+    };
+
+    const cached = new Map<Message, { png: Blob; dataURL: string } | null>();
+    photos.forEach((message) => {
+      const media = message.media!;
+      const hit = photoCache.current.get((media.fullFileID || media.fileID)!);
+      if (hit) cached.set(message, hit);
+    });
+    const collageKey = photos.map((message) => message.media!.fullFileID || message.media!.fileID).join('|');
+    const cachedCollage = photos.length > 1 ? collageCache.current.get(collageKey) : undefined;
+    const ready = cached.size === photos.length && (photos.length < 2 || Boolean(cachedCollage));
+    const canWrite = Boolean(navigator.clipboard?.write) && typeof ClipboardItem !== 'undefined';
+
+    if (ready) {
+      // Everything is in memory, so the write happens inside the tap.
+      const { pngs, html } = render(cached);
+      if (canWrite) {
+        const item: Record<string, Blob> = {
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([html], { type: 'text/html' }),
+        };
+        if (pngs.length === 1) item['image/png'] = pngs[0];
+        else if (cachedCollage) item['image/png'] = cachedCollage;
+        navigator.clipboard.write([new ClipboardItem(item)]).then(
+          () => finish(pngs.length, false),
+          () => (copyRichFallback(html) ? finish(pngs.length, false) : plainOnly()),
+        );
+      } else if (copyRichFallback(html)) finish(pngs.length, false);
+      else plainOnly();
+      return;
+    }
+
+    // Photos still loading: hand the clipboard promises so the tap is honoured.
+    const payload = Promise.all(photos.map(async (message) => [message, await loadPhoto(message)] as const))
+      .then((entries) => render(new Map(entries)));
+    if (canWrite) {
+      const item: Record<string, Promise<Blob>> = {
+        'text/plain': Promise.resolve(new Blob([text], { type: 'text/plain' })),
+        'text/html': payload.then(({ html }) => new Blob([html], { type: 'text/html' })),
+      };
+      if (photos.length === 1) item['image/png'] = payload.then(({ pngs }) => { if (!pngs[0]) throw new Error('no photo'); return pngs[0]; });
+      else if (photos.length > 1) item['image/png'] = collageFor(photos).then(({ blob }) => { if (!blob) throw new Error('no collage'); return blob; });
+      navigator.clipboard.write([new ClipboardItem(item)]).then(
+        async () => finish((await payload).pngs.length, false),
+        async () => { const { pngs, html } = await payload; if (copyRichFallback(html)) finish(pngs.length, false); else plainOnly(); },
+      );
+    } else {
+      void payload.then(({ pngs, html }) => (copyRichFallback(html) ? finish(pngs.length, false) : plainOnly()));
+    }
+  }, [chat.title, collageFor, downloadFiles, loadPhoto, selectedMessages]);
+
+  const downloadSelected = useCallback(() => {
+    const files = selectedMessages.filter((message) => message.media?.fileID);
+    downloadFiles(files);
     if (files.length) setNotice({ text: `Скачиваю ${files.length === 1 ? 'файл' : `${files.length} файла(ов)`}` });
-  }, [selectedMessages]);
+  }, [downloadFiles, selectedMessages]);
 
   const noteSelected = useCallback(async () => {
     if (!selectedMessages.length) return;
@@ -353,7 +485,7 @@ export function MessageTimeline(props: Props) {
         setSelectedIDs(new Set(messages.filter(isSelectable).map((message) => message.id)));
       } else if (meta && event.code === 'KeyC' && !window.getSelection()?.toString()) {
         event.preventDefault();
-        void copySelected();
+        copySelected();
       } else if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault();
         setDeleteDraft(selectedMessages);
@@ -821,7 +953,7 @@ export function MessageTimeline(props: Props) {
             onClear={clearSelection}
             onSelectAll={() => setSelectedIDs(new Set(messages.filter(isSelectable).map((message) => message.id)))}
             onReply={replyToSelected}
-            onCopy={() => void copySelected()}
+            onCopy={copySelected}
             onForward={() => openForward(selectedIDs)}
             onDownload={downloadSelected}
             onTask={() => setTaskDraft(selectedMessages)}
@@ -1963,6 +2095,56 @@ function imageDownloadName(name: string, mime: string): string {
   }
 
   return `${clean}.${imageExtension(mime)}`;
+}
+
+/** Several photos as one tall picture: the clipboard holds a single image. */
+async function collagePNG(pngs: Blob[]): Promise<Blob> {
+  const bitmaps = await Promise.all(pngs.map((blob) => createImageBitmap(blob)));
+  const width = Math.min(1600, Math.max(...bitmaps.map((bitmap) => bitmap.width)));
+  const gap = 8;
+  const heights = bitmaps.map((bitmap) => Math.round(bitmap.height * Math.min(1, width / bitmap.width)));
+  const widths = bitmaps.map((bitmap) => Math.round(bitmap.width * Math.min(1, width / bitmap.width)));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = heights.reduce((sum, h) => sum + h, 0) + gap * (bitmaps.length - 1);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('canvas');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  let y = 0;
+  bitmaps.forEach((bitmap, index) => {
+    context.drawImage(bitmap, Math.round((width - widths[index]) / 2), y, widths[index], heights[index]);
+    y += heights[index] + gap;
+    bitmap.close();
+  });
+  return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('png'))), 'image/png'));
+}
+
+function escape(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+}
+
+/**
+ * Rich copy without the async Clipboard API, which browsers hide on plain
+ * http pages (a phone on the LAN). Selecting rendered HTML and copying it
+ * carries text and pictures alike.
+ */
+function copyRichFallback(html: string): boolean {
+  const holder = document.createElement('div');
+  holder.contentEditable = 'true';
+  holder.style.cssText = 'position:fixed;left:0;top:0;opacity:0;pointer-events:none;white-space:pre-wrap;';
+  holder.innerHTML = html;
+  document.body.appendChild(holder);
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(holder);
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  selection?.removeAllRanges();
+  holder.remove();
+  return ok;
 }
 
 async function fetchImageBlob(url: string, name: string): Promise<Blob> {
