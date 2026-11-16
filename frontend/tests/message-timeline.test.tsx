@@ -705,6 +705,16 @@ describe('composer', () => {
     });
   });
 
+  it('sends a picked audio file as an audio file, not as a voice message', async () => {
+    const { props } = renderTimeline(pageOf([makeMessage({ id: '1' })]));
+    const song = new File(['a'], 'song.mp3', { type: 'audio/mpeg' });
+    await userEvent.upload(screen.getByLabelText('Вложения'), [song]);
+    await userEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
+    await waitFor(() => {
+      expect(props.onSendMedia).toHaveBeenCalledWith(song, '', undefined, undefined);
+    });
+  });
+
   it('sends photos as uncompressed files when asked', async () => {
     const { props } = renderTimeline(pageOf([makeMessage({ id: '1' })]));
     const photo = new File(['p'], 'one.jpg', { type: 'image/jpeg' });
