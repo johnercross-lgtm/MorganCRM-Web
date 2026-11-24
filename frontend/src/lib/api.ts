@@ -4,7 +4,7 @@ import type {
     FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot,
     Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
-import type { AgentBridge, AgentEntry, AgentFile, AgentOverview, AgentProject } from './agents';
+import type { AgentBridge, AgentEntry, AgentFile, AgentOverview, AgentProject, AgentJob, AgentMergePreview, AgentReferences, AgentRename } from './agents';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -38,6 +38,35 @@ export const api = {
   agentsCreateFile: (path: string) => request<AgentFile>('/agents/file', { method: 'POST', body: JSON.stringify({ path }) }),
   agentsCreateFolder: (path: string) => request<{ status: string }>('/agents/folder', { method: 'POST', body: JSON.stringify({ path }) }),
   agentsCreateProject: (name: string) => request<AgentProject>('/agents/project', { method: 'POST', body: JSON.stringify({ name }) }),
+  agentsReferences: (project: string) => request<AgentReferences>(`/agents/references?p=${id(project)}`),
+  agentsRenameProject: (from: string, title: string) =>
+    request<AgentRename>('/agents/rename-project', { method: 'POST', body: JSON.stringify({ from, title }) }),
+  agentsMergePreview: (from: string, to: string, mode: string) =>
+    request<AgentMergePreview>(`/agents/merge-preview?from=${id(from)}&to=${id(to)}&mode=${mode}`),
+  /** Starts the merge as a job; watch it with `agentsJob`. */
+  agentsMerge: (from: string, to: string, mode: string) =>
+    request<AgentJob>('/agents/merge', { method: 'POST', body: JSON.stringify({ from, to, mode }) }),
+  agentsJob: (jobID: string) => request<AgentJob>(`/agents/jobs/${id(jobID)}`),
+  agentsCancelJob: (jobID: string) => request<AgentJob>(`/agents/jobs/${id(jobID)}/cancel`, { method: 'POST' }),
+  /** Like `agentsUpload`, but reports how many bytes have gone, and can be stopped. */
+  agentsUploadWithProgress: (path: string, fileName: string, dataBase64: string, onProgress: (loaded: number, total: number) => void, signal?: AbortSignal) =>
+    new Promise<AgentEntry>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/agents/upload');
+      xhr.setRequestHeader('content-type', 'application/json');
+      xhr.upload.onprogress = (event) => { if (event.lengthComputable) onProgress(event.loaded, event.total); };
+      xhr.onload = () => {
+        let body: { error?: string | { message?: string } } & Partial<AgentEntry> = {};
+        try { body = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+        if (xhr.status >= 200 && xhr.status < 300) { resolve(body as AgentEntry); return; }
+        const error = body.error;
+        reject(new Error(typeof error === 'string' ? error : error?.message ?? `Ошибка сервера (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('Нет связи с сервером.'));
+      xhr.onabort = () => reject(new DOMException('Остановлено', 'AbortError'));
+      signal?.addEventListener('abort', () => xhr.abort(), { once: true });
+      xhr.send(JSON.stringify({ path, fileName, dataBase64 }));
+    }),
   agentsMove: (from: string, to: string) => request<{ status: string }>('/agents/move', { method: 'POST', body: JSON.stringify({ from, to }) }),
   agentsTrash: (path: string) => request<{ quarantinePath: string }>('/agents/trash', { method: 'POST', body: JSON.stringify({ path }) }),
   agentsReveal: (path: string) => request<{ status: string }>('/agents/reveal', { method: 'POST', body: JSON.stringify({ path }) }),

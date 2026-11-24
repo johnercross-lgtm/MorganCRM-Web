@@ -127,6 +127,11 @@ actor CRMRepository {
         return record
     }
 
+    /// A project folder was renamed: every client that pointed at the old name follows it.
+    func renameAgentProject(from: String, to: String) throws {
+        try execute("UPDATE crm_chats SET agent_project = ? WHERE agent_project = ?", values: [.text(to), .text(from)])
+    }
+
     func updateChat(telegramID: Int64, input: CRMUpdateInput) throws -> CRMChatRecord {
         guard try chat(telegramID: telegramID) != nil else { throw RepositoryError.recordMissing }
         let key = SQLValue.text(String(telegramID))

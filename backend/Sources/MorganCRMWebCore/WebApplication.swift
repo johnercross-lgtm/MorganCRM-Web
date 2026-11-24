@@ -35,6 +35,11 @@ extension AgentProjectDTO: ResponseCodable {}
 extension AgentFileDTO: ResponseCodable {}
 extension AgentBridgeDTO: ResponseCodable {}
 extension AgentTrashDTO: ResponseCodable {}
+extension AgentReferencesDTO: ResponseCodable {}
+extension AgentRenameDTO: ResponseCodable {}
+extension AgentMergePreviewDTO: ResponseCodable {}
+extension AgentMergeDTO: ResponseCodable {}
+extension AgentJobDTO: ResponseCodable {}
 extension SystemSnapshotDTO: ResponseCodable {}
 extension HistoryDiagnosticsDTO: ResponseCodable {}
 
@@ -114,6 +119,46 @@ public enum WebApplication {
             let input = try await request.decode(as: AgentMoveInput.self, context: context)
             do { try agents.move(from: input.from, to: input.to) } catch { throw httpError(error) }
             return HealthDTO(status: "ok")
+        }
+        router.get("/api/agents/references") { request, _ async throws -> AgentReferencesDTO in
+            do { return try agents.references(project: queryValue(request, named: "p") ?? "") } catch { throw httpError(error) }
+        }
+        router.post("/api/agents/rename-project") { request, context async throws -> AgentRenameDTO in
+            let input = try await request.decode(as: AgentRenameInput.self, context: context)
+            do {
+                let result = try agents.renameProject(from: input.from, toTitle: input.title)
+                try await repository.renameAgentProject(from: input.from, to: result.name)
+                return result
+            } catch { throw httpError(error) }
+        }
+        router.get("/api/agents/merge-preview") { request, _ async throws -> AgentMergePreviewDTO in
+            do {
+                return try agents.mergePreview(
+                    from: queryValue(request, named: "from") ?? "", to: queryValue(request, named: "to") ?? "",
+                    mode: queryValue(request, named: "mode") ?? "merge"
+                )
+            } catch { throw httpError(error) }
+        }
+        let agentJobs = AgentJobCenter()
+        router.post("/api/agents/merge") { request, context async throws -> AgentJobDTO in
+            let input = try await request.decode(as: AgentMergeInput.self, context: context)
+            return agentJobs.startMerge(title: "Объединяю «\(input.from)» → «\(input.to)»") { handle in
+                let result = try agents.merge(from: input.from, to: input.to, mode: input.mode, handle: handle)
+                try await repository.renameAgentProject(from: input.from, to: input.to)
+                return result
+            }
+        }
+        router.get("/api/agents/jobs/{jobID}") { _, context async throws -> AgentJobDTO in
+            guard let job = agentJobs.snapshot(id: try context.parameters.require("jobID")) else {
+                throw HTTPError(.notFound, message: "Задача не найдена или уже забыта.")
+            }
+            return job
+        }
+        router.post("/api/agents/jobs/{jobID}/cancel") { _, context async throws -> AgentJobDTO in
+            guard let job = agentJobs.cancel(id: try context.parameters.require("jobID")) else {
+                throw HTTPError(.notFound, message: "Задача не найдена или уже забыта.")
+            }
+            return job
         }
         router.post("/api/agents/trash") { request, context async throws -> AgentTrashDTO in
             let input = try await request.decode(as: AgentPathInput.self, context: context)

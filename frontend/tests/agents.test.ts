@@ -25,3 +25,43 @@ describe('agent paths', () => {
     expect(formatSize(undefined)).toBe('');
   });
 });
+
+import { folderNameFromTitle, rankChatsForProject } from '@/lib/agents';
+
+describe('naming a project after a chat', () => {
+  it('turns a chat title into a safe folder name, like the server does', () => {
+    expect(folderNameFromTitle('AI (Palmy) MyChatBot')).toBe('AI (Palmy) MyChatBot');
+    expect(folderNameFromTitle('  AI/Продажи: тест\n  бот ')).toBe('AI-Продажи- тест бот');
+    expect(folderNameFromTitle('..скрытая')).toBe('скрытая');
+    expect(folderNameFromTitle('я'.repeat(300))).toHaveLength(120);
+  });
+
+  it('offers the linked chat first, then chats sharing words with the folder', () => {
+    const chats = [
+      { id: '1', title: 'Дар’я' },
+      { id: '2', title: 'AI (HomeFort) MyChatBot' },
+      { id: '3', title: 'Другой', agentProject: 'HomeFort' },
+      { id: '4', title: 'HomeFort продажи' },
+    ];
+    expect(rankChatsForProject(chats, 'HomeFort', '').map((chat) => chat.id)).toEqual(['3', '2', '4', '1']);
+    expect(rankChatsForProject([...chats, { id: '5', title: '   ' }, { id: '6', title: '..' }], 'HomeFort', '').map((chat) => chat.id)).toEqual(['3', '2', '4', '1']);
+    expect(rankChatsForProject(chats, 'HomeFort', 'прод').map((chat) => chat.id)).toEqual(['4']);
+  });
+});
+
+import { rankProjectsForMerge } from '@/lib/agents';
+
+describe('merging projects', () => {
+  it('suggests the folder that shares words with this one, never the folder itself', () => {
+    const projects = [
+      { name: 'Palmy' },
+      { name: 'AI MBTN (виробництво весільних суконь Оксана Муха)' },
+      { name: 'оксана муха стаб версия ' },
+      { name: 'Royal' },
+    ];
+    expect(rankProjectsForMerge(projects, 'оксана муха стаб версия ', '').map((project) => project.name)[0])
+      .toBe('AI MBTN (виробництво весільних суконь Оксана Муха)');
+    expect(rankProjectsForMerge(projects, 'оксана муха стаб версия ', '').some((project) => project.name === 'оксана муха стаб версия ')).toBe(false);
+    expect(rankProjectsForMerge(projects, 'Palmy', 'roy').map((project) => project.name)).toEqual(['Royal']);
+  });
+});

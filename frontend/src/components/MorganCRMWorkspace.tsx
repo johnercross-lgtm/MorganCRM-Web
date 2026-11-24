@@ -1176,7 +1176,7 @@ export function MorganCRMWorkspace() {
             onConnectCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
           />
         ) : agentsOpen ? (
-          <AgentProjects chats={chats} onOpenChat={(chatID) => openChat(chatID)} focus={agentFocus} />
+          <AgentProjects chats={chats} onOpenChat={(chatID) => openChat(chatID)} onLinkChat={(chatID, name) => chatActions.patch(chatID, { agentProject: name })} focus={agentFocus} />
         ) : instagramOpen ? (
           <InstagramFormatter />
         ) : activeChat ? (

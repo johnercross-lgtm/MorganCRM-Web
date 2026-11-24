@@ -4,14 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import {
   ArrowLeft, ChevronRight, Download, ExternalLink, File as FileIcon, FileAudio, FilePlus, FileText, FileVideo, Folder,
-  FolderKanban, FolderPlus, Image as ImageIcon, Pencil, Plug, Plus, Save, Search, Trash2, Upload, X,
+  FolderKanban, FolderPlus, Image as ImageIcon, Merge, Pencil, Tag, Plug, Plus, Save, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { OperationCard, type Operation } from './OperationCard';
 import { renderMarkdown } from '@/lib/markdown';
 import type { Chat } from '@/lib/types';
 import {
-  PROJECT_SECTIONS, baseName, formatSize, joinPath, parentPath, sectionOf,
-  type AgentBridge, type AgentEntry, type AgentFile, type AgentOverview, type AgentProject,
+  PROJECT_SECTIONS, baseName, folderNameFromTitle, formatSize, joinPath, parentPath, rankChatsForProject, rankProjectsForMerge, sectionOf,
+  type AgentBridge, type AgentMergeMode, type AgentMergePreview, type AgentEntry, type AgentFile, type AgentOverview, type AgentProject, type AgentReferences,
 } from '@/lib/agents';
 
 type Creating = 'project' | 'file' | 'folder' | undefined;
@@ -43,11 +44,13 @@ type Props = {
   /** CRM chats, to show which clients a project belongs to. */
   chats?: Chat[];
   onOpenChat?: (chatID: string) => void;
+  /** Link a client to a project after the folder was named after its chat. */
+  onLinkChat?: (chatID: string, project: string) => Promise<void> | void;
   /** Open this project as soon as the list is loaded; `nonce` makes a repeat request count. */
   focus?: { name: string; nonce: number };
 };
 
-export function AgentProjects({ chats = [], onOpenChat, focus }: Props) {
+export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Props) {
   const [overview, setOverview] = useState<AgentOverview>();
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -70,6 +73,21 @@ export function AgentProjects({ chats = [], onOpenChat, focus }: Props) {
   const [showSystem, setShowSystem] = useState(false);
   const [preview, setPreview] = useState(true);
   const handledFocus = useRef(0);
+  const [naming, setNaming] = useState(false);
+  const [chatQuery, setChatQuery] = useState('');
+  const [pickedChat, setPickedChat] = useState<Chat>();
+  const [refs, setRefs] = useState<AgentReferences>();
+  const [renaming_, setRenamingProject] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [mergeQuery, setMergeQuery] = useState('');
+  const [mergeTarget, setMergeTarget] = useState<string>();
+  const [mergeMode, setMergeMode] = useState<AgentMergeMode>('merge');
+  const [mergePreview, setMergePreview] = useState<AgentMergePreview>();
+  const [mergeBusy, setMergeBusy] = useState(false);
+  const [operation, setOperation] = useState<Operation>();
+  const stopRequested = useRef(false);
+  const uploadAbort = useRef<AbortController | undefined>(undefined);
+  const jobID = useRef<string | undefined>(undefined);
   const [dragOver, setDragOver] = useState<string>();
   const uploadRef = useRef<HTMLInputElement>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
@@ -244,16 +262,52 @@ export function AgentProjects({ chats = [], onOpenChat, focus }: Props) {
 
   const upload = async (files: FileList | File[], targetDir = dir) => {
     const list = Array.from(files);
-    if (!list.length || !targetDir) return;
+    if (!list.length || !targetDir || operation?.status === 'running') return;
+    const accepted = list.filter((item) => {
+      if (item.size <= MAX_UPLOAD_BYTES) return true;
+      say(`«${item.name}» больше ${formatSize(MAX_UPLOAD_BYTES)}: положите его через Finder.`, true);
+      return false;
+    });
+    if (!accepted.length) return;
+    const totalBytes = accepted.reduce((sum, item) => sum + item.size, 0);
+    const startedAt = Date.now();
+    const title = accepted.length === 1 ? `Загружаю «${accepted[0].name}»` : `Загружаю файлы (${accepted.length})`;
+    const abort = new AbortController();
+    uploadAbort.current = abort;
+    let sent = 0;
     let done = 0;
-    for (const item of list) {
-      if (item.size > MAX_UPLOAD_BYTES) { say(`«${item.name}» больше ${formatSize(MAX_UPLOAD_BYTES)}: положите его через Finder.`, true); continue; }
-      try { await api.agentsUpload(targetDir, item.name, await toBase64(item)); done += 1; }
-      catch (failure) { say(failure instanceof Error ? failure.message : `Не удалось загрузить «${item.name}».`, true); }
-    }
-    if (done) say(done === 1 ? 'Файл добавлен.' : `Добавлено файлов: ${done}.`);
+    let failed = 0;
+    setOperation({ title, status: 'running', detail: 'Готовлю файл…', done: 0, total: totalBytes, startedAt, bytes: true });
+    try {
+      for (const [index, item] of accepted.entries()) {
+        if (abort.signal.aborted) break;
+        setOperation({ title, status: 'running', detail: `Файл ${index + 1} из ${accepted.length}`, current: item.name, done: sent, total: totalBytes, startedAt, bytes: true });
+        try {
+          const data = await toBase64(item);
+          await api.agentsUploadWithProgress(targetDir, item.name, data, (loaded, total) => {
+            const fraction = total ? loaded / total : 0;
+            setOperation((current) => (current && current.status === 'running'
+              ? { ...current, done: Math.min(totalBytes, sent + item.size * fraction), detail: fraction >= 1 ? 'Сохраняю на диск…' : `Файл ${index + 1} из ${accepted.length}`, idleSeconds: 0 }
+              : current));
+          }, abort.signal);
+          done += 1;
+        } catch (failure) {
+          if (failure instanceof DOMException && failure.name === 'AbortError') break;
+          failed += 1;
+          say(failure instanceof Error ? failure.message : `Не удалось загрузить «${item.name}».`, true);
+        }
+        sent += item.size;
+      }
+      const stopped = abort.signal.aborted;
+      setOperation({
+        title, status: stopped ? 'cancelled' : failed && !done ? 'failed' : 'succeeded', done: totalBytes, total: totalBytes, startedAt, bytes: true,
+        elapsedSeconds: (Date.now() - startedAt) / 1000,
+        summary: stopped ? `Остановлено. Загружено файлов: ${done}.` : failed ? `Загружено: ${done}, не удалось: ${failed}.` : done === 1 ? 'Файл добавлен.' : `Добавлено файлов: ${done}.`,
+      });
+    } finally { uploadAbort.current = undefined; }
     await refresh();
   };
+
 
   const save = async () => {
     if (!file || !file.editable) return;
@@ -284,13 +338,142 @@ export function AgentProjects({ chats = [], onOpenChat, focus }: Props) {
     [current, dir, entries, project],
   );
   const tidyBackups = async () => {
-    if (!current || backups.length === 0) return;
+    if (!current || backups.length === 0 || operation?.status === 'running') return;
+    const list = [...backups];
+    const startedAt = Date.now();
+    const title = `Убираю резервные копии в архив (${list.length})`;
+    stopRequested.current = false;
+    let moved = 0;
+    setOperation({ title, status: 'running', detail: 'Готовлю папку архива…', done: 0, total: list.length, startedAt, unit: 'файлов' });
     try {
       if (!current.sections.includes('archive')) await api.agentsCreateFolder(joinPath(current.path, 'archive'));
-      for (const entry of backups) await api.agentsMove(entry.path, joinPath(current.path, 'archive', entry.name));
-      say(`В архив убрано копий: ${backups.length}.`);
-      await refresh();
-    } catch (failure) { say(failure instanceof Error ? failure.message : 'Не удалось убрать копии.', true); }
+      for (const entry of list) {
+        if (stopRequested.current) break;
+        setOperation({ title, status: 'running', detail: 'Переношу в archive/', current: entry.name, done: moved, total: list.length, startedAt, unit: 'файлов', idleSeconds: 0 });
+        await api.agentsMove(entry.path, joinPath(current.path, 'archive', entry.name));
+        moved += 1;
+      }
+      setOperation({
+        title, status: stopRequested.current ? 'cancelled' : 'succeeded', done: moved, total: list.length, startedAt, elapsedSeconds: (Date.now() - startedAt) / 1000,
+        summary: stopRequested.current ? `Остановлено. В архив убрано: ${moved} из ${list.length}.` : `В архив убрано копий: ${moved}.`,
+      });
+    } catch (failure) {
+      setOperation({ title, status: 'failed', done: moved, total: list.length, startedAt, summary: failure instanceof Error ? failure.message : 'Не удалось убрать копии.' });
+    }
+    await refresh();
+  };
+
+
+  // --- naming a project after a chat ----------------------------------------
+
+  const startNaming = () => { setNaming(true); setChatQuery(''); setPickedChat(undefined); setRefs(undefined); };
+  const pickChat = async (chat: Chat) => {
+    setPickedChat(chat);
+    setRefs(undefined);
+    if (project) {
+      try { setRefs(await api.agentsReferences(project)); }
+      catch (failure) { say(failure instanceof Error ? failure.message : 'Не удалось проверить ссылки.', true); }
+    }
+  };
+  const confirmRename = async () => {
+    if (!project || !pickedChat || operation?.status === 'running') return;
+    const startedAt = Date.now();
+    const title = `Переименовываю «${project.trim()}»`;
+    setRenamingProject(true);
+    setNaming(false);
+    setOperation({ title, status: 'running', detail: `→ ${folderNameFromTitle(pickedChat.title)}`, done: 0, total: 0, startedAt });
+    try {
+      const result = await api.agentsRenameProject(project, pickedChat.title);
+      setOperation({ title, status: 'running', detail: 'Привязываю чат к проекту…', done: 0, total: 0, startedAt });
+      await onLinkChat?.(pickedChat.id, result.name);
+      setPickedChat(undefined);
+      await loadOverview();
+      setProject(result.name);
+      setDir(result.name);
+      closeFile();
+      await loadDir(result.name);
+      setOperation({
+        title: `Папка названа «${result.name}»`, status: 'succeeded', done: 1, total: 1, startedAt, elapsedSeconds: (Date.now() - startedAt) / 1000,
+        summary: result.warnings.length ? `Codex и Claude помнят старый путь (${result.warnings.length} запис.): попросят доверие заново.` : 'Чат привязан к проекту.',
+      });
+    } catch (failure) {
+      setOperation({ title, status: 'failed', done: 0, total: 0, startedAt, summary: failure instanceof Error ? failure.message : 'Не удалось переименовать.' });
+    } finally { setRenamingProject(false); }
+  };
+
+
+  // --- merging two projects ---------------------------------------------------
+
+  const startMerging = () => {
+    setMerging(true); setNaming(false); setMergeQuery(''); setMergeTarget(undefined); setMergePreview(undefined); setMergeMode('merge');
+  };
+  useEffect(() => {
+    if (!merging || !project || !mergeTarget) { setMergePreview(undefined); return undefined; }
+    let active = true;
+    setMergePreview(undefined);
+    api.agentsMergePreview(project, mergeTarget, mergeMode)
+      .then((preview) => { if (active) setMergePreview(preview); })
+      .catch((failure) => { if (active) say(failure instanceof Error ? failure.message : 'Не удалось посчитать объединение.', true); });
+    return () => { active = false; };
+  }, [merging, project, mergeTarget, mergeMode, say]);
+  const confirmMerge = async () => {
+    if (!project || !mergeTarget || operation?.status === 'running') return;
+    const from = project;
+    const to = mergeTarget;
+    const startedAt = Date.now();
+    const steps = mergeMode === 'merge' ? ['Подготовка', 'Перенос', 'Завершение'] : ['Подготовка', 'Перенос'];
+    const title = `Объединяю «${from.trim()}» → «${to}»`;
+    setMergeBusy(true);
+    setMerging(false);
+    setOperation({ title, status: 'running', detail: 'Запускаю…', done: 0, total: 0, step: 0, steps, startedAt });
+    try {
+      let job = await api.agentsMerge(from, to, mergeMode);
+      jobID.current = job.id;
+      let failures = 0;
+      for (;;) {
+        const stage = job.stage === 'moving' ? 1 : job.stage === 'finishing' ? 2 : 0;
+        setOperation({
+          title, status: job.status, detail: job.message, current: job.current, done: job.done, total: job.total,
+          step: stage, steps, startedAt, idleSeconds: job.idleSeconds, unit: 'файлов',
+        });
+        if (job.status !== 'running') break;
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        try { job = await api.agentsJob(job.id); failures = 0; }
+        catch {
+          failures += 1;
+          if (failures >= 6) throw new Error('Связь с сервером потеряна. Перенос мог продолжиться: обновите список проектов.');
+        }
+      }
+      jobID.current = undefined;
+      if (job.status === 'succeeded' && job.merge) {
+        const result = job.merge;
+        setOperation({
+          title, status: 'succeeded', done: job.total, total: job.total, startedAt, elapsedSeconds: job.elapsedSeconds,
+          summary: `Перенесено файлов: ${result.files}${result.duplicates ? ` · одинаковых копий: ${result.duplicates} (в Quarantine)` : ''}${result.renamed ? ` · с пометкой «из …»: ${result.renamed}` : ''}.`,
+        });
+        setMergeTarget(undefined);
+        await loadOverview();
+        setProject(result.target);
+        setDir(result.target);
+        closeFile();
+        await loadDir(result.target);
+      } else {
+        setOperation({ title, status: job.status, done: job.done, total: job.total, startedAt, elapsedSeconds: job.elapsedSeconds, summary: job.error ?? 'Не удалось объединить.' });
+        await refresh();
+      }
+    } catch (failure) {
+      jobID.current = undefined;
+      setOperation({ title, status: 'failed', done: 0, total: 0, startedAt, summary: failure instanceof Error ? failure.message : 'Не удалось объединить.' });
+    } finally { setMergeBusy(false); }
+  };
+
+  const cancelOperation = async () => {
+    stopRequested.current = true;
+    uploadAbort.current?.abort();
+    if (jobID.current) {
+      setOperation((current) => (current ? { ...current, detail: 'Останавливаю после текущего файла…' } : current));
+      try { await api.agentsCancelJob(jobID.current); } catch { /* the poll shows what happened */ }
+    }
   };
 
   // --- drag and drop -----------------------------------------------------------
@@ -459,12 +642,113 @@ export function AgentProjects({ chats = [], onOpenChat, focus }: Props) {
                 </nav>
               </div>
               <div className="ag-tools">
+                {current?.kind === 'project' && dir === project && (
+                  <button type="button" title="Объединить с другой папкой" aria-label="Объединить с другой папкой" aria-pressed={merging} onClick={() => (merging ? setMerging(false) : startMerging())}><Merge size={15} /></button>
+                )}
+                {current?.kind === 'project' && dir === project && (
+                  <button type="button" title="Назвать как чат" aria-label="Назвать папку как чат" aria-pressed={naming} onClick={() => (naming ? setNaming(false) : startNaming())}><Tag size={15} /></button>
+                )}
                 <button type="button" title="Новый файл" aria-label="Новый файл" onClick={() => { setCreating('file'); setNewName(''); }}><FilePlus size={15} /></button>
                 <button type="button" title="Новая папка" aria-label="Новая папка" onClick={() => { setCreating('folder'); setNewName(''); }}><FolderPlus size={15} /></button>
                 <button type="button" title="Загрузить файлы" aria-label="Загрузить файлы" onClick={() => uploadRef.current?.click()}><Upload size={15} /></button>
                 <button type="button" title="Показать в Finder" aria-label="Показать в Finder" onClick={() => void api.agentsReveal(dir).catch((failure) => say(failure.message, true))}><ExternalLink size={15} /></button>
               </div>
             </header>
+
+            {merging && current && (
+              <section className="ag-naming" aria-label="Объединить папки">
+                <header><strong>Объединить «{current.name}» с…</strong><button type="button" aria-label="Закрыть" onClick={() => setMerging(false)}><X size={13} /></button></header>
+                {!mergeTarget ? (
+                  <>
+                    <label className="ag-search"><Search size={13} /><input autoFocus value={mergeQuery} onChange={(event) => setMergeQuery(event.target.value)} placeholder="Найти папку" aria-label="Найти папку" /></label>
+                    <ul className="ag-chatlist">
+                      {rankProjectsForMerge(projects, current.name, mergeQuery).slice(0, 40).map((entry) => (
+                        <li key={entry.path}><button type="button" onClick={() => setMergeTarget(entry.name)}><span>{entry.name}</span><em>{entry.childCount} элем.</em></button></li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <div className="ag-confirmcard">
+                    <p>Всё из папки:</p>
+                    <p className="ag-from">{current.name}</p>
+                    <p className="ag-to">→ {mergeTarget}</p>
+                    <div className="ag-modes" role="radiogroup" aria-label="Как объединить">
+                      <label className={mergeMode === 'merge' ? 'is-active' : ''}><input type="radio" name="merge-mode" checked={mergeMode === 'merge'} onChange={() => setMergeMode('merge')} />
+                        <span><strong>Слить содержимое</strong><small>Файлы встанут на свои места; при совпадении имён оба сохранятся</small></span></label>
+                      <label className={mergeMode === 'archive' ? 'is-active' : ''}><input type="radio" name="merge-mode" checked={mergeMode === 'archive'} onChange={() => setMergeMode('archive')} />
+                        <span><strong>Положить в архив</strong><small>Вся папка целиком в «{mergeTarget}/archive»: удобно для старых версий</small></span></label>
+                    </div>
+                    {!mergePreview && <small className="ag-muted">Считаю, что переедет…</small>}
+                    {mergePreview && (
+                      <div className="ag-refwarn" style={{ color: 'inherit' }}>
+                        Переедет файлов: {mergePreview.files} ({formatSize(mergePreview.bytes)}).
+                        {mergePreview.duplicates > 0 && <> Одинаковых копий: {mergePreview.duplicates}, они уйдут в Quarantine.</>}
+                        {mergePreview.renamed > 0 && <> Совпали по имени, но разные: {mergePreview.renamed}, получат пометку «(из {current.name.trim().slice(0, 24)})».</>}
+                      </div>
+                    )}
+                    {mergePreview && mergePreview.blocking.length > 0 && (
+                      <div className="ag-refbad" role="alert">
+                        <strong>Нельзя: на папку ссылаются, подключение сломается.</strong>
+                        {mergePreview.blocking.slice(0, 3).map((ref) => <code key={`${ref.file}:${ref.line}`}>{ref.file}:{ref.line}</code>)}
+                      </div>
+                    )}
+                    <div className="ag-confirmrow">
+                      <button type="button" className="ag-primary" disabled={!mergePreview || mergePreview.blocking.length > 0 || mergeBusy} onClick={() => void confirmMerge()}>{mergeBusy ? 'Объединяю…' : 'Объединить'}</button>
+                      <button type="button" onClick={() => setMergeTarget(undefined)}>Другая папка</button>
+                    </div>
+                    <small className="ag-muted">Ничего не удаляется: пустая исходная папка и копии лежат в Quarantine, есть журнал переноса.</small>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {naming && current && (
+              <section className="ag-naming" aria-label="Назвать папку как чат">
+                <header><strong>Назвать «{current.name}» как чат</strong><button type="button" aria-label="Закрыть" onClick={() => setNaming(false)}><X size={13} /></button></header>
+                {!pickedChat ? (
+                  <>
+                    <label className="ag-search"><Search size={13} /><input autoFocus value={chatQuery} onChange={(event) => setChatQuery(event.target.value)} placeholder="Найти чат" aria-label="Найти чат" /></label>
+                    <ul className="ag-chatlist">
+                      {rankChatsForProject(chats, current.name, chatQuery).slice(0, 40).map((chat) => (
+                        <li key={chat.id}>
+                          <button type="button" onClick={() => void pickChat(chat)}>
+                            <span>{chat.title}</span>
+                            {chat.agentProject === current.name && <em>привязан</em>}
+                          </button>
+                        </li>
+                      ))}
+                      {chats.length === 0 && <li className="ag-muted">Чатов нет.</li>}
+                    </ul>
+                  </>
+                ) : (
+                  <div className="ag-confirmcard">
+                    <p>Переименовать папку:</p>
+                    <p className="ag-from">{current.name}</p>
+                    <p className="ag-to">→ {folderNameFromTitle(pickedChat.title) || '—'}</p>
+                    {!refs && <small className="ag-muted">Проверяю, что ссылается на папку…</small>}
+                    {refs && refs.blocking.length > 0 && (
+                      <div className="ag-refbad" role="alert">
+                        <strong>Нельзя: на папку ссылаются, подключение сломается.</strong>
+                        {refs.blocking.slice(0, 3).map((ref) => <code key={`${ref.file}:${ref.line}`}>{ref.file}:{ref.line}</code>)}
+                      </div>
+                    )}
+                    {refs && refs.blocking.length === 0 && refs.warnings.length > 0 && (
+                      <div className="ag-refwarn">
+                        Codex и Claude помнят этот путь ({refs.warnings.length} запис.): после переименования они попросят доверие заново.
+                      </div>
+                    )}
+                    {refs && refs.notes.length > 0 && <small className="ag-muted">В реестре MCP упоминается старое имя ({refs.notes.length}): текст останется прежним.</small>}
+                    <div className="ag-confirmrow">
+                      <button type="button" className="ag-primary" disabled={!refs || refs.blocking.length > 0 || renaming_ || !folderNameFromTitle(pickedChat.title)} onClick={() => void confirmRename()}>
+                        {renaming_ ? 'Переименовываю…' : 'Переименовать'}
+                      </button>
+                      <button type="button" onClick={() => { setPickedChat(undefined); setRefs(undefined); }}>Другой чат</button>
+                    </div>
+                    <small className="ag-muted">Чат привяжется к проекту сам.</small>
+                  </div>
+                )}
+              </section>
+            )}
 
             {linkedChats.length > 0 && (
               <div className="ag-clients" aria-label="Клиенты проекта">
@@ -599,6 +883,8 @@ export function AgentProjects({ chats = [], onOpenChat, focus }: Props) {
           </>
         )}
       </section>
+
+      {operation && <OperationCard operation={operation} onCancel={operation.status === 'running' ? () => void cancelOperation() : undefined} onClose={() => setOperation(undefined)} />}
 
       {(notice || error) && <div className={`ag-toast ${error ? 'bad' : ''}`} role={error ? 'alert' : 'status'}>{error || notice}</div>}
     </main>

@@ -277,6 +277,21 @@ final class CRMRepositoryTests: XCTestCase {
         XCTAssertEqual(cleared.agentProject, "")
     }
 
+    func testRenamingAProjectFolderMovesEveryClientThatPointedAtIt() async throws {
+        let repository = try await makeRepository()
+        _ = try await repository.syncTelegramChat(telegramChat(23, title: "A", kind: .supergroup))
+        _ = try await repository.syncTelegramChat(telegramChat(24, title: "B", kind: .supergroup))
+        _ = try await repository.syncTelegramChat(telegramChat(25, title: "C", kind: .supergroup))
+        _ = try await repository.updateChat(telegramID: 23, input: CRMUpdateInput(agentProject: "Palmy"))
+        _ = try await repository.updateChat(telegramID: 24, input: CRMUpdateInput(agentProject: "Palmy"))
+        _ = try await repository.updateChat(telegramID: 25, input: CRMUpdateInput(agentProject: "Other"))
+        try await repository.renameAgentProject(from: "Palmy", to: "AI (Palmy) MyChatBot")
+        let moved = try await repository.updateChat(telegramID: 23, input: CRMUpdateInput())
+        let other = try await repository.updateChat(telegramID: 25, input: CRMUpdateInput())
+        XCTAssertEqual(moved.agentProject, "AI (Palmy) MyChatBot")
+        XCTAssertEqual(other.agentProject, "Other")
+    }
+
     func testAManualExclusionOutranksTheTitleRule() async throws {
         let repository = try await makeRepository()
         let chat = telegramChat(4, title: "AI(Palmy)MyChatBot", kind: .supergroup)
