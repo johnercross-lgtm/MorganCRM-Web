@@ -55,6 +55,7 @@ struct ChatDTO: Codable, Identifiable, Sendable {
     let tariffName: String?
     let tariffPrice: String?
     let tariffPeriod: String?
+    let mcp: String?
     let tagIDs: [String]
     let labelIDs: [String]
     let tagNames: [String]
@@ -96,6 +97,7 @@ struct ChatDTO: Codable, Identifiable, Sendable {
         tariffName = crm.tariffName
         tariffPrice = crm.tariffPrice
         tariffPeriod = crm.tariffPeriod
+        mcp = crm.mcp
         tagIDs = crm.tagIDs
         labelIDs = crm.labelIDs
         tagNames = crm.tagNames
@@ -710,6 +712,7 @@ struct CRMUpdateInput: Decodable, Sendable {
     var tariffName: String?
     var tariffPrice: String?
     var tariffPeriod: String?
+    var mcp: String?
     var nextActionDueAt: Date?
     var clearNextActionDueAt: Bool?
     var isFocusPinned: Bool?

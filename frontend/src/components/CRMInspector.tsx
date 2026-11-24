@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import {
-  Bookmark, CalendarClock, ChevronDown, ChevronRight, CircleSlash, Flag, Folder, Hash, ListTodo, Pencil,
-  Pin, PinOff, Sparkles, Undo2, X,
+  Bookmark, CalendarClock, ChevronDown, ChevronRight, CircleSlash, Copy, Flag, Folder, Hash, ListTodo, Pencil,
+  Pin, PinOff, Share2, Sparkles, Undo2, X,
 } from 'lucide-react';
 import { FloatingPanel, InlineTextForm, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
@@ -289,7 +289,7 @@ export function CRMInspector({
                   <ChatAvatar id={chat.id} title={chat.title} fileID={chat.avatarFileID} />
                   <div>
                     <strong>{chat.title}</strong>
-                    {chat.username && <a href={`https://t.me/${chat.username}`} target="_blank" rel="noreferrer">@{chat.username}</a>}
+                    {chat.username && <UsernameLine username={chat.username} />}
                   </div>
                   <span className={`cc-visibility ${chat.visibility}`}>
                     {VISIBILITY_TITLES[chat.visibility]}
@@ -352,6 +352,16 @@ export function CRMInspector({
                   </div>
                 </section>
 
+                <section className="cc-section">
+                  <h3 className="cc-heading">MCP</h3>
+                  <EditableText
+                    value={chat.mcp ?? ''}
+                    onSave={(value) => value !== (chat.mcp ?? '') && void save({ mcp: value })}
+                    placeholder="MCP-мост, сервер или ссылка клиента"
+                    rows={2}
+                  />
+                </section>
+
                 <ClientResources chatID={chat.id} />
 
                 {chat.detectedProjectName && (
@@ -397,6 +407,42 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
       <span className="cc-row-label">{label}</span>
       <div className="cc-row-value">{children}</div>
     </div>
+  );
+}
+
+/** The Telegram @username, openable, copyable and shareable. */
+function UsernameLine({ username }: { username: string }) {
+  const [note, setNote] = useState('');
+  const handle = `@${username}`;
+  const link = `https://t.me/${username}`;
+  const say = (text: string) => { setNote(text); window.setTimeout(() => setNote(''), 1_500); };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(handle); say('Скопировано'); }
+    catch {
+      const field = document.createElement('textarea');
+      field.value = handle;
+      field.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(field);
+      field.select();
+      const ok = document.execCommand('copy');
+      field.remove();
+      say(ok ? 'Скопировано' : 'Не удалось');
+    }
+  };
+  const share = async () => {
+    if (navigator.share) {
+      try { await navigator.share({ title: handle, text: handle, url: link }); } catch { /* cancelled */ }
+      return;
+    }
+    try { await navigator.clipboard.writeText(link); say('Ссылка скопирована'); } catch { say('Не удалось'); }
+  };
+  return (
+    <span className="cc-username">
+      <a href={link} target="_blank" rel="noreferrer">{handle}</a>
+      <button type="button" onClick={() => void copy()} title="Копировать ник" aria-label="Копировать ник"><Copy size={12} /></button>
+      <button type="button" onClick={() => void share()} title="Переслать ник" aria-label="Переслать ник"><Share2 size={12} /></button>
+      {note && <em>{note}</em>}
+    </span>
   );
 }
 

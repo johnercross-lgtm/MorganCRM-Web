@@ -21,6 +21,9 @@ actor TelegramEngine {
     /// `updateUser` and, when a history page names somebody unseen, by one
     /// `getUser` per person rather than one per message.
     private var userNames: [Int64: String] = [:]
+    /// Public @usernames (nil value = looked up, has none), per user and per supergroup.
+    private var userUsernames: [Int64: String?] = [:]
+    private var supergroupUsernames: [Int64: String?] = [:]
     /// Telegram's own view of a chat for the header: presence, members, bio.
     private var chatDetails: [Int64: ChatDetailsDTO] = [:]
     /// TDLib sends the complete active standard-reaction catalogue through
@@ -1472,7 +1475,35 @@ actor TelegramEngine {
         return chats[id] ?? chat
     }
 
-    private func store(_ chat: TelegramChat) async {
+    /// A chat object carries no @username; it lives on the user or supergroup.
+    private func resolveUsername(for chat: TelegramChat) async -> String? {
+        func active(_ object: [String: Any]) -> String? {
+            let names = object.dictionary(forKey: "usernames")
+            let value = (names?.array(forKey: "active_usernames")?.first as? String) ?? names?.string(forKey: "editable_username")
+            return value?.isEmpty == false ? value : nil
+        }
+        if let userID = chat.privateUserID {
+            if let known = userUsernames[userID] { return known }
+            let user = await request(["@type": "getUser", "user_id": userID])
+            guard user.string(forKey: "@type") == "user" else { return nil }
+            let name = active(user)
+            userUsernames[userID] = .some(name)
+            return name
+        }
+        if let groupID = chat.supergroupID {
+            if let known = supergroupUsernames[groupID] { return known }
+            let group = await request(["@type": "getSupergroup", "supergroup_id": groupID])
+            guard group.string(forKey: "@type") == "supergroup" else { return nil }
+            let name = active(group)
+            supergroupUsernames[groupID] = .some(name)
+            return name
+        }
+        return nil
+    }
+
+    private func store(_ incoming: TelegramChat) async {
+        var chat = incoming
+        if chat.username == nil { chat.username = await resolveUsername(for: chat) }
         chats[chat.id] = chat
         do {
             let record = try await repository.syncTelegramChat(chat)
@@ -1716,6 +1747,18 @@ actor TelegramEngine {
     private func applyUserUpdate(_ update: [String: Any]) async {
         guard let userID = update.int64(forKey: "id") else { return }
         if let name = Self.displayName(fromUser: update) { userNames[userID] = name }
+        let names = update.dictionary(forKey: "usernames")
+        let handle = (names?.array(forKey: "active_usernames")?.first as? String) ?? names?.string(forKey: "editable_username")
+        if update.dictionary(forKey: "usernames") != nil {
+            let clean = handle?.isEmpty == false ? handle : nil
+            if userUsernames[userID] != .some(clean) {
+                userUsernames[userID] = .some(clean)
+                for (_, var chat) in chats where chat.privateUserID == userID && chat.username != clean {
+                    chat.username = clean
+                    await store(chat)
+                }
+            }
+        }
         if let status = update.dictionary(forKey: "status") { applyPresence(userID: userID, status: status) }
         guard update.bool(forKey: "is_bot") == true else { return }
         botUserIDs.insert(userID)

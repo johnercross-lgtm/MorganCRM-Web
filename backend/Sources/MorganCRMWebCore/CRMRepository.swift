@@ -188,6 +188,9 @@ actor CRMRepository {
         if let value = input.tariffPeriod {
             try execute("UPDATE crm_chats SET tariff_period = ? WHERE telegram_id = ?", values: [.text(value), key])
         }
+        if let value = input.mcp {
+            try execute("UPDATE crm_chats SET mcp = ? WHERE telegram_id = ?", values: [.text(value), key])
+        }
         if let dueDate = input.nextActionDueAt {
             try execute("UPDATE crm_chats SET next_action_due_at = ? WHERE telegram_id = ?",
                         values: [.real(dueDate.timeIntervalSince1970), key])
@@ -944,6 +947,7 @@ actor CRMRepository {
             """)
 
         try rebuildFoldersWithoutUniqueTitle()
+        try addColumnIfMissing(table: "crm_chats", column: "mcp", definition: "TEXT")
         try addColumnIfMissing(table: "crm_folders", column: "focus_pinned_at", definition: "REAL")
         try addColumnIfMissing(table: "crm_folders", column: "status_ids", definition: "TEXT")
         try addColumnIfMissing(table: "crm_folders", column: "created_at", definition: "REAL")
@@ -1061,6 +1065,7 @@ actor CRMRepository {
             tariffName: text(row, "tariff_name"),
             tariffPrice: text(row, "tariff_price"),
             tariffPeriod: text(row, "tariff_period"),
+            mcp: text(row, "mcp"),
             tagIDs: tagIDs,
             labelIDs: labelIDs,
             tagNames: tagIDs.compactMap { tagTitles[$0] },

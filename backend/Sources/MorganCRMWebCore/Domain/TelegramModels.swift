@@ -36,6 +36,9 @@ struct TelegramChat: Identifiable, Equatable {
     /// Telegram cloud draft for this conversation.
     var draftText: String = ""
     var draftReplyToMessageID: Int64? = nil
+    /// Telegram keeps the public @username of a person or a group outside the
+    /// chat object; the engine looks it up through this id and stores it above.
+    var supergroupID: Int64? = nil
 
     static func fromChatObject(_ object: [String: Any]) -> TelegramChat? {
         guard let id = object.int64(forKey: "id") else { return nil }
@@ -66,7 +69,8 @@ struct TelegramChat: Identifiable, Equatable {
             hasScheduledMessages: object.bool(forKey: "has_scheduled_messages"),
             unreadMentionCount: object.int(forKey: "unread_mention_count") ?? 0,
             draftText: draft.text,
-            draftReplyToMessageID: draft.replyToMessageID
+            draftReplyToMessageID: draft.replyToMessageID,
+            supergroupID: object.dictionary(forKey: "type")?.int64(forKey: "supergroup_id")
         )
     }
 

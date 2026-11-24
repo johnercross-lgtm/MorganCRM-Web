@@ -121,6 +121,7 @@ export type Chat = {
   tariffName?: string;
   tariffPrice?: string;
   tariffPeriod?: string;
+  mcp?: string;
   tagIDs: string[];
   labelIDs: string[];
   tagNames: string[];

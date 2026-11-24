@@ -25,6 +25,7 @@ struct CRMChatRecord: Sendable, Equatable {
     var tariffName: String?
     var tariffPrice: String?
     var tariffPeriod: String?
+    var mcp: String?
     var tagIDs: [String]
     var labelIDs: [String]
     var tagNames: [String]

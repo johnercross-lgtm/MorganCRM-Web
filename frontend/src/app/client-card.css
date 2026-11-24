@@ -337,6 +337,11 @@ html[data-theme='light'] .cc-theme {
 .cc-identity strong { min-width: 0; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .cc-identity a { color: var(--cc-accent); font-size: 12px; text-decoration: none; }
 .cc-identity a:hover { text-decoration: underline; }
+.cc-username { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.cc-username a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-username button { display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--cc-muted); cursor: pointer; }
+.cc-username button:hover { background: var(--cc-hover, rgba(127,127,127,.15)); color: var(--cc-accent); }
+.cc-username em { margin-left: 4px; color: var(--cc-faint); font-size: 11px; font-style: normal; white-space: nowrap; }
 .cc-visibility { grid-column: 1 / -1; margin-top: 6px; color: var(--cc-muted); font-size: 11.5px; }
 .cc-visibility em { font-style: normal; color: var(--cc-faint); }
 .cc-identity + .cc-section { margin-top: 14px; padding-top: 0; border-top: 0; }
