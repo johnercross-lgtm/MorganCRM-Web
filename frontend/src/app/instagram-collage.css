@@ -1,0 +1,89 @@
+/* Tabs above the two Instagram tools. */
+.instagram-shell { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; background: #101010; }
+.instagram-shell > .instagram-workspace { flex: 1 1 auto; height: auto; min-height: 0; }
+.instagram-tabs { display: flex; flex: 0 0 auto; gap: 4px; padding: 14px clamp(18px, 3vw, 42px) 0; }
+.instagram-tabs button { min-height: 30px; padding: 0 14px; color: #8d8d8d; border: 1px solid transparent; border-radius: 8px; background: transparent; font-size: 11px; font-weight: 600; }
+.instagram-tabs button:hover { color: #e0e0e0; background: #1b1b1b; }
+.instagram-tabs button.is-active { color: #f0f0f0; border-color: #343434; background: #1e1e1e; }
+
+.collage-workspace { gap: 14px; }
+.collage-grid { width: min(1600px, 100%); min-height: 0; flex: 1 1 auto; display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 15px; margin: 0 auto; }
+.collage-panel { min-height: 0; display: grid; align-content: start; gap: 11px; overflow: auto; padding: 1px 3px 8px 0; scrollbar-width: thin; scrollbar-color: #383838 transparent; }
+.collage-stage-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.collage-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.collage-stage { position: relative; min-height: 300px; flex: 1 1 auto; display: grid; place-items: center; overflow: hidden; border: 1px solid #292929; border-radius: 13px; background:
+  conic-gradient(#1a1a1a 25%, #151515 0 50%, #1a1a1a 0 75%, #151515 0) 0 0 / 20px 20px; }
+.collage-empty { display: grid; justify-items: center; gap: 6px; padding: 30px; color: #8a8a8a; border: 1px dashed #3b3b3b; border-radius: 12px; background: #141414; font-size: 11px; }
+.collage-empty strong { color: #e0e0e0; font-size: 12px; }
+.collage-canvas-box { position: relative; box-shadow: 0 10px 40px #0009; }
+.collage-canvas { display: block; touch-action: none; }
+.collage-overlay { position: absolute; inset: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
+.collage-cell { position: absolute; box-sizing: border-box; cursor: grab; background-size: cover; background-position: center; }
+.collage-cell.is-crop { cursor: move; }
+.collage-cell:hover { outline: 1px solid #ffffff55; outline-offset: -1px; }
+.collage-cell.is-selected { outline: 2px solid #5b9dff; outline-offset: -2px; }
+.collage-cell.is-target { outline: 3px dashed #62b98a; outline-offset: -3px; background-color: #62b98a33; }
+.collage-cell.is-moving { z-index: 5; cursor: grabbing; opacity: .82; box-shadow: 0 12px 30px #000a; pointer-events: none; }
+.collage-handle { position: absolute; z-index: 3; display: grid; place-items: center; }
+.collage-handle.h { cursor: col-resize; }
+.collage-handle.v { cursor: row-resize; }
+.collage-handle span { display: block; border-radius: 3px; background: #5b9dff; opacity: 0; transition: opacity .12s; }
+.collage-handle.h span { width: 4px; height: 44px; max-height: 80%; }
+.collage-handle.v span { height: 4px; width: 44px; max-width: 80%; }
+.collage-handle:hover span, .collage-handle:active span { opacity: .95; }
+
+.collage-cellbar { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px 16px; align-items: end; padding: 12px 14px; border: 1px solid #292929; border-radius: 13px; background: #171717; }
+.collage-cellbar { min-height: 188px; }
+.collage-cellbar.is-idle { min-height: 188px; align-content: center; justify-items: start; }
+.collage-cellbar > strong { grid-column: 1 / -1; color: #e8e8e8; font-size: 12px; }
+.collage-cellbar-buttons { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.collage-cellbar-buttons button, .collage-chips button { min-height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 10px; color: #cfcfcf; border: 1px solid #343434; border-radius: 7px; background: #202020; font-size: 10px; font-weight: 600; }
+.collage-cellbar-buttons button:hover, .collage-chips button:hover { color: #fff; border-color: #555; background: #2a2a2a; }
+.collage-cellbar-buttons button.is-active, .collage-chips button.is-active { color: #fff; border-color: #5b9dff; background: #1d2f4d; }
+
+.collage-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.collage-thumbs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.collage-thumb { position: relative; aspect-ratio: 1; }
+.collage-thumb > button:first-child { position: relative; width: 100%; height: 100%; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: 8px; background: #222; }
+.collage-thumb.is-selected > button:first-child { border-color: #5b9dff; }
+.collage-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.collage-thumb span { position: absolute; left: 3px; bottom: 3px; min-width: 16px; padding: 1px 4px; color: #fff; border-radius: 5px; background: #000a; font-size: 9px; font-weight: 700; }
+.collage-thumb-x { position: absolute; top: -4px; right: -4px; width: 18px; height: 18px; display: grid; place-items: center; color: #fff; border: 0; border-radius: 50%; background: #3b3b3b; }
+.collage-thumb-x:hover { background: #c0453f; }
+
+.collage-templates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.collage-templates button { display: grid; justify-items: center; gap: 4px; padding: 7px 4px 5px; color: #9a9a9a; border: 1px solid #303030; border-radius: 9px; background: #1b1b1b; font-size: 9px; }
+.collage-templates button:hover { border-color: #555; }
+.collage-templates button.is-active { color: #fff; border-color: #5b9dff; background: #1d2f4d; }
+.collage-templates svg { width: 42px; height: 42px; }
+.collage-templates rect { fill: #8a8a8a; }
+.collage-templates button.is-active rect { fill: #8fbaff; }
+.collage-wide { width: 100%; margin-top: 8px; }
+
+.collage-slider { display: grid; gap: 4px; margin-top: 10px; color: #9a9a9a; font-size: 10px; }
+.collage-slider span { display: flex; justify-content: space-between; gap: 8px; }
+.collage-slider em { font-style: normal; }
+.collage-slider b { color: #d6d6d6; font-weight: 600; font-variant-numeric: tabular-nums; }
+.collage-slider input[type='range'] { width: 100%; accent-color: #5b9dff; touch-action: pan-y; }
+.collage-colors { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; color: #9a9a9a; font-size: 10px; }
+.collage-colors label { display: flex; align-items: center; gap: 6px; }
+.collage-colors input[type='color'] { width: 32px; height: 26px; padding: 0; border: 1px solid #3a3a3a; border-radius: 6px; background: transparent; }
+.collage-swatches { display: inline-flex; gap: 5px; }
+.collage-swatches button { width: 20px; height: 20px; border: 1px solid #555; border-radius: 50%; }
+.collage-select { display: grid; gap: 4px; margin-top: 10px; color: #9a9a9a; font-size: 10px; }
+.collage-select select { min-height: 28px; color: #e0e0e0; border: 1px solid #3a3a3a; border-radius: 7px; background: #202020; }
+.collage-hint { margin: 8px 0 0; color: #858585; font-size: 10px; }
+.collage-export { width: 100%; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin-top: 12px; color: #0d0d0d; border: 0; border-radius: 9px; background: #e8e8e8; font-size: 12px; font-weight: 650; }
+.collage-export:hover:not(:disabled) { background: #fff; }
+.collage-export:disabled { opacity: .45; }
+.collage-ok { margin: 8px 0 0; color: #62b98a; font-size: 10px; }
+.collage-error { margin: 8px 0 0; color: #e57373; font-size: 10px; }
+.collage-spin { animation: collage-spin .9s linear infinite; }
+@keyframes collage-spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 900px) {
+  .collage-grid { grid-template-columns: minmax(0, 1fr); }
+  .collage-stage-column { order: -1; }
+  .collage-stage { min-height: 56vw; flex: 0 0 auto; height: min(70vh, 118vw); }
+  .collage-panel { overflow: visible; }
+}

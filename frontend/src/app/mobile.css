@@ -34,7 +34,8 @@
   .app-shell,
   .app-shell.no-inspector,
   .app-shell.focus-workspace,
-  .app-shell.instagram-app-workspace {
+  .app-shell.instagram-app-workspace,
+  .app-shell.agents-app-workspace {
     display: grid !important;
     grid-template-columns: minmax(0, 1fr) !important;
     grid-template-rows: minmax(0, 1fr) auto;

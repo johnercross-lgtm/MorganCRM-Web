@@ -15,6 +15,8 @@ const localSensitiveRoutes = [
   /^\/api\/projects\/[^/]+\/accesses$/,
   /^\/api\/project-accesses\/[^/]+(?:\/password)?$/,
   /^\/api\/project-accesses\/import$/,
+  // The project shell reads and writes files on this Mac: local window only.
+  /^\/api\/agents\//,
 ];
 
 function isSensitivePath(pathname: string): boolean {
@@ -45,7 +47,10 @@ function isLocalSensitiveRequest(request: NextRequest, pathname: string): boolea
 async function forward(request: NextRequest): Promise<Response> {
   const incoming = new URL(request.url);
   if (!isLocalSensitiveRequest(request, incoming.pathname)) {
-    return Response.json({ error: 'Эти доступы доступны только в локальном окне MorganCRM.' }, { status: 403 });
+    const message = incoming.pathname.startsWith('/api/agents/')
+      ? 'Раздел «Агенты» открывается только в локальном окне на этом Mac: в нём файлы и доступы клиентов, а у приложения нет входа по паролю.'
+      : 'Эти доступы доступны только в локальном окне MorganCRM.';
+    return Response.json({ error: message }, { status: 403 });
   }
   const headers = new Headers();
   for (const name of forwardableHeaders) {

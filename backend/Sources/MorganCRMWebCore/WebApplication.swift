@@ -29,6 +29,12 @@ extension ProjectAccessDTO: ResponseCodable {}
 extension ProjectAccessImportResultDTO: ResponseCodable {}
 extension MeetingLinkSettingsDTO: ResponseCodable {}
 extension HealthDTO: ResponseCodable {}
+extension AgentOverviewDTO: ResponseCodable {}
+extension AgentEntryDTO: ResponseCodable {}
+extension AgentProjectDTO: ResponseCodable {}
+extension AgentFileDTO: ResponseCodable {}
+extension AgentBridgeDTO: ResponseCodable {}
+extension AgentTrashDTO: ResponseCodable {}
 extension SystemSnapshotDTO: ResponseCodable {}
 extension HistoryDiagnosticsDTO: ResponseCodable {}
 
@@ -49,6 +55,79 @@ public enum WebApplication {
         router.get("/health") { _, _ -> HealthDTO in HealthDTO(status: "ok") }
         router.get("/api/system/monitor") { _, _ async -> SystemSnapshotDTO in
             await systemMonitor.snapshot()
+        }
+        // Agents: the project shell over ~/AI_Workspace/Agents. The web proxy keeps these local-only.
+        let agents = AgentWorkspace.standard()
+        router.get("/api/agents/overview") { _, _ async throws -> AgentOverviewDTO in
+            do { return try agents.overview() } catch { throw httpError(error) }
+        }
+        router.get("/api/agents/list") { request, _ async throws -> [AgentEntryDTO] in
+            do { return try agents.list(path: queryValue(request, named: "p") ?? "") } catch { throw httpError(error) }
+        }
+        router.get("/api/agents/search") { request, _ async throws -> [AgentEntryDTO] in
+            agents.search(query: queryValue(request, named: "q") ?? "")
+        }
+        router.get("/api/agents/file") { request, _ async throws -> AgentFileDTO in
+            do { return try agents.read(path: queryValue(request, named: "p") ?? "") } catch { throw httpError(error) }
+        }
+        router.get("/api/agents/bridge") { request, _ async throws -> AgentBridgeDTO in
+            do { return try agents.bridge(project: queryValue(request, named: "p") ?? "") } catch { throw httpError(error) }
+        }
+        router.get("/api/agents/raw") { request, _ async throws -> Response in
+            let file: (url: URL, mimeType: String)
+            do { file = try agents.raw(path: queryValue(request, named: "p") ?? "") } catch { throw httpError(error) }
+            let data = try Data(contentsOf: file.url, options: .mappedIfSafe)
+            var headers = HTTPFields()
+            headers[.contentType] = file.mimeType
+            headers[.cacheControl] = "no-store, private"
+            headers[.acceptRanges] = "bytes"
+            if request.uri.queryParameters["download"] != nil {
+                let encoded = file.url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
+                headers[.contentDisposition] = "attachment; filename*=UTF-8''\(encoded)"
+            }
+            if let rangeHeader = request.headers[.range], let range = Self.mediaByteRange(rangeHeader, totalSize: data.count) {
+                headers[.contentRange] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(data.count)"
+                headers[.contentLength] = String(range.count)
+                return Response(status: .partialContent, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data.subdata(in: range))))
+            }
+            headers[.contentLength] = String(data.count)
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
+        }
+        router.put("/api/agents/file") { request, context async throws -> AgentFileDTO in
+            let input = try await request.decode(as: AgentWriteInput.self, context: context)
+            do { return try agents.write(path: input.path, content: input.content) } catch { throw httpError(error) }
+        }
+        router.post("/api/agents/file") { request, context async throws -> AgentFileDTO in
+            let input = try await request.decode(as: AgentPathInput.self, context: context)
+            do { return try agents.createFile(path: input.path) } catch { throw httpError(error) }
+        }
+        router.post("/api/agents/folder") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: AgentPathInput.self, context: context)
+            do { try agents.makeFolder(path: input.path) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/agents/project") { request, context async throws -> AgentProjectDTO in
+            let input = try await request.decode(as: AgentProjectInput.self, context: context)
+            do { return try agents.createProject(name: input.name) } catch { throw httpError(error) }
+        }
+        router.post("/api/agents/move") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: AgentMoveInput.self, context: context)
+            do { try agents.move(from: input.from, to: input.to) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/agents/trash") { request, context async throws -> AgentTrashDTO in
+            let input = try await request.decode(as: AgentPathInput.self, context: context)
+            do { return AgentTrashDTO(quarantinePath: try agents.trash(path: input.path)) } catch { throw httpError(error) }
+        }
+        router.post("/api/agents/upload") { request, context async throws -> AgentEntryDTO in
+            let input = try await request.decode(as: AgentUploadInput.self, context: context)
+            guard let data = Data(base64Encoded: input.dataBase64) else { throw HTTPError(.badRequest, message: "Файл повреждён при передаче.") }
+            do { return try agents.upload(directory: input.path, fileName: input.fileName, data: data) } catch { throw httpError(error) }
+        }
+        router.post("/api/agents/reveal") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: AgentPathInput.self, context: context)
+            do { try agents.reveal(path: input.path) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
         }
         router.get("/api/status") { _, _ -> AuthorizationDTO in await telegram.status() }
         router.post("/api/telegram/credentials") { request, context async throws -> AuthorizationDTO in
@@ -887,7 +966,9 @@ public enum WebApplication {
     }
 
     private static func queryValue(_ request: Request, named name: String) -> String? {
-        guard let query = request.uri.query,
+        // Form-style encoders (the web proxy among them) write a space as `+`;
+        // a literal plus always arrives as %2B, so this never eats a real one.
+        guard let query = request.uri.query?.replacingOccurrences(of: "+", with: "%20"),
               let components = URLComponents(string: "http://localhost/?\(query)") else { return nil }
         return components.queryItems?.first(where: { $0.name == name })?.value
     }

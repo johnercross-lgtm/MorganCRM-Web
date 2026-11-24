@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Archive, Clock3, CircleHelp, Crosshair, Folder, House, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, PanelRight, Settings, SlidersHorizontal, Sun,
+  Archive, Clock3, CircleHelp, Crosshair, Folder, FolderKanban, House, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, PanelRight, Settings, SlidersHorizontal, Sun,
 } from 'lucide-react';
 import { AuthScreen } from './AuthScreen';
 import { CRMInspector } from './CRMInspector';
 import { FocusDashboard } from './FocusDashboard';
 import { ChatHub } from './ChatHub';
 import { InstagramFormatter } from './InstagramFormatter';
+import { AgentProjects } from './AgentProjects';
 import { MessageTimeline } from './MessageTimeline';
 import { ChatOrbs } from './ChatOrbs';
 import { ProjectsWorkspace } from './ProjectsWorkspace';
@@ -70,6 +71,7 @@ export function MorganCRMWorkspace() {
   const [sidebarAspect, setSidebarAspect] = useState<SidebarAspect>('space');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [instagramOpen, setInstagramOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
   const [targetMessageID, setTargetMessageID] = useState<string>();
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
@@ -414,6 +416,7 @@ export function MorganCRMWorkspace() {
     );
     setCommandMode(undefined);
     setInstagramOpen(false);
+    setAgentsOpen(false);
     setSettingsOpen(false);
     setTargetMessageID(messageID);
     setActiveChatID(chatID);
@@ -892,6 +895,7 @@ export function MorganCRMWorkspace() {
   const selectLane = useCallback((next: string) => {
     if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
     setInstagramOpen(false);
+    setAgentsOpen(false);
     setSettingsOpen(false);
     setActiveChatID(undefined);
     setTargetMessageID(undefined);
@@ -912,6 +916,7 @@ export function MorganCRMWorkspace() {
   const selectSidebarAspect = useCallback((next: SidebarAspect) => {
     if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
     setInstagramOpen(false);
+    setAgentsOpen(false);
     setSettingsOpen(false);
     setActiveChatID(undefined);
     setTargetMessageID(undefined);
@@ -1015,24 +1020,26 @@ export function MorganCRMWorkspace() {
           />
   );
 
-  const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen;
-  const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen;
-  const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen;
+  const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen;
+  const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen;
+  const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen;
 
   // Which single screen a phone shows: the open chat, a full page, or the chat list.
   // Bottom tabs, in bar order; swiping left/right on a tab screen walks this list.
-  const openInstagram = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); };
-  const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
+  const openInstagram = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setAgentsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); };
+  const openAgents = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setActiveChatID(undefined); setAgentsOpen(true); };
+  const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setAgentsOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
   const mobileTabs: (() => void)[] = [
     () => selectSidebarAspect('space'),
     () => selectSidebarAspect('focus'),
     () => selectLane(isMessageLane(lane) ? lane : 'all'),
     () => selectSidebarAspect('projects'),
     () => selectSidebarAspect('triage'),
+    openAgents,
     openInstagram,
     openSettings,
   ];
-  const mobileTabIndex = settingsOpen ? 6 : instagramOpen ? 5
+  const mobileTabIndex = settingsOpen ? 7 : instagramOpen ? 6 : agentsOpen ? 5
     : sidebarAspect === 'space' ? 0 : sidebarAspect === 'focus' ? 1 : sidebarAspect === 'chats' ? 2
     : sidebarAspect === 'triage' ? 4 : 3;
   // What a swipe means on this screen; the gesture engine (lib/swipe-nav) reads it live.
@@ -1087,18 +1094,19 @@ export function MorganCRMWorkspace() {
   };
   const onTabCancel = () => { tabDrag.current = undefined; peekTab(-1); };
 
-  const mobileScreen = activeChat ? 'chat' : showFocus || showChatHub || showProjects || settingsOpen || instagramOpen ? 'main' : 'list';
+  const mobileScreen = activeChat ? 'chat' : showFocus || showChatHub || showProjects || settingsOpen || instagramOpen || agentsOpen ? 'main' : 'list';
 
   return (
     <PeopleProvider value={peopleActions}>
-    <div ref={shellRef} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''}`}>
+    <div ref={shellRef} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen || agentsOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''} ${agentsOpen ? 'agents-app-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация" ref={tabBar} onPointerDown={onTabDown} onPointerMove={onTabMove} onPointerUp={onTabUp} onPointerCancel={onTabCancel}>
-        <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
+        <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !agentsOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
         <div className="rail-group">
           <RailButton short="Фокус" title="Фокус" active={sidebarAspect === 'focus'} onClick={() => selectSidebarAspect('focus')}><Crosshair size={19} /></RailButton>
           <RailButton short="Чаты" title="Сообщения" badge={unreadChatCount} active={sidebarAspect === 'chats'} onClick={() => selectLane(isMessageLane(lane) ? lane : 'all')}><MessagesSquare size={19} /></RailButton>
           <RailButton short="Папки" title="Папки и статусы" active={sidebarAspect === 'projects' || sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
           <RailButton short="Разбор" title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
+          <RailButton short="Агенты" title="Проекты агентов" active={agentsOpen} onClick={openAgents}><FolderKanban size={19} /></RailButton>
           <RailButton short="Insta" title="Instagram Formatter" active={instagramOpen} onClick={openInstagram}><ImagePlus size={19} /></RailButton>
         </div>
         <div className="rail-bottom">
@@ -1150,6 +1158,8 @@ export function MorganCRMWorkspace() {
             onSaveCalendar={async (settings) => { setGoogleCalendar(await api.configureGoogleCalendar(settings)); }}
             onConnectCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
           />
+        ) : agentsOpen ? (
+          <AgentProjects />
         ) : instagramOpen ? (
           <InstagramFormatter />
         ) : activeChat ? (
@@ -1365,7 +1375,7 @@ export function MorganCRMWorkspace() {
         </div>
       )}
 
-      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && <div className="mobile-card-sheet"><div className="mobile-card-bar"><strong>Карточка клиента</strong><button type="button" onClick={() => setMobileCardOpen(false)}>Готово</button></div><CRMInspector
+      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && !agentsOpen && <div className="mobile-card-sheet"><div className="mobile-card-bar"><strong>Карточка клиента</strong><button type="button" onClick={() => setMobileCardOpen(false)}>Готово</button></div><CRMInspector
         context={activeContext}
         actions={chatActions}
         catalogActions={catalogActions}

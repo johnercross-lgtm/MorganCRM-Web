@@ -4,6 +4,7 @@ import type {
     FocusData, FocusScheduledMessage, GoogleCalendar, GoogleCalendarAgenda, GoogleCalendarSnapshot,
     Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
+import type { AgentBridge, AgentEntry, AgentFile, AgentOverview, AgentProject } from './agents';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -26,6 +27,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const id = (value: string) => encodeURIComponent(value);
 
 export const api = {
+  // Project shell over ~/AI_Workspace/Agents (served to the local window only).
+  agentsOverview: () => request<AgentOverview>('/agents/overview'),
+  agentsList: (path: string) => request<AgentEntry[]>(`/agents/list?p=${id(path)}`),
+  agentsSearch: (query: string) => request<AgentEntry[]>(`/agents/search?q=${id(query)}`),
+  agentsFile: (path: string) => request<AgentFile>(`/agents/file?p=${id(path)}`),
+  agentsBridge: (path: string) => request<AgentBridge>(`/agents/bridge?p=${id(path)}`),
+  agentsRawURL: (path: string, download = false) => `/api/agents/raw?p=${id(path)}${download ? '&download=1' : ''}`,
+  agentsSave: (path: string, content: string) => request<AgentFile>('/agents/file', { method: 'PUT', body: JSON.stringify({ path, content }) }),
+  agentsCreateFile: (path: string) => request<AgentFile>('/agents/file', { method: 'POST', body: JSON.stringify({ path }) }),
+  agentsCreateFolder: (path: string) => request<{ status: string }>('/agents/folder', { method: 'POST', body: JSON.stringify({ path }) }),
+  agentsCreateProject: (name: string) => request<AgentProject>('/agents/project', { method: 'POST', body: JSON.stringify({ name }) }),
+  agentsMove: (from: string, to: string) => request<{ status: string }>('/agents/move', { method: 'POST', body: JSON.stringify({ from, to }) }),
+  agentsTrash: (path: string) => request<{ quarantinePath: string }>('/agents/trash', { method: 'POST', body: JSON.stringify({ path }) }),
+  agentsReveal: (path: string) => request<{ status: string }>('/agents/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
+  agentsUpload: (path: string, fileName: string, dataBase64: string) =>
+    request<AgentEntry>('/agents/upload', { method: 'POST', body: JSON.stringify({ path, fileName, dataBase64 }) }),
+
   status: () => request<Authorization>('/status'),
   systemMonitor: () => request<SystemSnapshot>('/system/monitor'),
   credentials: (apiID: string, apiHash: string) =>

@@ -33,6 +33,7 @@ import {
   type OutputQuality,
   type RenderGeometry,
 } from '@/lib/instagram-formatter';
+import { InstagramCollage } from './InstagramCollage';
 
 type Photo = {
   id: string;
@@ -83,7 +84,7 @@ const BLEND_MODES: Array<{ value: BlendMode; label: string; hint: string }> = [
   { value: 'difference', label: 'Разница', hint: 'Инвертирует различия слоёв' },
 ];
 
-export function InstagramFormatter() {
+function PhotoFormatter() {
   const inputRef = useRef<HTMLInputElement>(null);
   const overlayInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -704,6 +705,20 @@ export function InstagramFormatter() {
         <span>Instagram может уменьшить ширину загрузки до 1080 px и повторно сжать фото</span>
       </footer>
     </main>
+  );
+}
+
+/** The Instagram section: the single-photo formatter and the collage editor. */
+export function InstagramFormatter() {
+  const [tool, setTool] = useState<'format' | 'collage'>('format');
+  return (
+    <div className="instagram-shell">
+      <div className="instagram-tabs" role="tablist" aria-label="Инструмент">
+        <button type="button" role="tab" aria-selected={tool === 'format'} className={tool === 'format' ? 'is-active' : ''} onClick={() => setTool('format')}>Форматтер</button>
+        <button type="button" role="tab" aria-selected={tool === 'collage'} className={tool === 'collage' ? 'is-active' : ''} onClick={() => setTool('collage')}>Коллаж</button>
+      </div>
+      {tool === 'format' ? <PhotoFormatter /> : <InstagramCollage />}
+    </div>
   );
 }
 
