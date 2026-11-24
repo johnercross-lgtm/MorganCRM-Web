@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { api } from '@/lib/api';
 import {
   Bookmark, CalendarClock, ChevronDown, ChevronRight, CircleSlash, Copy, Flag, Folder, Hash, ListTodo, Pencil,
   Pin, PinOff, Share2, Sparkles, Undo2, X,
@@ -362,6 +363,8 @@ export function CRMInspector({
                   />
                 </section>
 
+                <AgentProjectLink value={chat.agentProject ?? ''} onSave={(value) => void save({ agentProject: value })} />
+
                 <ClientResources chatID={chat.id} />
 
                 {chat.detectedProjectName && (
@@ -407,6 +410,36 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
       <span className="cc-row-label">{label}</span>
       <div className="cc-row-value">{children}</div>
     </div>
+  );
+}
+
+/** Which Agents project folder belongs to this client; the list comes from the local-only Agents API. */
+function AgentProjectLink({ value, onSave }: { value: string; onSave: (value: string) => void }) {
+  const [names, setNames] = useState<string[]>();
+  useEffect(() => {
+    let active = true;
+    api.agentsOverview()
+      .then((overview) => { if (active) setNames(overview.projects.filter((entry) => entry.kind === 'project').map((entry) => entry.name)); })
+      .catch(() => { if (active) setNames(undefined); });
+    return () => { active = false; };
+  }, []);
+  // The Agents folder is only offered in the local window; elsewhere the link is shown, not edited.
+  if (!names && !value) return null;
+  const options = names ?? [];
+  const all = value && !options.includes(value) ? [value, ...options] : options;
+  return (
+    <section className="cc-section">
+      <h3 className="cc-heading">Проект агентов</h3>
+      <div className="cc-agent-link">
+        <select value={value} disabled={!names} onChange={(event) => onSave(event.target.value)} aria-label="Проект агентов">
+          <option value="">Не привязан</option>
+          {all.map((name) => <option key={name} value={name}>{name}</option>)}
+        </select>
+        {value && names && (
+          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('morgancrm:agent-project', { detail: { name: value } }))}>Открыть</button>
+        )}
+      </div>
+    </section>
   );
 }
 

@@ -72,6 +72,7 @@ export function MorganCRMWorkspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [instagramOpen, setInstagramOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
+  const [agentFocus, setAgentFocus] = useState<{ name: string; nonce: number }>();
   const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
   const [targetMessageID, setTargetMessageID] = useState<string>();
   const [theme, setTheme] = useState<'dark' | 'light'>('light');
@@ -765,6 +766,22 @@ export function MorganCRMWorkspace() {
     return () => window.removeEventListener('morgancrm:mobile-card', open);
   }, []);
   useEffect(() => { setMobileCardOpen(false); }, [activeChatID]);
+  // "Open" next to a client's Agents project: go to that project in the Agents section.
+  useEffect(() => {
+    const open = (event: Event) => {
+      const name = (event as CustomEvent<{ name?: string }>).detail?.name;
+      if (!name) return;
+      if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
+      setSettingsOpen(false);
+      setInstagramOpen(false);
+      setActiveChatID(undefined);
+      setMobileCardOpen(false);
+      setAgentsOpen(true);
+      setAgentFocus((current) => ({ name, nonce: (current?.nonce ?? 0) + 1 }));
+    };
+    window.addEventListener('morgancrm:agent-project', open);
+    return () => window.removeEventListener('morgancrm:agent-project', open);
+  }, [activeChatID]);
   const swipeIntent = useRef<SwipeIntent | undefined>(undefined);
   const shellRef = useRef<HTMLDivElement>(null);
   const tabBar = useRef<HTMLElement>(null);
@@ -1159,7 +1176,7 @@ export function MorganCRMWorkspace() {
             onConnectCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
           />
         ) : agentsOpen ? (
-          <AgentProjects />
+          <AgentProjects chats={chats} onOpenChat={(chatID) => openChat(chatID)} focus={agentFocus} />
         ) : instagramOpen ? (
           <InstagramFormatter />
         ) : activeChat ? (

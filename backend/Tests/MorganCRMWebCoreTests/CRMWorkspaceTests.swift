@@ -266,6 +266,17 @@ final class CRMRepositoryTests: XCTestCase {
         XCTAssertEqual(after.mcp, "palmy-bridge", "A patch without the field leaves it alone.")
     }
 
+    func testAgentProjectLinkIsSavedPerChat() async throws {
+        let repository = try await makeRepository()
+        _ = try await repository.syncTelegramChat(telegramChat(22, title: "AI(Palmy)MyChatBot", kind: .supergroup))
+        let linked = try await repository.updateChat(telegramID: 22, input: CRMUpdateInput(agentProject: "Palmy"))
+        XCTAssertEqual(linked.agentProject, "Palmy")
+        let after = try await repository.updateChat(telegramID: 22, input: CRMUpdateInput(mcp: "x"))
+        XCTAssertEqual(after.agentProject, "Palmy")
+        let cleared = try await repository.updateChat(telegramID: 22, input: CRMUpdateInput(agentProject: ""))
+        XCTAssertEqual(cleared.agentProject, "")
+    }
+
     func testAManualExclusionOutranksTheTitleRule() async throws {
         let repository = try await makeRepository()
         let chat = telegramChat(4, title: "AI(Palmy)MyChatBot", kind: .supergroup)

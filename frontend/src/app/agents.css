@@ -141,3 +141,23 @@ html[data-theme='light'] .agents-workspace {
   .ag-entry-main { padding: 11px 8px; }
   .ag-editor { font-size: 13px; }
 }
+
+.ag-tool-text { width: auto !important; padding: 0 10px !important; font-size: 11px; font-weight: 600; }
+.ag-clients { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 0 14px 8px; color: var(--ag-dim); font-size: 11px; }
+.ag-clients button { max-width: 100%; overflow: hidden; padding: 2px 9px; color: var(--ag-accent); border: 1px solid var(--ag-line); border-radius: 999px; background: var(--ag-card); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.ag-clients button:hover { background: var(--ag-accent-bg); }
+.ag-markdown { min-height: 0; flex: 1; overflow: auto; padding: 4px 6px; font-size: 13px; line-height: 1.6; }
+.ag-markdown h1, .ag-markdown h2, .ag-markdown h3 { margin: 1.1em 0 .4em; line-height: 1.25; }
+.ag-markdown h1 { font-size: 20px; } .ag-markdown h2 { font-size: 16px; } .ag-markdown h3 { font-size: 14px; }
+.ag-markdown p, .ag-markdown ul, .ag-markdown ol, .ag-markdown blockquote, .ag-markdown pre { margin: .5em 0; }
+.ag-markdown ul, .ag-markdown ol { padding-left: 1.4em; }
+.ag-markdown a { color: var(--ag-accent); }
+.ag-markdown code { padding: 1px 5px; border-radius: 5px; background: var(--ag-hover); font: 12px ui-monospace, 'SF Mono', Menlo, monospace; }
+.ag-markdown pre { overflow: auto; padding: 10px 12px; border-radius: 9px; background: var(--ag-card); border: 1px solid var(--ag-line); }
+.ag-markdown pre code { padding: 0; background: transparent; }
+.ag-markdown blockquote { padding-left: 12px; color: var(--ag-dim); border-left: 3px solid var(--ag-line); }
+.ag-markdown hr { border: 0; border-top: 1px solid var(--ag-line); }
+
+.ag-markdown table { display: block; max-width: 100%; margin: .6em 0; overflow-x: auto; border-collapse: collapse; font-size: 12px; }
+.ag-markdown th, .ag-markdown td { padding: 5px 9px; text-align: left; vertical-align: top; border: 1px solid var(--ag-line); }
+.ag-markdown th { background: var(--ag-card); font-weight: 650; }

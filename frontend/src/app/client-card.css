@@ -785,3 +785,7 @@ html[data-theme='light'] .focus-next-action-icon { color: #b87a14; background: r
   .cc-details, .cc-details-inner, .cc-expand-chevron, .cc-switch > span { transition: none; }
   .cc-tasks-dialog, .cc-overlay, .cc-task-row, .cc-toast { animation: none; }
 }
+
+.cc-agent-link { display: flex; gap: 6px; }
+.cc-agent-link select { min-width: 0; flex: 1; min-height: 30px; padding: 0 8px; color: inherit; border: 1px solid var(--cc-line, rgba(127,127,127,.3)); border-radius: 8px; background: var(--cc-field, transparent); font-size: 12px; }
+.cc-agent-link button { min-height: 30px; padding: 0 12px; color: var(--cc-accent); border: 1px solid var(--cc-line, rgba(127,127,127,.3)); border-radius: 8px; background: transparent; font-size: 12px; font-weight: 600; }

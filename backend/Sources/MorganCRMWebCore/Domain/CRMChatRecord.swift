@@ -26,6 +26,8 @@ struct CRMChatRecord: Sendable, Equatable {
     var tariffPrice: String?
     var tariffPeriod: String?
     var mcp: String?
+    /// Name of the project folder in ~/AI_Workspace/Agents that belongs to this client.
+    var agentProject: String?
     var tagIDs: [String]
     var labelIDs: [String]
     var tagNames: [String]

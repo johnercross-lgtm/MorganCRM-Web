@@ -7,6 +7,8 @@ import {
   FolderKanban, FolderPlus, Image as ImageIcon, Pencil, Plug, Plus, Save, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { renderMarkdown } from '@/lib/markdown';
+import type { Chat } from '@/lib/types';
 import {
   PROJECT_SECTIONS, baseName, formatSize, joinPath, parentPath, sectionOf,
   type AgentBridge, type AgentEntry, type AgentFile, type AgentOverview, type AgentProject,
@@ -37,7 +39,15 @@ function toBase64(file: File): Promise<string> {
   });
 }
 
-export function AgentProjects() {
+type Props = {
+  /** CRM chats, to show which clients a project belongs to. */
+  chats?: Chat[];
+  onOpenChat?: (chatID: string) => void;
+  /** Open this project as soon as the list is loaded; `nonce` makes a repeat request count. */
+  focus?: { name: string; nonce: number };
+};
+
+export function AgentProjects({ chats = [], onOpenChat, focus }: Props) {
   const [overview, setOverview] = useState<AgentOverview>();
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -58,6 +68,8 @@ export function AgentProjects() {
   const [renameValue, setRenameValue] = useState('');
   const [confirmTrash, setConfirmTrash] = useState<string>();
   const [showSystem, setShowSystem] = useState(false);
+  const [preview, setPreview] = useState(true);
+  const handledFocus = useRef(0);
   const [dragOver, setDragOver] = useState<string>();
   const uploadRef = useRef<HTMLInputElement>(null);
   const noticeTimer = useRef<number | undefined>(undefined);
@@ -150,6 +162,17 @@ export function AgentProjects() {
       api.agentsBridge(project).then(setBridge).catch(() => undefined);
     }
   }, [dir, loadDir, loadOverview, overview, project]);
+
+  // "Open project" from a client card.
+  useEffect(() => {
+    if (!focus || !overview || handledFocus.current === focus.nonce) return;
+    const target = overview.projects.find((entry) => entry.name === focus.name);
+    handledFocus.current = focus.nonce;
+    if (target) void openProject(target);
+    else say(`Папки проекта «${focus.name}» нет в Agents.`, true);
+    // openProject is stable enough for a one-shot request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, overview]);
 
   // Search by name, after a short pause.
   useEffect(() => {
@@ -294,6 +317,7 @@ export function AgentProjects() {
     const parts = dir.split('/').filter(Boolean);
     return parts.map((part, index) => ({ name: part, path: parts.slice(0, index + 1).join('/') }));
   }, [dir, project]);
+  const linkedChats = useMemo(() => (project ? chats.filter((chat) => chat.agentProject === project) : []), [chats, project]);
   const activeSection = project ? sectionOf(dir, project) : undefined;
   const view = openPath ? 'viewer' : project ? 'browser' : 'list';
 
@@ -442,6 +466,15 @@ export function AgentProjects() {
               </div>
             </header>
 
+            {linkedChats.length > 0 && (
+              <div className="ag-clients" aria-label="Клиенты проекта">
+                <span>Клиент:</span>
+                {linkedChats.map((chat) => (
+                  <button key={chat.id} type="button" onClick={() => onOpenChat?.(chat.id)} title="Открыть чат в CRM">{chat.title}</button>
+                ))}
+              </div>
+            )}
+
             {current?.kind === 'project' && (
               <div className="ag-tabs" role="tablist" aria-label="Разделы проекта">
                 <button type="button" role="tab" aria-selected={!activeSection && dir === project} className={!activeSection && dir === project ? 'is-active' : ''} onClick={() => void goTo(project!)} {...dropProps(project!)}>Обзор</button>
@@ -523,6 +556,9 @@ export function AgentProjects() {
               <button type="button" className="ag-back" onClick={() => { if (confirmDiscard()) closeFile(); }} aria-label="Закрыть файл"><ArrowLeft size={15} /></button>
               <div className="ag-title"><h2>{file.name}{dirty && <em className="ag-dirty"> ●</em>}</h2><small>{file.path} · {formatSize(file.size)}{file.modifiedAt ? ` · ${dateText(file.modifiedAt)}` : ''}</small></div>
               <div className="ag-tools">
+                {/\.(md|markdown)$/i.test(file.name) && file.text !== undefined && (
+                  <button type="button" className="ag-tool-text" onClick={() => setPreview((value) => !value)} aria-pressed={preview}>{preview ? 'Править' : 'Просмотр'}</button>
+                )}
                 {file.editable && <button type="button" className="ag-primary" disabled={!dirty || saving} onClick={() => void save()}><Save size={14} />{saving ? 'Сохраняю…' : 'Сохранить'}</button>}
                 {file.kind !== 'text' || !file.masked ? <a className="ag-tool" href={api.agentsRawURL(file.path, true)} title="Скачать" aria-label="Скачать"><Download size={15} /></a> : null}
                 <button type="button" title="Показать в Finder" aria-label="Показать в Finder" onClick={() => void api.agentsReveal(file.path).catch((failure) => say(failure.message, true))}><ExternalLink size={15} /></button>
@@ -534,7 +570,9 @@ export function AgentProjects() {
             {file.masked && <div className="ag-hint">Токены и ключи скрыты, файл только для чтения. Править такие файлы нужно в Finder.</div>}
             {file.truncated && <div className="ag-hint">Файл большой: показано начало, править его здесь нельзя.</div>}
             <div className="ag-body">
-              {file.kind === 'text' && file.text !== undefined ? (
+              {file.kind === 'text' && file.text !== undefined && /\.(md|markdown)$/i.test(file.name) && preview ? (
+                <article className="ag-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(draft) }} />
+              ) : file.kind === 'text' && file.text !== undefined ? (
                 <textarea
                   className="ag-editor"
                   value={draft}
