@@ -22,9 +22,9 @@ extension SecretValueDTO: ResponseCodable {}
 extension ReactionOptionDTO: ResponseCodable {}
 extension FocusDTO: ResponseCodable {}
 extension FocusNoteDTO: ResponseCodable {}
-extension GoogleCalendarSnapshotDTO: ResponseCodable {}
-extension GoogleCalendarDTO: ResponseCodable {}
-extension GoogleCalendarAgendaDTO: ResponseCodable {}
+extension CalendarSnapshotDTO: ResponseCodable {}
+extension CalendarInfoDTO: ResponseCodable {}
+extension CalendarAgendaDTO: ResponseCodable {}
 extension ProjectAccessDTO: ResponseCodable {}
 extension ProjectAccessImportResultDTO: ResponseCodable {}
 extension MeetingLinkSettingsDTO: ResponseCodable {}
@@ -49,7 +49,7 @@ public enum WebApplication {
         try await repository.initialize()
         let eventHub = EventHub()
         let telegram = TelegramEngine(repository: repository, eventHub: eventHub)
-        let googleCalendar = GoogleCalendarService()
+        let calendarService = CalendarService()
         ProjectAccessImportService.removeLegacyGoogleSheetsConfiguration()
         let projectAccessImport = ProjectAccessImportService(repository: repository)
         let meetingLink = MeetingLinkService()
@@ -559,8 +559,8 @@ public enum WebApplication {
             do { return try await telegram.focusSnapshot() }
             catch { throw httpError(error) }
         }
-        router.get("/api/calendar/google") { _, _ async -> GoogleCalendarSnapshotDTO in
-            await googleCalendar.snapshot()
+        router.get("/api/calendar") { _, _ async -> CalendarSnapshotDTO in
+            await calendarService.snapshot()
         }
         router.post("/api/project-accesses/import") { request, context async throws -> ProjectAccessImportResultDTO in
             let input = try await request.decode(as: ProjectAccessImportInput.self, context: context)
@@ -584,21 +584,16 @@ public enum WebApplication {
                 return HealthDTO(status: "ok")
             } catch { throw httpError(error) }
         }
-        router.get("/api/calendar/google/calendars") { _, _ async throws -> [GoogleCalendarDTO] in
-            do { return try await googleCalendar.calendars() }
+        router.get("/api/calendar/calendars") { _, _ async throws -> [CalendarInfoDTO] in
+            do { return try await calendarService.calendars() }
             catch { throw httpError(error) }
         }
-        router.get("/api/calendar/google/events") { request, _ async throws -> GoogleCalendarAgendaDTO in
+        router.get("/api/calendar/events") { request, _ async throws -> CalendarAgendaDTO in
             guard let date = queryValue(request, named: "date"),
                   let calendarID = queryValue(request, named: "calendarID"), !calendarID.isEmpty else {
-                throw HTTPError(.badRequest, message: "Укажите дату и календарь Google.")
+                throw HTTPError(.badRequest, message: "Укажите дату и календарь.")
             }
-            do { return try await googleCalendar.events(date: date, calendarID: calendarID) }
-            catch { throw httpError(error) }
-        }
-        router.put("/api/settings/google-calendar") { request, context async throws -> GoogleCalendarSnapshotDTO in
-            let input = try await request.decode(as: GoogleCalendarSettingsInput.self, context: context)
-            do { return try await googleCalendar.configure(input) }
+            do { return try await calendarService.events(date: date, calendarID: calendarID) }
             catch { throw httpError(error) }
         }
         router.get("/api/settings/meeting-link") { _, _ async -> MeetingLinkSettingsDTO in
@@ -609,18 +604,8 @@ public enum WebApplication {
             do { return try await meetingLink.configure(input) }
             catch { throw httpError(error) }
         }
-        router.get("/api/calendar/google/connect") { _, _ async throws -> Response in
-            do { return .redirect(to: try await googleCalendar.authorizationURL(), type: .found) }
-            catch { throw httpError(error) }
-        }
-        router.get("/api/calendar/google/callback") { request, _ async throws -> Response in
-            guard let code = queryValue(request, named: "code"), let state = queryValue(request, named: "state") else {
-                throw HTTPError(.badRequest, message: "Google не вернул код авторизации.")
-            }
-            do {
-                try await googleCalendar.completeAuthorization(code: code, state: state)
-                return .redirect(to: "http://localhost:3000/?calendar=connected", type: .found)
-            } catch { throw httpError(error) }
+        router.post("/api/calendar/connect") { _, _ async -> CalendarSnapshotDTO in
+            await calendarService.requestAccess()
         }
         router.post("/api/focus/notes") { request, context async throws -> FocusNoteDTO in
             let input = try await request.decode(as: FocusNoteInput.self, context: context)

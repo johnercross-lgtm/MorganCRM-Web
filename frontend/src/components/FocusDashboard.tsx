@@ -3,7 +3,7 @@
 import { createPortal } from 'react-dom';
 import { FocusMentions } from './FocusMentions';
 import { usePeople } from '@/lib/people-context';
-import { GoogleCalendarDescription } from './GoogleCalendarDescription';
+import { CalendarDescription } from './CalendarDescription';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -17,14 +17,14 @@ import {
 import { ChatAvatar } from './ChatAvatar';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { api } from '@/lib/api';
-import { formatAgendaDate, formatAgendaTime, kyivDateKey } from '@/lib/google-calendar';
+import { formatAgendaDate, formatAgendaTime, kyivDateKey } from '@/lib/calendar';
 import { NoteSheet, noteHeading } from './NoteSheet';
-import type { Chat, CRMCatalog, CRMTask, FocusData, FocusNote, GoogleCalendar, MentionFeedItem, GoogleCalendarEvent, GoogleCalendarSnapshot } from '@/lib/types';
+import type { Chat, CRMCatalog, CRMTask, FocusData, FocusNote, CalendarInfo, MentionFeedItem, CalendarEvent, CalendarSnapshot } from '@/lib/types';
 
 
 type Props = {
   data?: FocusData;
-  calendar?: GoogleCalendarSnapshot;
+  calendar?: CalendarSnapshot;
   catalog: CRMCatalog;
   onOpenChat: (chatID: string) => void;
   onOpenQuickChat: (chatID: string) => void;
@@ -33,7 +33,7 @@ type Props = {
   onCreateWorkspaceNote: (title: string, text: string) => Promise<void>;
   onUpdateWorkspaceNote: (noteID: string, title: string, text: string) => Promise<void>;
   onDeleteWorkspaceNote: (noteID: string) => Promise<void>;
-  onConnectGoogleCalendar: () => void;
+  onConnectCalendar: () => void;
   primaryMeetURL: string;
   chatChoices: Chat[];
   onSendMeeting: (chatID: string, text: string, scheduledFor?: string) => Promise<void>;
@@ -49,13 +49,13 @@ type Props = {
  */
 export function FocusDashboard({
   data, calendar, catalog, onOpenChat, onOpenQuickChat, onOpenFolder, onToggleTask,
-  onCreateWorkspaceNote, onUpdateWorkspaceNote, onDeleteWorkspaceNote, onConnectGoogleCalendar,
+  onCreateWorkspaceNote, onUpdateWorkspaceNote, onDeleteWorkspaceNote, onConnectCalendar,
   primaryMeetURL, chatChoices, onSendMeeting, onSaveMeetingLink,
   mentions, onOpenMention, onReadMentions,
 }: Props) {
   const people = usePeople();
   const [calendarDate, setCalendarDate] = useState(() => kyivDateKey());
-  const [monthEvents, setMonthEvents] = useState<GoogleCalendarEvent[]>([]);
+  const [monthEvents, setMonthEvents] = useState<CalendarEvent[]>([]);
   const [inviteOpen, setInviteOpen] = useState(false);
 
   const meetURL = (() => {
@@ -159,7 +159,7 @@ export function FocusDashboard({
         <section className="focus-bento-card focus-bento-calendar">
           <BentoHeader
             title="Календарь"
-            subtitle="MyChatBot · Google Calendar"
+            subtitle="MyChatBot · Календарь"
           />
 
           <MiniMonthCalendar selectedDate={calendarDate} onSelectDate={setCalendarDate} events={monthEvents} />
@@ -167,7 +167,7 @@ export function FocusDashboard({
           <div className="bento-calendar-agenda">
             <CalendarPanel
               calendar={calendar}
-              onConnect={onConnectGoogleCalendar}
+              onConnect={onConnectCalendar}
               date={calendarDate}
               month={calendarDate.slice(0, 7)}
               onMonthEvents={setMonthEvents}
@@ -597,7 +597,7 @@ function MiniMonthCalendar({
 }: {
   selectedDate: string;
   onSelectDate: (date: string) => void;
-  events: GoogleCalendarEvent[];
+  events: CalendarEvent[];
 }) {
   const visibleMonth = selectedDate.slice(0, 7);
 
@@ -730,34 +730,34 @@ function CalendarPanel({
   month,
   onMonthEvents,
 }: {
-  calendar?: GoogleCalendarSnapshot;
+  calendar?: CalendarSnapshot;
   onConnect: () => void;
   date: string;
   month: string;
-  onMonthEvents: (events: GoogleCalendarEvent[]) => void;
+  onMonthEvents: (events: CalendarEvent[]) => void;
 }) {
-  const [calendars, setCalendars] = useState<GoogleCalendar[]>([]);
+  const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
   const [calendarID, setCalendarID] = useState('all');
-  const [events, setEvents] = useState<GoogleCalendarEvent[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [calendarMenuOpen, setCalendarMenuOpen] = useState(false);
   const calendarPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const saved = window.localStorage.getItem('morgancrm.google-calendar.selected-calendar');
+    const saved = window.localStorage.getItem('morgancrm.calendar.selected-calendar');
     if (saved) setCalendarID(saved);
   }, []);
 
   useEffect(() => {
     if (!calendar?.connected) return;
     let cancelled = false;
-    void api.googleCalendars().then((next) => {
+    void api.calendarList().then((next) => {
       if (cancelled) return;
       setCalendars(next);
       setCalendarID((current) => current === 'all' || next.some((item) => item.id === current) ? current : 'all');
     }).catch((reason) => {
-      if (!cancelled) setError(reason instanceof Error ? reason.message : 'Не удалось загрузить список Google Calendar.');
+      if (!cancelled) setError(reason instanceof Error ? reason.message : 'Не удалось загрузить список календарей.');
     });
     return () => { cancelled = true; };
   }, [calendar?.connected]);
@@ -767,10 +767,10 @@ function CalendarPanel({
     let cancelled = false;
     setLoading(true);
     setError('');
-    void api.googleCalendarEvents(date, calendarID).then((agenda) => {
+    void api.calendarEvents(date, calendarID).then((agenda) => {
       if (!cancelled) setEvents(agenda.events);
     }).catch((reason) => {
-      if (!cancelled) setError(reason instanceof Error ? reason.message : 'Не удалось загрузить события Google Calendar.');
+      if (!cancelled) setError(reason instanceof Error ? reason.message : 'Не удалось загрузить события календаря.');
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [calendar?.connected, calendarID, date]);
@@ -784,7 +784,7 @@ function CalendarPanel({
     let cancelled = false;
     onMonthEvents([]);
 
-    void api.googleCalendarEvents(month, calendarID)
+    void api.calendarEvents(month, calendarID)
       .then((agenda) => {
         if (!cancelled) onMonthEvents(agenda.events);
       })
@@ -803,7 +803,7 @@ function CalendarPanel({
   const selectCalendar = (next: string) => {
     setCalendarID(next);
     setCalendarMenuOpen(false);
-    window.localStorage.setItem('morgancrm.google-calendar.selected-calendar', next);
+    window.localStorage.setItem('morgancrm.calendar.selected-calendar', next);
   };
 
   useEffect(() => {
@@ -827,27 +827,15 @@ function CalendarPanel({
   const activeCalendar = calendarID === 'all' ? undefined : calendars.find((item) => item.id === calendarID);
   const activeCalendarTitle = activeCalendar?.summary ?? 'Все календари';
 
-  if (!calendar?.configured) {
+  if (!calendar?.connected) {
     return (
       <div className="calendar-callout">
         <CalendarClock size={15} />
         <span>
-          <b>Google Calendar</b>
-          <small>Для подключения нужны OAuth-настройки Google.</small>
+          <b>Календарь macOS</b>
+          <small>{calendar?.error ?? 'Разрешите доступ к Календарю, чтобы увидеть план дня.'}</small>
         </span>
-      </div>
-    );
-  }
-
-  if (!calendar.connected) {
-    return (
-      <div className="calendar-callout">
-        <CalendarClock size={15} />
-        <span>
-          <b>Google Calendar</b>
-          <small>Подключите Google Account, чтобы увидеть план дня.</small>
-        </span>
-        <button type="button" onClick={onConnect}>Подключить</button>
+        <button type="button" onClick={onConnect}>Разрешить</button>
       </div>
     );
   }
@@ -868,7 +856,7 @@ function CalendarPanel({
           <span>{activeCalendarTitle}</span>
           <ChevronDown size={13} aria-hidden="true" />
         </button>
-        {calendarMenuOpen && <div className="calendar-picker-menu" role="menu" aria-label="Календари Google">
+        {calendarMenuOpen && <div className="calendar-picker-menu" role="menu" aria-label="Календари">
           <button type="button" className={`calendar-picker-option ${calendarID === 'all' ? 'active' : ''}`} role="menuitemradio" aria-checked={calendarID === 'all'} onClick={() => selectCalendar('all')}>
             <i style={{ backgroundColor: '#8394ac' }} />
             <span>Все календари</span>
@@ -892,7 +880,17 @@ function CalendarPanel({
 }
 
 
-function CalendarEventRow({ event }: { event: GoogleCalendarEvent }) {
+function conferenceName(link: string): string {
+  try {
+    const host = new URL(link).hostname.toLowerCase();
+    if (host.endsWith('meet.google.com')) return 'Google Meet';
+    if (host.endsWith('zoom.us')) return 'Zoom';
+    if (host.includes('teams.')) return 'Teams';
+  } catch { /* fall through */ }
+  return 'Видеовстреча';
+}
+
+function CalendarEventRow({ event }: { event: CalendarEvent }) {
   const [position, setPosition] = useState<{
     left: number;
     top: number;
@@ -1015,7 +1013,7 @@ function CalendarEventRow({ event }: { event: GoogleCalendarEvent }) {
           {event.conferenceLink && (
             <a className="calendar-meet-link" href={event.conferenceLink}
                target="_blank" rel="noreferrer">
-              <Video size={11} />Google Meet
+              <Video size={11} />{conferenceName(event.conferenceLink)}
             </a>
           )}
         </div>
@@ -1055,7 +1053,7 @@ function CalendarEventRow({ event }: { event: GoogleCalendarEvent }) {
           )}
 
           {event.description && (
-            <GoogleCalendarDescription description={event.description} />
+            <CalendarDescription description={event.description} />
           )}
 
         </div>,

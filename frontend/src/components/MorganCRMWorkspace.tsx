@@ -32,7 +32,7 @@ import { attachSwipeNavigation, isPhone, type SwipeIntent } from '@/lib/swipe-na
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ComposerMention, CRMCatalog, CRMTask, CRMTaskInput,
   MentionFeedItem, PersonTarget,
-  FocusData, GoogleCalendarSnapshot, MessagePage, ServerEvent,
+  FocusData, CalendarSnapshot, MessagePage, ServerEvent,
   MeetingLinkSettings,
 } from '@/lib/types';
 
@@ -61,7 +61,7 @@ export function MorganCRMWorkspace() {
   /** Messages where you were mentioned, newest first. */
   /** `undefined` while the first pass over the groups is still running. */
   const [mentions, setMentions] = useState<MentionFeedItem[]>();
-  const [googleCalendar, setGoogleCalendar] = useState<GoogleCalendarSnapshot>();
+  const [calendarSnapshot, setCalendarSnapshot] = useState<CalendarSnapshot>();
   const [meetingLink, setMeetingLink] = useState<MeetingLinkSettings>();
   const [activeChatID, setActiveChatID] = useState<string>();
   const [quickChatID, setQuickChatID] = useState<string>();
@@ -195,8 +195,12 @@ export function MorganCRMWorkspace() {
     void api.mentionFeed().then(setMentions).catch(() => undefined);
   }, []);
 
-  const reloadGoogleCalendar = useCallback(() => {
-    void api.googleCalendar().then(setGoogleCalendar).catch(() => undefined);
+  const connectCalendar = useCallback(() => {
+    // macOS shows its own permission prompt the first time.
+    void api.connectCalendar().then(setCalendarSnapshot).catch(() => undefined);
+  }, []);
+  const reloadCalendar = useCallback(() => {
+    void api.calendarSnapshot().then(setCalendarSnapshot).catch(() => undefined);
   }, []);
 
   const reloadMeetingLink = useCallback(() => {
@@ -240,9 +244,9 @@ export function MorganCRMWorkspace() {
   useEffect(() => {
     if (!isReady) return;
     reloadFocus();
-    reloadGoogleCalendar();
+    reloadCalendar();
     reloadMeetingLink();
-  }, [isReady, reloadFocus, reloadGoogleCalendar, reloadMeetingLink]);
+  }, [isReady, reloadFocus, reloadCalendar, reloadMeetingLink]);
 
   useEffect(() => {
     if (!isReady) return undefined;
@@ -1170,10 +1174,9 @@ export function MorganCRMWorkspace() {
         {settingsOpen ? (
           <WorkspaceSettings
             authorization={authorization}
-            calendar={googleCalendar}
-            onReloadCalendar={reloadGoogleCalendar}
-            onSaveCalendar={async (settings) => { setGoogleCalendar(await api.configureGoogleCalendar(settings)); }}
-            onConnectCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
+            calendar={calendarSnapshot}
+            onReloadCalendar={reloadCalendar}
+            onConnectCalendar={connectCalendar}
           />
         ) : agentsOpen ? (
           <AgentProjects chats={chats} onOpenChat={(chatID) => openChat(chatID)} onLinkChat={(chatID, name) => chatActions.patch(chatID, { agentProject: name })} focus={agentFocus} />
@@ -1217,7 +1220,7 @@ export function MorganCRMWorkspace() {
               void Promise.all(chatIDs.map((chatID) => api.readMentions(chatID))).catch(() => reloadFocus());
             }}
             data={focus}
-            calendar={googleCalendar}
+            calendar={calendarSnapshot}
             catalog={catalog}
             onOpenChat={openChat}
             // A phone has no room for a floating dialog: open the chat as a screen.
@@ -1227,7 +1230,7 @@ export function MorganCRMWorkspace() {
             onCreateWorkspaceNote={createFocusNote}
             onUpdateWorkspaceNote={updateFocusNote}
             onDeleteWorkspaceNote={deleteFocusNote}
-            onConnectGoogleCalendar={() => { window.location.assign('/api/calendar/google/connect'); }}
+            onConnectCalendar={connectCalendar}
             primaryMeetURL={meetingLink?.primaryMeetURL ?? ''}
             chatChoices={allChats}
             onSendMeeting={(chatID, text, scheduledFor) =>

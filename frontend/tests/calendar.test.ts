@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { formatAgendaDate, kyivDateKey, shiftDate } from '@/lib/google-calendar';
+import { formatAgendaDate, kyivDateKey, shiftDate } from '@/lib/calendar';
 
-describe('Google Calendar day agenda', () => {
+describe('Calendar day agenda', () => {
   it('keeps the selected calendar day in Europe/Kyiv', () => {
     expect(kyivDateKey(new Date('2026-09-28T22:30:00.000Z'))).toBe('2026-09-29');
     expect(formatAgendaDate('2026-09-29')).toBe('Вторник, 29 сентября');

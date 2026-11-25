@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
-export function GoogleCalendarDescription({
+export function CalendarDescription({
   description,
 }: {
   description: string;

@@ -314,14 +314,14 @@ export type FocusNote = {
   updatedAt?: DateValue;
 };
 
-export type GoogleCalendar = { id: string; summary: string; primary: boolean; backgroundColor?: string };
-export type GoogleCalendarEvent = {
+export type CalendarInfo = { id: string; summary: string; primary: boolean; backgroundColor?: string };
+export type CalendarEvent = {
   id: string; calendarID: string; calendarSummary: string; calendarColor?: string;
   title: string; startsAt: string; endsAt: string; isAllDay: boolean;
   description?: string; conferenceLink?: string; location?: string; htmlLink?: string;
 };
-export type GoogleCalendarAgenda = { date: string; calendarID: string; events: GoogleCalendarEvent[] };
-export type GoogleCalendarSnapshot = { configured: boolean; connected: boolean; events: GoogleCalendarEvent[]; error?: string };
+export type CalendarAgenda = { date: string; calendarID: string; events: CalendarEvent[] };
+export type CalendarSnapshot = { configured: boolean; connected: boolean; events: CalendarEvent[]; error?: string };
 export type ProjectAccess = {
   id: string; projectID: string; title: string; sourceName: string; login: string;
   hasPassword: boolean; lastImportedAt?: DateValue;
@@ -343,7 +343,6 @@ export type ProjectAccessImportResult = {
   issues: { rowNumber: number; reason: string }[];
 };
 export type MeetingLinkSettings = { primaryMeetURL: string };
-export type GoogleCalendarSettings = { clientID: string; clientSecret: string; redirectURI?: string };
 
 export type FocusScheduledMessage = {
   id: string;

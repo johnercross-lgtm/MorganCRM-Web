@@ -37,7 +37,7 @@ vi.mock('@/lib/api', async () => {
       catalog: () => Promise.resolve(makeCatalog()),
       focus: never,
       mentionFeed: never,
-      googleCalendar: never,
+      calendarSnapshot: never,
       meetingLink: never,
       context: never,
       openChat: () => Promise.resolve(network.openPages.shift() ?? network.openPages[0] ?? page([])),

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   openSync,
@@ -118,6 +119,29 @@ function swiftEnvironment() {
 function notify(message) {
   const text = message.replace(/["\\]/g, '');
   spawn('osascript', ['-e', `display notification "${text}" with title "Morgan CRM"`], { detached: true, stdio: 'ignore' }).unref();
+}
+
+/**
+ * The Calendar helper: a tiny app that owns the macOS Calendar permission (a plain
+ * command-line server cannot get the system prompt). Built from three small
+ * files next to the server binary and signed ad hoc with a stable identifier, so
+ * the permission survives rebuilds.
+ */
+function ensureCalendarHelper() {
+  const source = resolve(backend, 'Helpers', 'CalendarHelper');
+  const models = resolve(backend, 'Sources', 'MorganCRMWebCore', 'CalendarModels.swift');
+  const bundle = resolve(backend, '.build', 'CalendarHelper.app');
+  const executable = resolve(bundle, 'Contents', 'MacOS', 'CalendarHelper');
+  const inputs = [resolve(source, 'main.swift'), resolve(source, 'EventKitCalendar.swift'), resolve(source, 'Info.plist'), models];
+  const newest = Math.max(...inputs.map((path) => statSync(path).mtimeMs));
+  if (existsSync(executable) && statSync(executable).mtimeMs >= newest) return;
+
+  process.stdout.write('📅 Building the Calendar helper…\n');
+  mkdirSync(resolve(bundle, 'Contents', 'MacOS'), { recursive: true });
+  const environment = swiftEnvironment();
+  runSync('swiftc', ['-O', '-o', executable, inputs[0], inputs[1], models], { env: environment });
+  copyFileSync(resolve(source, 'Info.plist'), resolve(bundle, 'Contents', 'Info.plist'));
+  runSync('codesign', ['-s', '-', '-f', '--identifier', 'app.mychatbot.morgancrm.calendar-helper', bundle]);
 }
 
 function buildBackend() {
@@ -298,6 +322,7 @@ async function serve() {
   // app then waits for this run instead of starting a parallel `swift build`.
   writeState({ version: 1, controllerPid: process.pid, phase: rebuildRequired ? 'building' : 'starting', startedAt: new Date().toISOString() });
   const serverBinary = rebuildRequired ? buildBackend() : currentBackendBinary();
+  try { ensureCalendarHelper(); } catch (error) { process.stdout.write(`⚠️ Calendar helper: ${error.message}\n`); }
   if (!serverBinary) throw new Error('MorganCRMWebServer не найден.');
   if (rebuildRequired || !binaryHasValidSignature(serverBinary)) signBackend(serverBinary);
   if (!rebuildRequired) process.stdout.write(`✅ Using current backend binary: ${serverBinary}\n`);
