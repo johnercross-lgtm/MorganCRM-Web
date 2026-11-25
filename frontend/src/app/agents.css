@@ -63,6 +63,7 @@ html[data-theme='light'] .agents-workspace {
 .ag-tools { display: flex; gap: 6px; }
 .ag-primary { width: auto !important; gap: 5px; padding: 0 11px !important; color: #fff !important; border-color: transparent !important; background: var(--ag-accent) !important; font-size: 11px; font-weight: 600; }
 .ag-primary:disabled { opacity: .45; }
+.ag-tools .ag-primary, .ag-primary { display: inline-flex !important; align-items: center; justify-content: center; height: 28px; white-space: nowrap; }
 .ag-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 1px; color: var(--ag-dim); font-size: 10px; }
 .ag-crumbs span { display: inline-flex; align-items: center; }
 .ag-crumbs button { padding: 1px 3px; border: 0; border-radius: 4px; background: transparent; color: var(--ag-dim); font-size: 10px; }

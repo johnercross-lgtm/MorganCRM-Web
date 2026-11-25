@@ -9,7 +9,7 @@ html[data-theme='light'] .fcal, html[data-theme='light'] .fcal-dialog {
 }
 
 .fcal { position: relative; display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1; color: var(--fc-text); }
-.fcal button { color: inherit; font: inherit; }
+:where(.fcal) button { color: inherit; font: inherit; }
 .fcal-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .fcal-title { min-width: 0; }
 .fcal-title strong { white-space: nowrap; font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
