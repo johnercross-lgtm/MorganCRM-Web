@@ -46,20 +46,38 @@ actor CalendarService {
         try await run(["events", date, calendarID], timeout: 30, as: CalendarAgendaDTO.self)
     }
 
+    func createEvent(_ input: CalendarEventInput) async throws -> CalendarEventDTO {
+        try await run(["create"], input: input, timeout: 30, as: CalendarEventDTO.self)
+    }
+
+    func updateEvent(_ input: CalendarEventInput) async throws -> CalendarEventDTO {
+        try await run(["update"], input: input, timeout: 30, as: CalendarEventDTO.self)
+    }
+
+    func deleteEvent(_ input: CalendarEventInput) async throws {
+        _ = try await run(["delete"], input: input, timeout: 30, as: CalendarAckDTO.self)
+    }
+
     private func fetch<T: Decodable>(_ arguments: [String], timeout: TimeInterval, as type: T.Type, fallback: (String) -> T) async -> T {
         do { return try await run(arguments, timeout: timeout, as: type) }
         catch { return fallback(error.localizedDescription) }
     }
 
-    private func run<T: Decodable>(_ arguments: [String], timeout: TimeInterval, as type: T.Type) async throws -> T {
+    private func run<T: Decodable>(_ arguments: [String], input: CalendarEventInput? = nil, timeout: TimeInterval, as type: T.Type) async throws -> T {
         guard let helper = helperURL else { throw CalendarError.helperMissing }
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("morgancrm-calendar-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: output) }
+        let inputFile = FileManager.default.temporaryDirectory.appendingPathComponent("morgancrm-calendar-\(UUID().uuidString)-in.json")
+        defer { try? FileManager.default.removeItem(at: output); try? FileManager.default.removeItem(at: inputFile) }
+        var extra: [String] = []
+        if let input {
+            try JSONEncoder().encode(input).write(to: inputFile, options: .atomic)
+            extra = ["--in", inputFile.path]
+        }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         // -n: a fresh instance per call; -W: wait until it exits.
-        process.arguments = ["-n", "-W", "-g", "-a", helper.path, "--args", "--out", output.path] + arguments
+        process.arguments = ["-n", "-W", "-g", "-a", helper.path, "--args", "--out", output.path] + extra + arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw CalendarError.helperFailed }

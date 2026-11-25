@@ -314,11 +314,16 @@ export type FocusNote = {
   updatedAt?: DateValue;
 };
 
-export type CalendarInfo = { id: string; summary: string; primary: boolean; backgroundColor?: string };
+export type CalendarInfo = { id: string; summary: string; primary: boolean; backgroundColor?: string; writable: boolean };
 export type CalendarEvent = {
   id: string; calendarID: string; calendarSummary: string; calendarColor?: string;
   title: string; startsAt: string; endsAt: string; isAllDay: boolean;
   description?: string; conferenceLink?: string; location?: string; htmlLink?: string;
+  eventIdentifier: string; recurring: boolean; writable: boolean;
+};
+export type CalendarEventInput = {
+  calendarID?: string; title?: string; startsAt?: string; endsAt?: string; isAllDay?: boolean;
+  location?: string; notes?: string; eventIdentifier?: string; occurrence?: string; span?: 'this' | 'future';
 };
 export type CalendarAgenda = { date: string; calendarID: string; events: CalendarEvent[] };
 export type CalendarSnapshot = { configured: boolean; connected: boolean; events: CalendarEvent[]; error?: string };

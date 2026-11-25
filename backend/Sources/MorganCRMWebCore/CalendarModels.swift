@@ -5,6 +5,8 @@ struct CalendarInfoDTO: Codable, Identifiable, Sendable {
     let summary: String
     let primary: Bool
     let backgroundColor: String?
+    /// False for subscribed and read-only calendars (birthdays, holidays…).
+    let writable: Bool
 }
 
 struct CalendarEventDTO: Codable, Identifiable, Sendable {
@@ -20,6 +22,10 @@ struct CalendarEventDTO: Codable, Identifiable, Sendable {
     let conferenceLink: String?
     let location: String?
     let htmlLink: String?
+    /// EventKit identifier: shared by all occurrences of a repeating event.
+    let eventIdentifier: String
+    let recurring: Bool
+    let writable: Bool
 }
 
 struct CalendarAgendaDTO: Codable, Sendable {
@@ -36,3 +42,20 @@ struct CalendarSnapshotDTO: Codable, Sendable {
     let events: [CalendarEventDTO]
     let error: String?
 }
+
+/// Create / change / delete request. `occurrence` is the `startsAt` of the occurrence
+/// being changed (a repeating event has many); `span` is `this` or `future`.
+struct CalendarEventInput: Codable, Sendable {
+    var calendarID: String?
+    var title: String?
+    var startsAt: String?
+    var endsAt: String?
+    var isAllDay: Bool?
+    var location: String?
+    var notes: String?
+    var eventIdentifier: String?
+    var occurrence: String?
+    var span: String?
+}
+
+struct CalendarAckDTO: Codable, Sendable { let status: String }

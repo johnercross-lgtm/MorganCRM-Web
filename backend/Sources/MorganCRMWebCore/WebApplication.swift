@@ -25,6 +25,7 @@ extension FocusNoteDTO: ResponseCodable {}
 extension CalendarSnapshotDTO: ResponseCodable {}
 extension CalendarInfoDTO: ResponseCodable {}
 extension CalendarAgendaDTO: ResponseCodable {}
+extension CalendarEventDTO: ResponseCodable {}
 extension ProjectAccessDTO: ResponseCodable {}
 extension ProjectAccessImportResultDTO: ResponseCodable {}
 extension MeetingLinkSettingsDTO: ResponseCodable {}
@@ -603,6 +604,18 @@ public enum WebApplication {
             let input = try await request.decode(as: MeetingLinkSettingsInput.self, context: context)
             do { return try await meetingLink.configure(input) }
             catch { throw httpError(error) }
+        }
+        router.post("/api/calendar/event") { request, context async throws -> CalendarEventDTO in
+            let input = try await request.decode(as: CalendarEventInput.self, context: context)
+            do { return try await calendarService.createEvent(input) } catch { throw httpError(error) }
+        }
+        router.post("/api/calendar/event/update") { request, context async throws -> CalendarEventDTO in
+            let input = try await request.decode(as: CalendarEventInput.self, context: context)
+            do { return try await calendarService.updateEvent(input) } catch { throw httpError(error) }
+        }
+        router.post("/api/calendar/event/delete") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: CalendarEventInput.self, context: context)
+            do { try await calendarService.deleteEvent(input); return HealthDTO(status: "ok") } catch { throw httpError(error) }
         }
         router.post("/api/calendar/connect") { _, _ async -> CalendarSnapshotDTO in
             await calendarService.requestAccess()

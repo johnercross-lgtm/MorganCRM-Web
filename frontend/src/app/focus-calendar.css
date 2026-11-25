@@ -1,0 +1,126 @@
+/* Focus calendar. Dark by default, light under data-theme. Everything is scoped to .fcal / .fcal-dialog. */
+.fcal, .fcal-dialog {
+  --fc-text: #e8e8e8; --fc-dim: #8d8d8d; --fc-faint: #5f5f5f; --fc-line: #2c2c2c; --fc-card: #181818; --fc-hover: #232323;
+  --fc-btn: #f2f2f2; --fc-btn-text: #111; --fc-accent: #5b9dff; --fc-accent-bg: rgba(91, 157, 255, .16); --fc-bad: #e57373; --fc-today: #ff6b5e;
+}
+html[data-theme='light'] .fcal, html[data-theme='light'] .fcal-dialog {
+  --fc-text: #242424; --fc-dim: #6c6c6c; --fc-faint: #a3a3a3; --fc-line: #e1e1e1; --fc-card: #ffffff; --fc-hover: #f1f1f1;
+  --fc-btn: #111; --fc-btn-text: #fff; --fc-accent: #1768f6; --fc-accent-bg: rgba(23, 104, 246, .1); --fc-bad: #c4564a; --fc-today: #e5483b;
+}
+
+.fcal { position: relative; display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1; color: var(--fc-text); }
+.fcal button { color: inherit; font: inherit; }
+.fcal-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fcal-title { min-width: 0; }
+.fcal-title strong { white-space: nowrap; font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
+.fcal-nav { display: flex; align-items: center; gap: 4px; }
+.fcal-icon { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; color: var(--fc-dim); border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
+.fcal-icon:hover:not(:disabled) { color: var(--fc-text); background: var(--fc-hover); }
+.fcal-today { height: 28px; padding: 0 10px; color: var(--fc-accent); border: 0; border-radius: 8px; background: var(--fc-accent-bg); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.fcal-today:disabled { color: var(--fc-faint); background: transparent; cursor: default; }
+
+.fcal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px 0; }
+.fcal-weekday { padding: 2px 0 4px; text-align: center; color: var(--fc-faint); font-size: 10.5px; font-weight: 600; letter-spacing: .02em; }
+.fcal-day { position: relative; display: grid; place-items: center; height: 36px; padding: 0; border: 0; border-radius: 10px; background: transparent; cursor: pointer; font-size: 13px; }
+.fcal-day > span { display: grid; place-items: center; width: 28px; height: 28px; margin-bottom: 5px; border-radius: 50%; font-variant-numeric: tabular-nums; }
+.fcal-day:hover > span { background: var(--fc-hover); }
+.fcal-day.outside { color: var(--fc-faint); }
+.fcal-day.today > span { color: var(--fc-today); font-weight: 700; }
+.fcal-day.selected > span { color: #fff; font-weight: 650; background: var(--fc-accent); }
+.fcal-day.selected.today > span { background: var(--fc-today); }
+.fcal-day:focus-visible { outline: 2px solid var(--fc-accent); outline-offset: -2px; }
+.fcal-dots { position: absolute; bottom: 2px; left: 0; right: 0; display: flex; justify-content: center; gap: 2px; pointer-events: none; }
+.fcal-dots b { width: 4px; height: 4px; border-radius: 50%; }
+
+.fcal-day-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; padding-top: 10px; border-top: 1px solid var(--fc-line); }
+.fcal-day-head > div:first-child { display: contents; }
+.fcal-day-head strong { grid-column: 1 / -1; }
+.fcal-day-head strong { overflow: hidden; font-size: 13.5px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.fcal-day-head small { color: var(--fc-dim); font-size: 11px; }
+.fcal-picker { position: relative; flex: 0 0 auto; }
+.fcal-pick { display: inline-flex; align-items: center; gap: 6px; max-width: 150px; height: 26px; padding: 0 8px; color: var(--fc-dim); border: 1px solid var(--fc-line); border-radius: 8px; background: transparent; font-size: 11px; cursor: pointer; }
+.fcal-pick:hover, .fcal-pick[aria-expanded='true'] { color: var(--fc-text); background: var(--fc-hover); }
+.fcal-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fcal-pick i, .fcal-menu i, .fcal-copy small i { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; }
+.fcal-menu { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; display: grid; gap: 1px; min-width: 210px; max-height: 280px; overflow: auto; padding: 5px; border: 1px solid var(--fc-line); border-radius: 12px; background: var(--fc-card); box-shadow: 0 14px 38px rgba(0, 0, 0, .35); }
+.fcal-menu button { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 8px; text-align: left; border: 0; border-radius: 8px; background: transparent; font-size: 12px; cursor: pointer; }
+.fcal-menu button:hover, .fcal-menu button.active { background: var(--fc-hover); }
+.fcal-menu span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.fcal-agenda { display: flex; flex-direction: column; gap: 6px; min-height: 0; flex: 1; overflow-y: auto; padding-right: 2px; scrollbar-width: thin; scrollbar-color: var(--fc-line) transparent; }
+.fcal-agenda.is-loading { opacity: .6; }
+.fcal-allday { display: flex; flex-wrap: wrap; gap: 5px; }
+.fcal-allday button { max-width: 100%; overflow: hidden; padding: 4px 10px; text-overflow: ellipsis; white-space: nowrap; color: var(--fc-text); border: 0; border-radius: 999px; background: color-mix(in srgb, var(--fc-color) 24%, transparent); font-size: 11.5px; font-weight: 550; cursor: pointer; }
+.fcal-allday button:hover { background: color-mix(in srgb, var(--fc-color) 38%, transparent); }
+
+.fcal-event { display: grid; grid-template-columns: 40px 3px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 8px 8px 4px; border-radius: 12px; cursor: pointer; }
+.fcal-event:hover { background: var(--fc-hover); }
+.fcal-event:focus-visible { outline: 2px solid var(--fc-accent); outline-offset: -2px; }
+.fcal-event.past { opacity: .5; }
+.fcal-event.live { background: color-mix(in srgb, var(--fc-color) 15%, transparent); }
+.fcal-time { display: grid; gap: 1px; text-align: right; font-variant-numeric: tabular-nums; }
+.fcal-time b { font-size: 12px; font-weight: 650; }
+.fcal-time span { color: var(--fc-faint); font-size: 10.5px; }
+.fcal-bar-color { align-self: stretch; min-height: 28px; border-radius: 3px; background: var(--fc-color); }
+.fcal-copy { display: grid; gap: 2px; min-width: 0; }
+.fcal-copy strong { display: flex; align-items: center; gap: 6px; overflow: hidden; font-size: 13px; font-weight: 600; line-height: 1.25; }
+.fcal-copy strong em { flex: 0 0 auto; padding: 1px 6px; color: #fff; border-radius: 999px; background: var(--fc-today); font-size: 9.5px; font-style: normal; font-weight: 700; letter-spacing: .02em; }
+.fcal-copy small { display: flex; align-items: center; gap: 5px; overflow: hidden; color: var(--fc-dim); font-size: 11px; white-space: nowrap; }
+.fcal-copy small svg { flex: 0 0 auto; margin-left: 4px; }
+.fcal-join { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; color: var(--fc-accent); border-radius: 8px; background: var(--fc-accent-bg); font-size: 11.5px; font-weight: 650; text-decoration: none; white-space: nowrap; }
+.fcal-join:hover { filter: brightness(1.15); }
+.fcal-join.big { width: fit-content; height: 32px; padding: 0 14px; font-size: 12.5px; }
+.fcal-empty { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 14px; color: var(--fc-dim); border: 1px dashed var(--fc-line); border-radius: 12px; background: transparent; font-size: 12px; cursor: pointer; }
+.fcal-empty:hover { color: var(--fc-text); background: var(--fc-hover); }
+
+.fcal-add { position: sticky; bottom: 0; display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; height: 32px; padding: 0 14px 0 10px; color: var(--fc-btn-text); border: 0; border-radius: 999px; background: var(--fc-btn); font-size: 12.5px; font-weight: 650; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, .25); }
+.fcal-add:hover { filter: brightness(1.1); }
+.fcal-spin { animation: fcal-spin .8s linear infinite; }
+@keyframes fcal-spin { to { transform: rotate(360deg); } }
+.fcal-error { display: grid; gap: 2px; padding: 9px 11px; border-radius: 10px; background: color-mix(in srgb, var(--fc-bad) 14%, transparent); }
+.fcal-error b { color: var(--fc-bad); font-size: 11.5px; }
+.fcal-error small { color: var(--fc-dim); font-size: 11px; }
+.fcal-connect { align-items: flex-start; justify-content: center; gap: 8px; padding: 6px 2px; }
+.fcal-connect p { margin: 0; color: var(--fc-dim); font-size: 12px; line-height: 1.45; }
+
+.fcal-primary, .fcal-secondary, .fcal-danger { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px; border: 0; border-radius: 10px; font-size: 12.5px; font-weight: 650; cursor: pointer; }
+.fcal-primary { color: var(--fc-btn-text); background: var(--fc-btn); }
+.fcal-secondary { color: var(--fc-text); background: var(--fc-hover); }
+.fcal-danger { color: #fff; background: var(--fc-bad); }
+.fcal-primary:disabled, .fcal-secondary:disabled, .fcal-danger:disabled { opacity: .55; cursor: default; }
+
+.fcal-backdrop { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .5); backdrop-filter: blur(3px); }
+.fcal-dialog { width: min(440px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 18px; color: var(--fc-text); border: 1px solid var(--fc-line); border-radius: 18px; background: var(--fc-card); box-shadow: 0 30px 80px rgba(0, 0, 0, .5); }
+.fcal-dialog header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.fcal-dialog header h2 { margin: 6px 0 0; font-size: 18px; font-weight: 650; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.fcal-kicker { display: inline-flex; align-items: center; gap: 6px; color: var(--fc-dim); font-size: 11px; font-weight: 650; }
+.fcal-kicker i { width: 8px; height: 8px; border-radius: 50%; background: var(--fc-color, var(--fc-accent)); }
+.fcal-view { display: grid; gap: 10px; }
+.fcal-view p { display: flex; gap: 9px; margin: 0; font-size: 13px; line-height: 1.45; }
+.fcal-view p svg { flex: 0 0 auto; margin-top: 2px; color: var(--fc-dim); }
+.fcal-note { color: var(--fc-dim); font-size: 11.5px !important; }
+.fcal-notes { max-height: 180px; overflow: auto; padding: 10px 12px; color: var(--fc-dim); border-radius: 10px; background: var(--fc-hover); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.fcal-link { display: inline-flex; align-items: center; gap: 5px; width: fit-content; color: var(--fc-accent); font-size: 11.5px; text-decoration: none; }
+.fcal-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.fcal-confirm { display: grid; gap: 8px; padding: 12px; border-radius: 12px; background: color-mix(in srgb, var(--fc-bad) 12%, transparent); font-size: 13px; }
+.fcal-confirm > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.fcal-form { display: grid; gap: 10px; }
+.fcal-form label { display: grid; gap: 4px; color: var(--fc-dim); font-size: 11px; font-weight: 600; }
+.fcal-form input:not([type='checkbox']), .fcal-form select, .fcal-form textarea { width: 100%; min-height: 34px; padding: 6px 10px; color: var(--fc-text); border: 1px solid var(--fc-line); border-radius: 9px; background: var(--fc-hover); font: inherit; font-size: 13px; font-weight: 400; color-scheme: dark; }
+html[data-theme='light'] .fcal-form input, html[data-theme='light'] .fcal-form select, html[data-theme='light'] .fcal-form textarea { color-scheme: light; }
+.fcal-form textarea { resize: vertical; }
+.fcal-form input:focus, .fcal-form select:focus, .fcal-form textarea:focus { outline: 2px solid var(--fc-accent); outline-offset: -1px; }
+.fcal-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 110px); gap: 8px; }
+.fcal-check { display: flex !important; align-items: center; gap: 8px !important; color: var(--fc-text) !important; font-size: 12.5px !important; font-weight: 500 !important; }
+.fcal-span { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 10px; background: var(--fc-hover); }
+.fcal-span button { height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--fc-dim); font-size: 12px; cursor: pointer; }
+.fcal-span button.active { color: var(--fc-text); background: var(--fc-card); box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
+.fcal-form-error { margin: 0; color: var(--fc-bad); font-size: 12px; }
+
+@media (max-width: 640px) {
+  .fcal-day { height: 42px; }
+  .fcal-event { grid-template-columns: 44px 3px minmax(0, 1fr) auto; padding: 10px 6px 10px 2px; }
+  .fcal-join { height: 30px; }
+  .fcal-backdrop { align-items: end; padding: 0; }
+  .fcal-dialog { width: 100%; max-height: 92vh; border-radius: 18px 18px 0 0; }
+}

@@ -124,7 +124,7 @@ function notify(message) {
 /**
  * The Calendar helper: a tiny app that owns the macOS Calendar permission (a plain
  * command-line server cannot get the system prompt). Built from three small
- * files next to the server binary and signed ad hoc with a stable identifier, so
+ * files next to the server binary and signed with the developer identity, so
  * the permission survives rebuilds.
  */
 function ensureCalendarHelper() {
@@ -141,7 +141,11 @@ function ensureCalendarHelper() {
   const environment = swiftEnvironment();
   runSync('swiftc', ['-O', '-o', executable, inputs[0], inputs[1], models], { env: environment });
   copyFileSync(resolve(source, 'Info.plist'), resolve(bundle, 'Contents', 'Info.plist'));
-  runSync('codesign', ['-s', '-', '-f', '--identifier', 'app.mychatbot.morgancrm.calendar-helper', bundle]);
+  // Signed with the developer identity like the server: macOS ties the Calendar
+  // permission to the signature, and an ad-hoc one changes with every build.
+  let identity = '-';
+  try { identity = findSigningIdentity().identity; } catch { /* ad hoc: the permission is asked again after a rebuild */ }
+  runSync('codesign', ['--force', '--sign', identity, '--identifier', 'app.mychatbot.morgancrm.calendar-helper', '--timestamp=none', bundle]);
 }
 
 function buildBackend() {

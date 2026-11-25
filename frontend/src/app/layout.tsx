@@ -3,6 +3,7 @@ import './globals.css';
 import './instagram-formatter.css';
 import './instagram-collage.css';
 import './agents.css';
+import './focus-calendar.css';
 import './client-card.css';
 
 export const metadata: Metadata = {

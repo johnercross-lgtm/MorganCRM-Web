@@ -40,7 +40,7 @@ final class EventKitCalendar {
         try requireAccess()
         let primaryID = store.defaultCalendarForNewEvents?.calendarIdentifier
         return store.calendars(for: .event).map {
-            CalendarInfoDTO(id: $0.calendarIdentifier, summary: $0.title, primary: $0.calendarIdentifier == primaryID, backgroundColor: Self.hex($0.cgColor))
+            CalendarInfoDTO(id: $0.calendarIdentifier, summary: $0.title, primary: $0.calendarIdentifier == primaryID, backgroundColor: Self.hex($0.cgColor), writable: $0.allowsContentModifications)
         }.sorted {
             if $0.primary != $1.primary { return $0.primary }
             return $0.summary.localizedCaseInsensitiveCompare($1.summary) == .orderedAscending
@@ -63,6 +63,95 @@ final class EventKitCalendar {
             return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
         }
         return CalendarAgendaDTO(date: date, calendarID: calendarID, events: result)
+    }
+
+    // MARK: - Changes
+
+    func create(_ input: CalendarEventInput) throws -> CalendarEventDTO {
+        try requireAccess()
+        guard let title = input.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { throw CalendarError.invalidEvent }
+        let calendar = input.calendarID.flatMap { store.calendar(withIdentifier: $0) } ?? store.defaultCalendarForNewEvents
+        guard let calendar, calendar.allowsContentModifications else { throw CalendarError.readOnly }
+        let event = EKEvent(eventStore: store)
+        event.calendar = calendar
+        try apply(input, to: event, requireDates: true)
+        do { try store.save(event, span: .thisEvent, commit: true) } catch { throw CalendarError.message(error.localizedDescription) }
+        return Self.dto(event)
+    }
+
+    func update(_ input: CalendarEventInput) throws -> CalendarEventDTO {
+        try requireAccess()
+        let event = try find(input)
+        guard event.calendar?.allowsContentModifications == true else { throw CalendarError.readOnly }
+        if let id = input.calendarID, id != event.calendar.calendarIdentifier, let target = store.calendar(withIdentifier: id), target.allowsContentModifications {
+            event.calendar = target
+        }
+        try apply(input, to: event, requireDates: false)
+        do { try store.save(event, span: input.span == "future" ? .futureEvents : .thisEvent, commit: true) } catch { throw CalendarError.message(error.localizedDescription) }
+        return Self.dto(event)
+    }
+
+    func delete(_ input: CalendarEventInput) throws {
+        try requireAccess()
+        let event = try find(input)
+        guard event.calendar?.allowsContentModifications == true else { throw CalendarError.readOnly }
+        do { try store.remove(event, span: input.span == "future" ? .futureEvents : .thisEvent, commit: true) } catch { throw CalendarError.message(error.localizedDescription) }
+    }
+
+    private func apply(_ input: CalendarEventInput, to event: EKEvent, requireDates: Bool) throws {
+        if let title = input.title?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard !title.isEmpty else { throw CalendarError.invalidEvent }
+            event.title = title
+        }
+        if let location = input.location { event.location = location.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }
+        if let notes = input.notes { event.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty }
+        let allDay = input.isAllDay ?? event.isAllDay
+        if input.startsAt != nil || input.endsAt != nil || input.isAllDay != nil || requireDates {
+            guard let startText = input.startsAt ?? (requireDates ? nil : Self.iso(event.startDate, allDay: allDay)),
+                  let endText = input.endsAt ?? (requireDates ? nil : Self.iso(event.endDate, allDay: allDay)),
+                  let start = Self.parse(startText, allDay: allDay), let end = Self.parse(endText, allDay: allDay) else { throw CalendarError.invalidDate }
+            event.isAllDay = allDay
+            if allDay {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = .current
+                event.startDate = calendar.startOfDay(for: start)
+                let endDay = calendar.startOfDay(for: max(start, end))
+                event.endDate = calendar.date(byAdding: .second, value: 86_399, to: endDay) ?? endDay
+            } else {
+                guard end > start else { throw CalendarError.invalidEvent }
+                event.startDate = start
+                event.endDate = end
+            }
+        }
+    }
+
+    /// The occurrence a request is about: same identifier, starting at `occurrence`.
+    private func find(_ input: CalendarEventInput) throws -> EKEvent {
+        guard let identifier = input.eventIdentifier, !identifier.isEmpty else { throw CalendarError.invalidEvent }
+        let probe = input.occurrence.flatMap { Self.parse($0, allDay: !$0.contains("T")) }
+        if let probe {
+            let predicate = store.predicateForEvents(withStart: probe.addingTimeInterval(-86_400), end: probe.addingTimeInterval(2 * 86_400), calendars: nil)
+            let matches = store.events(matching: predicate).filter { $0.eventIdentifier == identifier }
+            if let exact = matches.min(by: { abs($0.startDate.timeIntervalSince(probe)) < abs($1.startDate.timeIntervalSince(probe)) }) { return exact }
+        }
+        guard let event = store.event(withIdentifier: identifier) else { throw CalendarError.eventNotFound }
+        return event
+    }
+
+    private static func parse(_ text: String, allDay: Bool) -> Date? {
+        if allDay || !text.contains("T") {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = .current
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter.date(from: String(text.prefix(10)))
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: text) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text)
     }
 
     private func requireAccess() throws {
@@ -91,7 +180,10 @@ final class EventKitCalendar {
             description: notes?.nonEmpty,
             conferenceLink: conference,
             location: event.location?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
-            htmlLink: link?.nonEmpty
+            htmlLink: link?.nonEmpty,
+            eventIdentifier: event.eventIdentifier ?? "",
+            recurring: event.hasRecurrenceRules || event.isDetached,
+            writable: calendar?.allowsContentModifications ?? false
         )
     }
 
@@ -154,13 +246,17 @@ final class EventKitCalendar {
     }
 
     enum CalendarError: LocalizedError {
-        case notConnected, denied, calendarUnavailable, invalidDate
+        case notConnected, denied, calendarUnavailable, invalidDate, invalidEvent, readOnly, eventNotFound, message(String)
         var errorDescription: String? {
             switch self {
             case .notConnected: return "Доступ к календарю macOS ещё не выдан."
             case .denied: return "Доступ к Календарю запрещён. Включите его в Настройки macOS → Конфиденциальность и безопасность → Календари."
             case .calendarUnavailable: return "Выбранный календарь недоступен."
             case .invalidDate: return "Некорректная дата календаря."
+            case .invalidEvent: return "Проверьте название и время события: конец должен быть позже начала."
+            case .readOnly: return "Этот календарь только для чтения. Выберите другой."
+            case .eventNotFound: return "Событие не найдено: возможно, его уже изменили или удалили."
+            case let .message(text): return text
             }
         }
     }

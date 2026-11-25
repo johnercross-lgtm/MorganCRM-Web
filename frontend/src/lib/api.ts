@@ -1,7 +1,7 @@
 import type {
   Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask, CRMTaskInput,
   SystemSnapshot, ReactionOption,
-    FocusData, FocusScheduledMessage, CalendarInfo, CalendarAgenda, CalendarSnapshot,
+    FocusData, FocusScheduledMessage, CalendarInfo, CalendarAgenda, CalendarSnapshot, CalendarEvent, CalendarEventInput,
     Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
 import type { AgentBridge, AgentEntry, AgentFile, AgentOverview, AgentProject, AgentJob, AgentMergePreview, AgentReferences, AgentRename } from './agents';
@@ -269,6 +269,12 @@ export const api = {
   deleteUsefulLink: (linkID: string) => request<{ status: string }>(`/links/${id(linkID)}`, { method: 'DELETE' }),
 
   focus: () => request<FocusData>('/focus'),
+  createCalendarEvent: (input: CalendarEventInput) =>
+    request<CalendarEvent>('/calendar/event', { method: 'POST', body: JSON.stringify(input) }),
+  updateCalendarEvent: (input: CalendarEventInput) =>
+    request<CalendarEvent>('/calendar/event/update', { method: 'POST', body: JSON.stringify(input) }),
+  deleteCalendarEvent: (input: CalendarEventInput) =>
+    request<{ status: string }>('/calendar/event/delete', { method: 'POST', body: JSON.stringify(input) }),
   connectCalendar: () => request<CalendarSnapshot>('/calendar/connect', { method: 'POST' }),
   calendarSnapshot: () => request<CalendarSnapshot>('/calendar'),
   calendarList: () => request<CalendarInfo[]>('/calendar/calendars'),
