@@ -21,6 +21,7 @@ import { isMessageLane } from '@/lib/space';
 import { WorkspaceSidebar, type CatalogActions, type SidebarAspect } from './WorkspaceSidebar';
 import { WorkspaceSettings } from './WorkspaceSettings';
 import { WorkspaceCommandOverlay } from './WorkspaceOverlays';
+import { MiniAppHost } from './BotTools';
 import type { ChatActions } from './ChatMenu';
 import { api, subscribeToEvents } from '@/lib/api';
 import { publishFileProgress } from '@/lib/file-progress';
@@ -370,6 +371,8 @@ export function MorganCRMWorkspace() {
     } else if ((event.type === 'message.updated' || event.type === 'message.failed') && event.message) {
       const message = event.message;
       applyLiveMessage(message, event);
+    } else if (event.type === 'chat.pins' && event.chatID) {
+      window.dispatchEvent(new CustomEvent('morgancrm:chat-pins', { detail: event.chatID }));
     } else if (event.type === 'message.deleted' && event.chatID && event.messageID) {
       store.dispatch({ type: 'deleted', chatID: event.chatID, messageID: event.messageID });
     } else if (event.type === 'unread.updated' && event.chatID && typeof event.unreadCount === 'number') {
@@ -1419,6 +1422,8 @@ export function MorganCRMWorkspace() {
         onPeek={openQuickChat}
         onClose={closeMinimizedChat}
       />
+
+      <MiniAppHost activeChatID={activeChatID} />
 
       {commandMode && (
         <WorkspaceCommandOverlay

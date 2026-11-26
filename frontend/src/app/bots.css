@@ -1,0 +1,95 @@
+/* Telegram bots: inline keyboards, reply keyboards, commands and the Mini App host. */
+.bot-inline, .bot-reply-keyboard, .bot-bar, .bot-commands, .miniapp {
+  --bt-text: #e8e8e8; --bt-dim: #8d8d8d; --bt-line: #333; --bt-card: #1c1c1c; --bt-hover: #272727; --bt-accent: #5b9dff; --bt-accent-bg: rgba(91, 157, 255, .16); --bt-bad: #e57373;
+}
+html[data-theme='light'] .bot-inline, html[data-theme='light'] .bot-reply-keyboard, html[data-theme='light'] .bot-bar, html[data-theme='light'] .bot-commands, html[data-theme='light'] .miniapp {
+  --bt-text: #232323; --bt-dim: #6c6c6c; --bt-line: #dcdcdc; --bt-card: #ffffff; --bt-hover: #f0f0f0; --bt-accent: #1768f6; --bt-accent-bg: rgba(23, 104, 246, .1); --bt-bad: #c4564a;
+}
+.bot-spin { animation: bot-spin .8s linear infinite; }
+@keyframes bot-spin { to { transform: rotate(360deg); } }
+
+.bot-inline { display: grid; gap: 4px; margin-top: 6px; max-width: 420px; }
+.bot-inline-row { display: flex; gap: 4px; }
+.bot-inline-button { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px; padding: 5px 10px; color: var(--bt-accent); border: 1px solid var(--bt-line); border-radius: 9px; background: var(--bt-accent-bg); font: inherit; font-size: 12.5px; font-weight: 550; cursor: pointer; transition: filter .12s; }
+.bot-inline-button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-inline-button:hover:not(:disabled) { filter: brightness(1.12); }
+.bot-inline-button:disabled { opacity: .55; cursor: default; }
+.bot-inline-button.type-unsupported { color: var(--bt-dim); }
+.bot-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 9px; background: var(--bt-hover); color: var(--bt-text); font-size: 12px; line-height: 1.4; }
+.bot-notice.tone-alert { border: 1px solid var(--bt-accent); background: var(--bt-accent-bg); }
+.bot-notice.tone-error { color: var(--bt-bad); }
+.bot-notice button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; color: var(--bt-dim); border: 0; background: transparent; cursor: pointer; }
+
+.bot-reply-keyboard { margin: 0 0 6px; padding: 8px; border: 1px solid var(--bt-line); border-radius: 14px; background: var(--bt-card); }
+.bot-reply-head { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 6px; color: var(--bt-dim); font-size: 11px; }
+.bot-reply-head button { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; color: var(--bt-dim); border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
+.bot-reply-head button:hover { background: var(--bt-hover); }
+.bot-reply-rows { display: grid; gap: 4px; max-height: 190px; overflow-y: auto; }
+.bot-reply-row { display: flex; gap: 4px; }
+.bot-reply-row button { flex: 1 1 0; min-width: 0; min-height: 34px; padding: 6px 10px; overflow: hidden; color: var(--bt-text); text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--bt-line); border-radius: 9px; background: var(--bt-hover); font: inherit; font-size: 12.5px; cursor: pointer; }
+.bot-reply-row button:hover { border-color: var(--bt-accent); }
+.bot-reply-note { margin: 6px 2px 0; color: var(--bt-dim); font-size: 11.5px; }
+
+.bot-bar { position: relative; display: flex; gap: 6px; margin: 0 0 6px; }
+.bot-open, .bot-commands-button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; color: var(--bt-text); border: 1px solid var(--bt-line); border-radius: 999px; background: var(--bt-card); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.bot-open { color: #fff; border-color: transparent; background: var(--bt-accent); }
+.bot-open:hover, .bot-commands-button:hover { filter: brightness(1.1); }
+.bot-commands { position: absolute; z-index: 30; bottom: calc(100% + 6px); left: 0; display: grid; width: min(380px, 92vw); max-height: 320px; overflow-y: auto; padding: 5px; border: 1px solid var(--bt-line); border-radius: 12px; background: var(--bt-card); box-shadow: 0 14px 38px rgba(0, 0, 0, .35); }
+.bot-commands button { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 7px 9px; text-align: left; color: var(--bt-text); border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 12.5px; cursor: pointer; }
+.bot-commands button:hover { background: var(--bt-hover); }
+.bot-commands b { color: var(--bt-accent); font-weight: 650; }
+.bot-commands span { overflow: hidden; color: var(--bt-dim); text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+
+.miniapp-backdrop { position: fixed; z-index: 1100; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .55); backdrop-filter: blur(3px); }
+.miniapp { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(440px, 100%); height: min(820px, calc(100vh - 32px)); overflow: hidden; color: var(--bt-text); border: 1px solid var(--bt-line); border-radius: 18px; background: var(--bt-card); box-shadow: 0 30px 90px rgba(0, 0, 0, .55); }
+.miniapp.compact { height: min(560px, calc(100vh - 32px)); }
+.miniapp header { display: grid; grid-template-columns: 34px minmax(0, 1fr) 34px; align-items: center; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--bt-line); }
+.miniapp header strong { overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 650; }
+.miniapp-icon { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; color: var(--bt-dim); border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
+.miniapp-icon:hover { color: var(--bt-text); background: var(--bt-hover); }
+.miniapp-icon-spacer { width: 30px; }
+.miniapp iframe { grid-row: 2; width: 100%; height: 100%; border: 0; background: #fff; opacity: 0; transition: opacity .2s; }
+.miniapp iframe.ready { opacity: 1; }
+.miniapp-state { position: absolute; z-index: 2; inset: 49px 0 0; display: grid; place-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; color: var(--bt-dim); font-size: 13px; background: var(--bt-card); }
+.miniapp-state.error { color: var(--bt-text); }
+.miniapp-state.error b { color: var(--bt-bad); }
+.miniapp-state p { margin: 0; max-width: 320px; overflow-wrap: anywhere; }
+.miniapp-state button { height: 32px; padding: 0 16px; color: var(--bt-text); border: 0; border-radius: 9px; background: var(--bt-hover); font: inherit; font-weight: 600; cursor: pointer; }
+.miniapp footer { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--bt-line); }
+.miniapp-main, .miniapp-secondary { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; height: 42px; border: 0; border-radius: 11px; font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
+.miniapp-main { color: #fff; background: var(--bt-accent); }
+.miniapp-secondary { color: var(--bt-text); background: var(--bt-hover); }
+.miniapp-main:disabled, .miniapp-secondary:disabled { opacity: .5; cursor: default; }
+.miniapp-popup { position: absolute; z-index: 5; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, .45); }
+.miniapp-popup > div { display: grid; gap: 8px; width: min(320px, 100%); padding: 16px; border-radius: 14px; background: var(--bt-card); box-shadow: 0 16px 50px rgba(0, 0, 0, .4); }
+.miniapp-popup p { margin: 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.miniapp-popup-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.miniapp-popup-buttons button { height: 32px; padding: 0 14px; color: var(--bt-accent); border: 0; border-radius: 9px; background: var(--bt-accent-bg); font: inherit; font-weight: 650; cursor: pointer; }
+.miniapp-popup-buttons button.danger { color: var(--bt-bad); }
+
+@media (max-width: 640px) {
+  .miniapp-backdrop { padding: 0; }
+  .miniapp, .miniapp.compact { width: 100%; height: 100dvh; border-radius: 0; }
+}
+.miniapp-state button.primary { color: #fff; background: var(--bt-accent); }
+.miniapp-state b { font-size: 14px; }
+
+/* Pinned messages strip under the chat header */
+.pinned-bar { --pb-text: #e8e8e8; --pb-dim: #8d8d8d; --pb-line: #2f2f2f; --pb-card: #1b1b1b; --pb-hover: #262626; --pb-accent: #5b9dff;
+  position: relative; display: flex; align-items: center; gap: 4px; padding: 5px 10px; border-bottom: 1px solid var(--pb-line); background: var(--pb-card); color: var(--pb-text); }
+html[data-theme='light'] .pinned-bar { --pb-text: #232323; --pb-dim: #6c6c6c; --pb-line: #e3e3e3; --pb-card: #fafafa; --pb-hover: #eeeeee; --pb-accent: #1768f6; }
+.pinned-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 3px 6px 3px 8px; text-align: left; color: inherit; border: 0; border-left: 2px solid var(--pb-accent); border-radius: 4px; background: transparent; font: inherit; cursor: pointer; }
+.pinned-main:hover { background: var(--pb-hover); }
+.pinned-main > svg { flex: none; color: var(--pb-accent); }
+.pinned-copy { display: grid; min-width: 0; line-height: 1.3; }
+.pinned-copy b { color: var(--pb-accent); font-size: 11.5px; font-weight: 650; }
+.pinned-copy span { overflow: hidden; color: var(--pb-text); text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.pinned-steps { display: grid; }
+.pinned-steps button, .pinned-list-button { display: grid; place-items: center; width: 26px; height: 18px; padding: 0; color: var(--pb-dim); border: 0; border-radius: 5px; background: transparent; cursor: pointer; }
+.pinned-list-button { height: 28px; }
+.pinned-steps button:hover, .pinned-list-button:hover { color: var(--pb-text); background: var(--pb-hover); }
+.pinned-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 10px; right: 10px; display: grid; max-height: 320px; overflow-y: auto; padding: 5px; border: 1px solid var(--pb-line); border-radius: 12px; background: var(--pb-card); box-shadow: 0 14px 38px rgba(0, 0, 0, .35); }
+.pinned-list button { display: grid; gap: 1px; padding: 7px 10px; text-align: left; color: var(--pb-text); border: 0; border-radius: 8px; background: transparent; font: inherit; cursor: pointer; }
+.pinned-list button:hover { background: var(--pb-hover); }
+.pinned-list small { color: var(--pb-dim); font-size: 11px; }
+.pinned-list span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 12.5px; line-height: 1.35; }

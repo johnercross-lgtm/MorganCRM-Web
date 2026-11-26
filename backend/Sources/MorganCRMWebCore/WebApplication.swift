@@ -26,6 +26,10 @@ extension CalendarSnapshotDTO: ResponseCodable {}
 extension CalendarInfoDTO: ResponseCodable {}
 extension CalendarAgendaDTO: ResponseCodable {}
 extension CalendarEventDTO: ResponseCodable {}
+extension BotInfoDTO: ResponseCodable {}
+extension PinnedMessagesDTO: ResponseCodable {}
+extension CallbackAnswerDTO: ResponseCodable {}
+extension WebAppLaunchDTO: ResponseCodable {}
 extension ProjectAccessDTO: ResponseCodable {}
 extension ProjectAccessImportResultDTO: ResponseCodable {}
 extension MeetingLinkSettingsDTO: ResponseCodable {}
@@ -366,6 +370,29 @@ public enum WebApplication {
             let chatID = try requireChatID(context)
             do { return try await telegram.participants(chatID: chatID) }
             catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/pinned") { _, context async throws -> PinnedMessagesDTO in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.pinnedMessages(chatID: chatID) } catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/bot") { _, context async throws -> BotInfoDTO in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.botInfo(chatID: chatID) } catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/messages/{messageID}/callback") { request, context async throws -> CallbackAnswerDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            let input = try await request.decode(as: CallbackInput.self, context: context)
+            do { return try await telegram.callbackAnswer(chatID: chatID, messageID: messageID, data: input.data) } catch { throw httpError(error) }
+        }
+        router.post("/api/chats/{chatID}/webapp") { request, context async throws -> WebAppLaunchDTO in
+            let chatID = try requireChatID(context)
+            let input = try await request.decode(as: WebAppInput.self, context: context)
+            do { return try await telegram.openWebApp(chatID: chatID, input: input) } catch { throw httpError(error) }
+        }
+        router.post("/api/webapp/{launchID}/close") { _, context async throws -> HealthDTO in
+            if let launch = Int64(try context.parameters.require("launchID")) { await telegram.closeWebApp(launchID: launch) }
+            return HealthDTO(status: "ok")
         }
         router.get("/api/chats/{chatID}/messages/{messageID}/actions") { _, context async throws -> MessageDTO in
             let chatID = try requireChatID(context)

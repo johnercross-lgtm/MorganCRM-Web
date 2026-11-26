@@ -309,6 +309,7 @@ struct MessageDTO: Codable, Identifiable, Sendable {
     let media: MediaDTO?
     let mediaAlbumID: String?
     let reactions: [ReactionDTO]
+    let replyMarkup: ReplyMarkupDTO?
     /// A membership or title event, already written as a sentence. Such a
     /// message is drawn as a light centred line, not as a bubble.
     let serviceText: String?
@@ -344,6 +345,7 @@ struct MessageDTO: Codable, Identifiable, Sendable {
         media = MediaDTO.from(message.media)
         mediaAlbumID = message.mediaAlbumID.map(String.init)
         reactions = message.reactions.map(ReactionDTO.init)
+        replyMarkup = message.replyMarkup.map(ReplyMarkupDTO.init)
         self.serviceText = serviceText
         self.forwardedFrom = forwardedFrom
         editedAt = message.editDate
@@ -1031,4 +1033,48 @@ struct ReactionOptionDTO: Codable, Sendable {
         self.value = value
         emoji = reaction.displayEmoji
     }
+}
+
+struct ReplyMarkupButtonDTO: Codable, Sendable {
+    let text: String
+    /// text, url, callback, webApp, switchInline, loginUrl, copyText, phone, location, poll, unsupported
+    let type: String
+    let value: String?
+}
+
+struct ReplyMarkupDTO: Codable, Sendable {
+    /// inline, keyboard, remove, forceReply
+    let kind: String
+    let rows: [[ReplyMarkupButtonDTO]]
+    let placeholder: String?
+    let oneTime: Bool
+    let persistent: Bool
+
+    init(_ markup: TelegramReplyMarkup) {
+        kind = markup.kind.rawValue
+        placeholder = markup.placeholder
+        oneTime = markup.oneTime
+        persistent = markup.persistent
+        rows = markup.rows.map { row in
+            row.map { button in
+                switch button.action {
+                case .text: ReplyMarkupButtonDTO(text: button.text, type: "text", value: nil)
+                case .url(let value): ReplyMarkupButtonDTO(text: button.text, type: "url", value: value)
+                case .callback(let value): ReplyMarkupButtonDTO(text: button.text, type: "callback", value: value)
+                case .webApp(let value): ReplyMarkupButtonDTO(text: button.text, type: "webApp", value: value)
+                case .switchInline(let value): ReplyMarkupButtonDTO(text: button.text, type: "switchInline", value: value)
+                case .loginURL(let value): ReplyMarkupButtonDTO(text: button.text, type: "loginUrl", value: value)
+                case .copyText(let value): ReplyMarkupButtonDTO(text: button.text, type: "copyText", value: value)
+                case .requestPhone: ReplyMarkupButtonDTO(text: button.text, type: "phone", value: nil)
+                case .requestLocation: ReplyMarkupButtonDTO(text: button.text, type: "location", value: nil)
+                case .requestPoll: ReplyMarkupButtonDTO(text: button.text, type: "poll", value: nil)
+                case .unsupported: ReplyMarkupButtonDTO(text: button.text, type: "unsupported", value: nil)
+                }
+            }
+        }
+    }
+}
+
+struct PinnedMessagesDTO: Codable, Sendable {
+    let messages: [MessageDTO]
 }

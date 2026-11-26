@@ -188,6 +188,28 @@ export type FileProgress = {
 export type Reaction = { key: string; value?: string; count: number; isChosen: boolean };
 export type ReactionOption = { value: string; emoji: string };
 
+export type ReplyMarkupButton = {
+  text: string;
+  type: 'text' | 'url' | 'callback' | 'webApp' | 'switchInline' | 'loginUrl' | 'copyText' | 'phone' | 'location' | 'poll' | 'unsupported';
+  value?: string;
+};
+export type ReplyMarkup = {
+  kind: 'inline' | 'keyboard' | 'remove' | 'forceReply';
+  rows: ReplyMarkupButton[][];
+  placeholder?: string;
+  oneTime: boolean;
+  persistent: boolean;
+};
+export type BotInfo = {
+  isBot: boolean; userID?: string; name?: string; username?: string; description?: string;
+  commands: { command: string; description: string }[];
+  menuButton?: { text: string; url: string };
+  hasMainWebApp: boolean; inlinePlaceholder?: string;
+};
+export type CallbackAnswer = { text?: string; showAlert: boolean; url?: string };
+export type WebAppLaunch = { launchID: string; url: string; title: string; botUserID: string; mode: 'compact' | 'fullSize' | 'fullScreen' };
+export type WebAppInput = { source: 'main' | 'menu' | 'button'; url?: string; messageID?: string; theme?: 'light' | 'dark' };
+
 export type Message = {
   id: string;
   chatID: string;
@@ -208,6 +230,8 @@ export type Message = {
   media?: Media;
   mediaAlbumID?: string;
   reactions: Reaction[];
+  /** Bot buttons: an inline keyboard under the message, or a reply keyboard. */
+  replyMarkup?: ReplyMarkup;
   /** A membership or title event, already written as a sentence. */
   serviceText?: string;
   forwardedFrom?: string;

@@ -17,6 +17,10 @@ const localSensitiveRoutes = [
   /^\/api\/project-accesses\/import$/,
   // The project shell reads and writes files on this Mac: local window only.
   /^\/api\/agents\//,
+  // Mini Apps run with this account's Telegram login, and bot buttons act as it: local window only.
+  /^\/api\/chats\/[^/]+\/webapp$/,
+  /^\/api\/webapp\//,
+  /^\/api\/chats\/[^/]+\/messages\/[^/]+\/callback$/,
 ];
 
 function isSensitivePath(pathname: string): boolean {

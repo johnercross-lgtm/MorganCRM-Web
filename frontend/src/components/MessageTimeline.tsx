@@ -9,6 +9,8 @@ import {
   Maximize2, Mic, MoreHorizontal, Pause, Pencil, Pin, Play, Send, Share2, Smile, SmilePlus, Trash2, TriangleAlert, Video, X,
 } from 'lucide-react';
 import { ChatAvatar } from './ChatAvatar';
+import { BotBar, InlineKeyboard, ReplyKeyboard } from './BotTools';
+import { PinnedBar } from './PinnedBar';
 import { ConversationHeader } from './ConversationHeader';
 import { DocumentAttachment } from './DocumentAttachment';
 import { MessageText } from './MessageText';
@@ -22,6 +24,7 @@ import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { FloatingPanel, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
 import { api } from '@/lib/api';
+import type { BotInfo, ReplyMarkup } from '@/lib/types';
 import { formatDateTime, formatTime, initials, messagePreview } from '@/lib/crm';
 import { chatsLabel, ForwardDialog } from './ForwardDialog';
 import { ExportHistoryDialog } from './ExportHistoryDialog';
@@ -108,6 +111,25 @@ export function MessageTimeline(props: Props) {
   const [historyError, setHistoryError] = useState('');
   const [historyErrorDirection, setHistoryErrorDirection] = useState<'older' | 'newer'>('older');
   const [reply, setReply] = useState<Message | undefined>();
+  const [bot, setBot] = useState<BotInfo | undefined>();
+  const [hiddenKeyboardID, setHiddenKeyboardID] = useState<string | undefined>();
+  useEffect(() => {
+    setBot(undefined);
+    if (chat.kind !== 'privateChat' && chat.kind !== 'bot') return;
+    let cancelled = false;
+    void Promise.resolve().then(() => api.botInfo(chat.id)).then((info) => { if (!cancelled && info?.isBot) setBot(info); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [chat.id, chat.kind]);
+  // The newest keyboard a bot sent applies until a later message removes it.
+  const replyKeyboard = useMemo<{ id: string; markup: ReplyMarkup } | undefined>(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const markup = messages[index].replyMarkup;
+      if (!markup) continue;
+      if (markup.kind === 'keyboard') return { id: messages[index].id, markup };
+      if (markup.kind === 'remove') return undefined;
+    }
+    return undefined;
+  }, [messages]);
   /** Part of `reply` chosen with «Цитировать»; dropped when the reply changes. */
   const [replyQuote, setReplyQuote] = useState<ReplyQuote>();
   useEffect(() => { if (!reply) setReplyQuote(undefined); }, [reply]);
@@ -831,6 +853,8 @@ export function MessageTimeline(props: Props) {
         onOpenBeside={props.onOpenBeside}
       />
 
+      <PinnedBar chatID={chatID} onOpen={(messageID) => void openQuoted(messageID)} />
+
       <div className={`timeline-shell ${selecting ? 'selecting' : ''}`}>
         <div
           className="timeline-scroll"
@@ -1051,6 +1075,9 @@ export function MessageTimeline(props: Props) {
         reply={reply}
         replyQuote={replyQuote?.messageID === reply?.id ? replyQuote?.text : undefined}
         canSend={props.details?.canSendMessages !== false}
+        bot={bot}
+        replyKeyboard={replyKeyboard && replyKeyboard.id !== hiddenKeyboardID ? replyKeyboard : undefined}
+        onHideKeyboard={() => setHiddenKeyboardID(replyKeyboard?.id)}
         onCancelReply={() => setReply(undefined)}
         onSend={handleSend}
         onSendToChat={(targetChatID, text, replyTo, scheduledFor) => (
@@ -1305,6 +1332,10 @@ function MessageRow(props: {
               </button>
             ))}
           </div>
+        )}
+
+        {message.replyMarkup?.kind === 'inline' && !message.isOptimistic && (
+          <InlineKeyboard message={message} markup={message.replyMarkup} />
         )}
 
         {!message.isOptimistic && (
@@ -1753,6 +1784,20 @@ function voiceBars(
   );
 }
 
+/** `Голосовое 2026-11-25 09-41.ogg`: Telegram voice notes are Ogg/Opus unless the file says otherwise. */
+function voiceFileName(message: Message): string {
+  const mime = message.media?.mimeType?.toLowerCase() ?? '';
+  const extension = mime.includes('mpeg') || mime.includes('mp3') ? 'mp3'
+    : mime.includes('mp4') || mime.includes('aac') || mime.includes('m4a') ? 'm4a'
+    : mime.includes('wav') ? 'wav' : 'ogg';
+  const raw = message.date;
+  const date = new Date(typeof raw === 'number' && raw < 1e12 ? raw * 1000 : raw);
+  const stamp = Number.isNaN(date.valueOf()) ? String(message.id) : [
+    date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0'),
+  ].join('-') + ' ' + `${String(date.getHours()).padStart(2, '0')}-${String(date.getMinutes()).padStart(2, '0')}`;
+  return `Голосовое ${stamp}.${extension}`;
+}
+
 function VoiceMessagePlayer({
   message,
   url,
@@ -1962,6 +2007,18 @@ function VoiceMessagePlayer({
           </span>
         )}
       </div>
+
+        <a
+          className="voice-download"
+          href={url}
+          download={voiceFileName(message)}
+          rel="noopener"
+          aria-label="Скачать голосовое сообщение аудиофайлом"
+          title="Скачать аудиофайлом"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Download size={15} />
+        </a>
 
       <audio
         ref={audioRef}
@@ -2437,7 +2494,7 @@ function AttachmentArrangeDialog({ files, onMove, onRemove, onClose }: {
   );
 }
 
-function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote, canSend, onCancelReply, onSend, onSendToChat, onSendMedia, onSendAlbum, onSaveMeetingLink }: {
+function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote, canSend, bot, replyKeyboard, onHideKeyboard, onCancelReply, onSend, onSendToChat, onSendMedia, onSendAlbum, onSaveMeetingLink }: {
   chat: Chat;
   chatChoices: Chat[];
   primaryMeetURL: string;
@@ -2445,6 +2502,9 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
   /** The quoted part of `reply`, when one was chosen. */
   replyQuote?: string;
   canSend: boolean;
+  bot?: BotInfo;
+  replyKeyboard?: { id: string; markup: ReplyMarkup };
+  onHideKeyboard: () => void;
   onCancelReply: () => void;
   onSend: (text: string, replyTo?: string, scheduledFor?: string, mentions?: ComposerMention[]) => Promise<void>;
   onSendToChat: (chatID: string, text: string, replyTo?: string, scheduledFor?: string) => Promise<void>;
@@ -2936,6 +2996,26 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
         </div>
       )}
 
+      {replyKeyboard && (
+        <ReplyKeyboard
+          markup={replyKeyboard.markup}
+          onClose={onHideKeyboard}
+          onPress={(label) => {
+            void onSend(label, reply?.id);
+            if (replyKeyboard.markup.oneTime) onHideKeyboard();
+          }}
+        />
+      )}
+      {bot && (
+        <BotBar
+          chatID={chat.id}
+          info={bot}
+          onInsert={(command) => {
+            setText(command);
+            window.requestAnimationFrame(() => textarea.current?.focus());
+          }}
+        />
+      )}
       <div className="composer" data-expand-scope>
         <input
           ref={fileInput}

@@ -2,7 +2,7 @@ import type {
   Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask, CRMTaskInput,
   SystemSnapshot, ReactionOption,
     FocusData, FocusScheduledMessage, CalendarInfo, CalendarAgenda, CalendarSnapshot, CalendarEvent, CalendarEventInput,
-    Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
+    BotInfo, CallbackAnswer, WebAppInput, WebAppLaunch, Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
 import type { AgentBridge, AgentEntry, AgentFile, AgentOverview, AgentProject, AgentJob, AgentMergePreview, AgentReferences, AgentRename } from './agents';
 
@@ -275,6 +275,13 @@ export const api = {
     request<CalendarEvent>('/calendar/event/update', { method: 'POST', body: JSON.stringify(input) }),
   deleteCalendarEvent: (input: CalendarEventInput) =>
     request<{ status: string }>('/calendar/event/delete', { method: 'POST', body: JSON.stringify(input) }),
+  pinnedMessages: (chatID: string) => request<{ messages: Message[] }>(`/chats/${id(chatID)}/pinned`),
+  botInfo: (chatID: string) => request<BotInfo>(`/chats/${id(chatID)}/bot`),
+  pressCallback: (chatID: string, messageID: string, data: string) =>
+    request<CallbackAnswer>(`/chats/${id(chatID)}/messages/${id(messageID)}/callback`, { method: 'POST', body: JSON.stringify({ data }) }),
+  openWebApp: (chatID: string, input: WebAppInput) =>
+    request<WebAppLaunch>(`/chats/${id(chatID)}/webapp`, { method: 'POST', body: JSON.stringify(input) }),
+  closeWebApp: (launchID: string) => request<{ status: string }>(`/webapp/${id(launchID)}/close`, { method: 'POST' }),
   connectCalendar: () => request<CalendarSnapshot>('/calendar/connect', { method: 'POST' }),
   calendarSnapshot: () => request<CalendarSnapshot>('/calendar'),
   calendarList: () => request<CalendarInfo[]>('/calendar/calendars'),

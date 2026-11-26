@@ -87,7 +87,7 @@ export function OperationCard({ operation, onCancel, onClose }: {
 
       <div className="op-body">
         <div className="op-head">
-          <strong>{operation.title}</strong>
+          <strong title={operation.title}>{operation.title}</strong>
           {(running || operation.status === 'succeeded') && known && <b className="op-percent">{percent}%</b>}
         </div>
         <p className="op-detail">

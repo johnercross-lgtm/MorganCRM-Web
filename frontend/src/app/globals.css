@@ -7881,9 +7881,9 @@ html[data-theme='light'] .video-note-video {
   width: min(318px, 64vw);
   min-width: 255px;
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr);
+  grid-template-columns: 42px minmax(0, 1fr) 30px;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   padding: 8px 9px 7px;
   margin: -1px -2px 3px;
   border: 1px solid rgba(255, 255, 255, .055);
@@ -7997,6 +7997,10 @@ html[data-theme='light'] .video-note-video {
   letter-spacing: .01em;
 }
 
+.voice-download { display: inline-grid; place-items: center; width: 30px; height: 30px; color: #6b7684; border: 1px solid rgba(128, 138, 150, .38); border-radius: 50%; background: rgba(128, 138, 150, .12); transition: background .15s, color .15s; }
+.voice-download:hover { color: var(--voice-active-strong); background: rgba(111, 158, 246, .18); border-color: var(--voice-active); }
+html:not([data-theme='light']) .voice-download { color: #aeb7c4; }
+
 .voice-message-player.playing .voice-time-row > span:first-child {
   color: var(--voice-active);
 }
@@ -8057,7 +8061,7 @@ html[data-theme='light'] .voice-time-row {
 @media (max-width: 620px) {
   .voice-message-player {
     width: min(300px, 72vw);
-    min-width: 225px;
+    min-width: 240px;
   }
 
   .voice-waveform {

@@ -547,6 +547,8 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
     /// What TDLib reports may be done with this message. `nil` means the
     /// answer has not been asked for yet — never "no".
     var capabilities: TelegramMessageCapabilities? = nil
+    /// Bot buttons: an inline keyboard under the message, or a reply keyboard.
+    var replyMarkup: TelegramReplyMarkup? = nil
 
     init(
         id: Int64,
@@ -569,7 +571,8 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
         forwardInfo: TelegramForwardInfo? = nil,
         serviceEvent: TelegramServiceEvent? = nil,
         editDate: Date? = nil,
-        capabilities: TelegramMessageCapabilities? = nil
+        capabilities: TelegramMessageCapabilities? = nil,
+        replyMarkup: TelegramReplyMarkup? = nil
     ) {
         self.id = id
         self.chatID = chatID
@@ -592,6 +595,7 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
         self.reactions = reactions
         self.editDate = editDate
         self.capabilities = capabilities
+        self.replyMarkup = replyMarkup
     }
 
     var isScheduled: Bool { scheduledSendDate != nil }
@@ -667,7 +671,8 @@ struct TelegramMessage: Identifiable, Equatable, Hashable {
                 senderUserID: senderType == "messageSenderUser" ? sender?.int64(forKey: "user_id") : nil
             ),
             editDate: (object.int(forKey: "edit_date")).flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil },
-            capabilities: TelegramMessageCapabilities.from(object)
+            capabilities: TelegramMessageCapabilities.from(object),
+            replyMarkup: TelegramReplyMarkup.from(object.dictionary(forKey: "reply_markup"))
         )
     }
 

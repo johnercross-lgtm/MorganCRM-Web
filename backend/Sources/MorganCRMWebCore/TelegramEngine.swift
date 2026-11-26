@@ -6,7 +6,7 @@ actor TelegramEngine {
     private var client: TDLibClient?
     private var updateContinuation: AsyncStream<[String: Any]>.Continuation?
     private var updateTask: Task<Void, Never>?
-    private var authorization = AuthorizationDTO(
+    var authorization = AuthorizationDTO(
         state: "needsCredentials", prompt: "Введите Telegram API ID и API hash.", hint: nil,
         error: nil, credentialsConfigured: false, accountName: nil
     )
@@ -1227,6 +1227,12 @@ actor TelegramEngine {
                 message: await messageDTO(message),
                 previousMessageID: oldID.flatMap { $0 != message.id ? String($0) : nil }
             ))
+        case "updateMessageIsPinned":
+            guard let chatID = update.int64(forKey: "chat_id") else { return }
+            await eventHub.publish(ServerEvent(type: "chat.pins", chatID: String(chatID)))
+        case "updateMessageEdited":
+            guard let chatID = update.int64(forKey: "chat_id"), let messageID = update.int64(forKey: "message_id") else { return }
+            await refreshMessage(chatID: chatID, messageID: messageID)
         case "updateMessageContent":
             guard let chatID = update.int64(forKey: "chat_id"), let messageID = update.int64(forKey: "message_id"),
                   let content = update.dictionary(forKey: "new_content") else { return }
@@ -1776,7 +1782,7 @@ actor TelegramEngine {
         await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
     }
 
-    private func requestThrowing(_ request: [String: Any]) async throws -> [String: Any] {
+    func requestThrowing(_ request: [String: Any]) async throws -> [String: Any] {
         let response = await self.request(request)
         if response.string(forKey: "@type") == "error" {
             throw EngineError.tdlib(response.string(forKey: "message") ?? "Ошибка Telegram")
@@ -1812,7 +1818,7 @@ actor TelegramEngine {
         }
     }
 
-    private func request(_ request: [String: Any]) async -> [String: Any] {
+    func request(_ request: [String: Any]) async -> [String: Any] {
         guard let client else { return ["@type": "error", "code": -1, "message": "TDLib ещё не запущена."] }
         return await withCheckedContinuation { continuation in
             guard client.send(request, completion: { response in continuation.resume(returning: response) }) != nil else {
@@ -2374,6 +2380,25 @@ actor TelegramEngine {
         let message = base.withCapabilities(TelegramMessageCapabilities.from(properties))
         upsert(message)
         return await messageDTO(message)
+    }
+
+    /// What is pinned in a chat, newest pin first (the order Telegram shows it in).
+    func pinnedMessages(chatID: Int64) async throws -> PinnedMessagesDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        let response = await request([
+            "@type": "searchChatMessages", "chat_id": chatID, "topic_id": NSNull(), "query": "",
+            "sender_id": NSNull(), "from_message_id": 0, "offset": 0, "limit": 50,
+            "filter": ["@type": "searchMessagesFilterPinned"]
+        ], within: 10)
+        if response.string(forKey: "@type") == "error" {
+            throw EngineError.tdlib(response.string(forKey: "message") ?? "Ошибка Telegram")
+        }
+        var result: [MessageDTO] = []
+        for raw in (response.array(forKey: "messages") ?? []).compactMap({ $0 as? [String: Any] }) {
+            guard let message = TelegramMessage.fromMessageObject(raw), message.isScheduled == false else { continue }
+            result.append(await messageDTO(message))
+        }
+        return PinnedMessagesDTO(messages: result)
     }
 
     func pinMessage(chatID: Int64, messageID: Int64) async throws {
