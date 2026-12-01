@@ -1,0 +1,19 @@
+{
+  "name": "morgancrm-whatsapp",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "WhatsApp Web bridge for Morgan CRM: links as a device by QR code and serves a local-only JSON API.",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "pino": "10.4.0",
+    "qrcode": "1.5.4"
+  }
+}

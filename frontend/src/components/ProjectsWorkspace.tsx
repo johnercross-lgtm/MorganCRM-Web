@@ -1,5 +1,6 @@
 'use client';
 
+import { FolderCreateForm } from './FolderCreateForm';
 import { useMemo, useState } from 'react';
 import {
   ChevronLeft,
@@ -502,21 +503,13 @@ export function ProjectsWorkspace({
           <div className="projects-create-row">
             <FolderPlus size={16} />
 
-            <InlineTextForm
-              placeholder={
-                selectedFolder
-                  ? 'Название новой папки'
-                  : 'Например: В работе'
-              }
-              submitLabel="Создать"
-              onSubmit={async (value) => {
-                await actions.createFolder(
-                  value,
-                  selectedFolder?.id,
-                );
-
-                setCreatingHere(false);
-              }}
+            <FolderCreateForm
+              chats={chats}
+              parentID={selectedFolder?.id}
+              placeholder={selectedFolder ? 'Название новой папки' : 'Например: В работе'}
+              createFolder={actions.createFolder}
+              patchChat={chatActions?.patch}
+              onDone={() => setCreatingHere(false)}
               onCancel={() => setCreatingHere(false)}
             />
           </div>
@@ -997,21 +990,14 @@ export function ProjectsWorkspace({
                   </MenuHeading>
 
                   <div className="project-menu-form">
-                    <InlineTextForm
+                    <FolderCreateForm
+                      chats={chats}
+                      parentID={menuFolder.id}
                       placeholder="Название"
-                      submitLabel="Создать"
-                      onSubmit={async (value) => {
-                        await actions.createFolder(
-                          value,
-                          menuFolder.id,
-                        );
-
-                        menu.close();
-                        setMenuMode('main');
-                      }}
-                      onCancel={() =>
-                        setMenuMode('main')
-                      }
+                      createFolder={actions.createFolder}
+                      patchChat={chatActions?.patch}
+                      onDone={() => { menu.close(); setMenuMode('main'); }}
+                      onCancel={() => setMenuMode('main')}
                     />
                   </div>
                 </>

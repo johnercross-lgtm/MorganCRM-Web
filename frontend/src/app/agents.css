@@ -244,3 +244,16 @@ html[data-theme='light'] .agents-workspace {
   .op-track i { transition: none; }
 }
 @media (max-width: 760px) { .op-card { bottom: 12px; padding: 12px 13px; gap: 11px; } }
+
+.ag-chatpick { flex-basis: 100%; display: grid; gap: 2px; max-height: 240px; overflow-y: auto; padding: 5px; border: 1px solid var(--ag-line); border-radius: 9px; background: var(--ag-bg); }
+.ag-chatpick input { height: 28px; margin-bottom: 3px; }
+.ag-chatpick button { display: grid; gap: 1px; padding: 6px 8px; text-align: left; border: 0; border-radius: 7px; background: transparent; }
+.ag-chatpick button:hover, .ag-chatpick button[aria-selected='true'] { background: var(--ag-hover); }
+.ag-chatpick b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.ag-chatpick small { color: var(--ag-dim); font-size: 10.5px; }
+.ag-new button.is-on { border-color: var(--ag-accent); color: var(--ag-accent); }
+.ag-chatpick-chosen { color: var(--ag-good) !important; }
+.ag-filter { display: flex; gap: 4px; padding: 0 4px 6px; }
+.ag-filter button { padding: 3px 9px; color: var(--ag-dim); border: 1px solid transparent; border-radius: 999px; background: transparent; font-size: 11px; font-weight: 600; cursor: pointer; }
+.ag-filter button:hover { background: var(--ag-hover); }
+.ag-filter button.is-on { color: var(--ag-text); border-color: var(--ag-line); background: var(--ag-card); }

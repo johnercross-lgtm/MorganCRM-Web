@@ -32,6 +32,8 @@ type Props = {
   createNoun: string;
   /** Without it the list only chooses; it never offers to create. */
   onCreate?: (title: string) => Promise<void> | void;
+  /** A ready name to create from, offered as one click (a folder named after the dialog). */
+  suggestion?: string;
   onClose: () => void;
 };
 
@@ -46,7 +48,7 @@ export function matches(item: PickerItem, query: string): boolean {
  * Enter to choose, and a name that does not exist yet becomes a "Создать" row.
  */
 export function CatalogPicker({
-  heading, items, selected, mode, kind, onToggle, noneLabel, onNone, primaryID, onPrimary, createNoun, onCreate, onClose,
+  heading, items, selected, mode, kind, onToggle, noneLabel, onNone, primaryID, onPrimary, createNoun, onCreate, suggestion, onClose,
 }: Props) {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -74,6 +76,20 @@ export function CatalogPicker({
     try {
       await onCreate?.(trimmed.replace(/^#+\s*/, ''));
       setQuery('');
+      if (mode === 'single') onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const suggestionTitle = suggestion?.trim() ?? '';
+  const canSuggest = Boolean(onCreate) && suggestionTitle !== '' && !searching
+    && !items.some((item) => item.title.trim().toLowerCase() === suggestionTitle.toLowerCase());
+  const createSuggestion = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onCreate?.(suggestionTitle);
       if (mode === 'single') onClose();
     } finally {
       setBusy(false);
@@ -117,6 +133,13 @@ export function CatalogPicker({
           onChange={(event) => setQuery(event.target.value)}
         />
       </label>
+
+      {canSuggest && (
+        <button type="button" className="catalog-suggest" disabled={busy} onClick={() => void createSuggestion()}>
+          <Plus size={13} />
+          <span>Создать {createNoun} из диалога: <b>{suggestionTitle}</b></span>
+        </button>
+      )}
 
       <div className="catalog-list" ref={list} role="listbox" aria-multiselectable={mode === 'multi'} aria-label={heading}>
         {noneLabel && !searching && (

@@ -130,3 +130,8 @@ html:not([data-theme='light']) .catalog-foot { border-top-color: #333; color: #9
 @media (prefers-reduced-motion: reduce) {
   .catalog-search, .catalog-star { transition: none; }
 }
+
+.catalog-suggest { display: flex; align-items: center; gap: 7px; width: calc(100% - 12px); margin: 0 6px 6px; padding: 7px 9px; text-align: left; color: inherit; border: 1px dashed rgba(128, 138, 150, .5); border-radius: 9px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.catalog-suggest:hover { background: rgba(128, 138, 150, .14); }
+.catalog-suggest span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catalog-suggest b { font-weight: 650; }

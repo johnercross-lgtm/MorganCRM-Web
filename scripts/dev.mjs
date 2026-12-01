@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
+import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -283,6 +284,7 @@ async function stopFromState() {
   stopProcessGroup(state.controllerPid);
   await wait(750);
   stopProcessGroup(state.frontendPid);
+  stopProcessGroup(state.whatsappPid);
   stopProcessGroup(state.backendPid);
   await ensureExited(state.backendPid, 'Backend');
   clearState();
@@ -341,8 +343,11 @@ async function serve() {
     setTimeout(() => process.exit(exitCode), 1_000).unref();
   };
 
+  // One token per launch, shared by the WhatsApp bridge, the frontend and the Swift server.
+  const whatsappToken = randomBytes(24).toString('hex');
   const backendProcess = spawn(serverBinary, [], {
     cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, MORGANCRM_WA_TOKEN: whatsappToken, MORGANCRM_WA_PORT: '8082' },
   });
   // MORGANCRM_PROD=1: the optimized build (much faster on a phone) instead of the dev server.
   const production = process.env.MORGANCRM_PROD === '1';
@@ -351,13 +356,30 @@ async function serve() {
     const built = spawnSync('npm', ['run', 'build', '--prefix', 'frontend'], { cwd: root, stdio: 'inherit' });
     if (built.status !== 0) throw new Error('Не удалось собрать боевую сборку frontend.');
   }
+  // The WhatsApp bridge (Node, next to the Swift server). The token is made fresh for every
+  // launch and shared only with the frontend process, which is the one that talks to it.
+  const whatsappDirectory = resolve(root, 'whatsapp');
+  let whatsappProcess;
+  if (existsSync(resolve(whatsappDirectory, 'node_modules')) && await portIsAvailable(8082)) {
+    whatsappProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', resolve(whatsappDirectory, 'src', 'server.mjs')], {
+      cwd: whatsappDirectory, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, MORGANCRM_WA_TOKEN: whatsappToken, MORGANCRM_WA_PORT: '8082' },
+    });
+    attachOutput(whatsappProcess, 'WhatsApp');
+    whatsappProcess.on('exit', (code) => { if (!stopping) process.stderr.write(`[WhatsApp] завершился (${code ?? 'unknown'}); остальное продолжает работать.\n`); });
+  } else {
+    process.stdout.write('ℹ️ WhatsApp-мост не запущен: нет whatsapp/node_modules (npm install --ignore-scripts в папке whatsapp) или занят порт 8082.\n');
+  }
   const frontendProcess = spawn('npm', ['run', production ? 'start' : 'dev', '--prefix', 'frontend', '--', '--port', String(frontendPort)], {
     cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, MORGANCRM_WA_TOKEN: whatsappProcess ? whatsappToken : '', MORGANCRM_WA_PORT: '8082' },
   });
   children.push(backendProcess, frontendProcess);
+  if (whatsappProcess) children.push(whatsappProcess);
   attachOutput(backendProcess, 'MorganCRM API');
   attachOutput(frontendProcess, 'MorganCRM Web');
   for (const [index, child] of children.entries()) {
+    if (child === whatsappProcess) continue; // optional: its failure must not take the CRM down
     const label = index === 0 ? 'MorganCRM API' : 'MorganCRM Web';
     child.on('error', (error) => { process.stderr.write(`[${label}] ${error.message}\n`); stop(1); });
     child.on('exit', (code, signal) => {
@@ -374,6 +396,7 @@ async function serve() {
     phase: 'running',
     backendPid: backendProcess.pid,
     frontendPid: frontendProcess.pid,
+    whatsappPid: whatsappProcess?.pid,
     frontendPort,
     startedAt: new Date().toISOString(),
   });

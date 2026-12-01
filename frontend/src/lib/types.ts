@@ -210,6 +210,11 @@ export type CallbackAnswer = { text?: string; showAlert: boolean; url?: string }
 export type WebAppLaunch = { launchID: string; url: string; title: string; botUserID: string; mode: 'compact' | 'fullSize' | 'fullScreen' };
 export type WebAppInput = { source: 'main' | 'menu' | 'button'; url?: string; messageID?: string; theme?: 'light' | 'dark' };
 
+export type SharedKind = 'media' | 'files' | 'music' | 'voice' | 'links' | 'gifs';
+export type SharedPage = { messages: Message[]; nextCursor?: string; total: number };
+export type SharedCounts = { media: number; files: number; music: number; voice: number; links: number; gifs: number; groups?: number };
+export type CommonGroup = { id: string; title: string; avatarFileID?: string };
+
 export type Message = {
   id: string;
   chatID: string;

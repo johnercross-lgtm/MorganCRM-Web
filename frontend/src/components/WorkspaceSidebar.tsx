@@ -1,5 +1,6 @@
 'use client';
 
+import { FolderCreateForm } from './FolderCreateForm';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell, Bookmark, ChevronDown, ChevronRight, CircleSlash, Crosshair,
@@ -159,13 +160,12 @@ export function WorkspaceSidebar(props: Props) {
 
             <div className="tree context-tree">
               {creating?.kind === 'folder' && !creating.parentID && (
-                <InlineTextForm
+                <FolderCreateForm
+                  chats={props.allChats ?? props.chats}
                   placeholder="Название папки"
-                  submitLabel="Создать"
-                  onSubmit={(value) => {
-                    void props.catalogActions.createFolder(value);
-                    setCreating(undefined);
-                  }}
+                  createFolder={props.catalogActions.createFolder}
+                  patchChat={props.chatActions.patch}
+                  onDone={() => setCreating(undefined)}
                   onCancel={() => setCreating(undefined)}
                 />
               )}
@@ -175,6 +175,7 @@ export function WorkspaceSidebar(props: Props) {
                   key={node.folder.id}
                   node={node}
                   lane={lane}
+                  chats={props.allChats ?? props.chats}
                   actions={props.catalogActions}
                   chatActions={props.chatActions}
                   onLane={onLane}
@@ -426,10 +427,11 @@ function LaneButton({ title, icon, active, count, badge, onClick }: {
 }
 
 function FolderRow({
-  node, lane, actions, chatActions, onLane, onToggleExpanded, creatingChildOf, onCreateChild, onCancelCreate,
+  node, lane, chats, actions, chatActions, onLane, onToggleExpanded, creatingChildOf, onCreateChild, onCancelCreate,
 }: {
   node: { folder: CRMFolder; depth: number; hasChildren: boolean; isExpanded: boolean };
   lane: string;
+  chats: Chat[];
   actions: CatalogActions;
   chatActions: ChatActions;
   onLane: (lane: string) => void;
@@ -509,10 +511,13 @@ function FolderRow({
 
       {creatingChildOf === folder.id && (
         <div className="tree-row-editing" style={{ paddingLeft: 8 + (depth + 1) * 13 }}>
-          <InlineTextForm
+          <FolderCreateForm
+            chats={chats}
+            parentID={folder.id}
             placeholder="Название подпапки"
-            submitLabel="Создать"
-            onSubmit={(value) => { void actions.createFolder(value, folder.id); onCancelCreate(); }}
+            createFolder={actions.createFolder}
+            patchChat={chatActions.patch}
+            onDone={onCancelCreate}
             onCancel={onCancelCreate}
           />
         </div>

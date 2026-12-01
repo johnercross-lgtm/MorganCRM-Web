@@ -28,6 +28,9 @@ extension CalendarAgendaDTO: ResponseCodable {}
 extension CalendarEventDTO: ResponseCodable {}
 extension BotInfoDTO: ResponseCodable {}
 extension PinnedMessagesDTO: ResponseCodable {}
+extension SharedPageDTO: ResponseCodable {}
+extension SharedCountsDTO: ResponseCodable {}
+extension CommonGroupsDTO: ResponseCodable {}
 extension CallbackAnswerDTO: ResponseCodable {}
 extension WebAppLaunchDTO: ResponseCodable {}
 extension ProjectAccessDTO: ResponseCodable {}
@@ -60,6 +63,8 @@ public enum WebApplication {
         let meetingLink = MeetingLinkService()
         let systemMonitor = SystemMonitor()
         await telegram.start()
+        let whatsapp = WhatsAppBridge(repository: repository, eventHub: eventHub)
+        await whatsapp.start()
 
         let router = Router(context: MorganRequestContext.self)
         router.get("/health") { _, _ -> HealthDTO in HealthDTO(status: "ok") }
@@ -370,6 +375,21 @@ public enum WebApplication {
             let chatID = try requireChatID(context)
             do { return try await telegram.participants(chatID: chatID) }
             catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/shared") { request, context async throws -> SharedPageDTO in
+            let chatID = try requireChatID(context)
+            guard let kind = queryValue(request, named: "kind") else { throw HTTPError(.badRequest, message: "Укажите тип материалов.") }
+            let cursor = queryValue(request, named: "from").flatMap { Int64($0) }
+            let limit = queryValue(request, named: "limit").flatMap { Int($0) } ?? 30
+            do { return try await telegram.sharedMessages(chatID: chatID, kind: kind, cursor: cursor, limit: limit) } catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/shared/counts") { _, context async throws -> SharedCountsDTO in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.sharedCounts(chatID: chatID) } catch { throw httpError(error) }
+        }
+        router.get("/api/chats/{chatID}/common-groups") { _, context async throws -> CommonGroupsDTO in
+            let chatID = try requireChatID(context)
+            do { return try await telegram.commonGroups(chatID: chatID) } catch { throw httpError(error) }
         }
         router.get("/api/chats/{chatID}/pinned") { _, context async throws -> PinnedMessagesDTO in
             let chatID = try requireChatID(context)

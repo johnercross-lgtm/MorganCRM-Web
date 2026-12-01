@@ -5,11 +5,15 @@ import type { DragEvent } from 'react';
 import {
   ArrowLeft, ChevronRight, Download, ExternalLink, File as FileIcon, FileAudio, FilePlus, FileText, FileVideo, Folder,
   FolderKanban, FolderPlus, Image as ImageIcon, Merge, Pencil, Tag, Plug, Plus, Save, Search, Trash2, Upload, X,
+  ListPlus, MessageSquareText,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { OperationCard, type Operation } from './OperationCard';
 import { renderMarkdown } from '@/lib/markdown';
 import type { Chat } from '@/lib/types';
+import { BulkProjectsDialog } from './BulkProjectsDialog';
+import { createAgentProjectForChat } from '@/lib/project-flow';
+import { agentFolderNameFromChat, searchChats } from '@/lib/project-names';
 import {
   PROJECT_SECTIONS, baseName, folderNameFromTitle, formatSize, joinPath, parentPath, rankChatsForProject, rankProjectsForMerge, sectionOf,
   type AgentBridge, type AgentMergeMode, type AgentMergePreview, type AgentEntry, type AgentFile, type AgentOverview, type AgentProject, type AgentReferences,
@@ -67,6 +71,11 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
   const [results, setResults] = useState<AgentEntry[]>();
   const [creating, setCreating] = useState<Creating>();
   const [newName, setNewName] = useState('');
+  const [createChat, setCreateChat] = useState<Chat>();
+  const [pickingChat, setPickingChat] = useState(false);
+  const [pickQuery, setPickQuery] = useState('');
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [listFilter, setListFilter] = useState<'all' | 'linked' | 'unlinked'>('all');
   const [renaming, setRenaming] = useState<string>();
   const [renameValue, setRenameValue] = useState('');
   const [confirmTrash, setConfirmTrash] = useState<string>();
@@ -209,7 +218,14 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
     if (!name || !creating) return;
     try {
       if (creating === 'project') {
-        const created = await api.agentsCreateProject(name);
+        let created;
+        if (createChat && onLinkChat) {
+          const result = await createAgentProjectForChat(createChat, async (chatID, patch) => { await onLinkChat(chatID, String(patch.agentProject)); }, [], name);
+          created = { name: result.name, path: result.name } as AgentProject;
+        } else {
+          created = await api.agentsCreateProject(name);
+        }
+        setCreateChat(undefined); setPickingChat(false); setPickQuery('');
         await loadOverview();
         setCreating(undefined);
         setNewName('');
@@ -493,7 +509,9 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
 
   // --- pieces -------------------------------------------------------------------
 
-  const projects = overview?.projects.filter((entry) => entry.kind === 'project') ?? [];
+  const allProjects = overview?.projects.filter((entry) => entry.kind === 'project') ?? [];
+  const linkedNames = new Set(chats.map((chat) => chat.agentProject).filter(Boolean) as string[]);
+  const projects = listFilter === 'all' ? allProjects : allProjects.filter((entry) => linkedNames.has(entry.name) === (listFilter === 'linked'));
   const systems = overview?.projects.filter((entry) => entry.kind === 'system') ?? [];
   const crumbs = useMemo(() => {
     if (!project) return [];
@@ -570,7 +588,8 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
       <aside className="ag-list">
         <header className="ag-list-head">
           <div><p className="ag-eyebrow">MORGAN CRM · АГЕНТЫ</p><h1>Проекты</h1></div>
-          <button type="button" className="ag-icon" title="Новый проект" aria-label="Новый проект" onClick={() => { setCreating('project'); setNewName(''); }}><Plus size={16} /></button>
+          <button type="button" className="ag-icon" title="Новый проект" aria-label="Новый проект" onClick={() => { setCreating('project'); setNewName(''); setCreateChat(undefined); setPickingChat(false); }}><Plus size={16} /></button>
+          {onLinkChat && <button type="button" className="ag-icon" title="Папки проектов из диалогов" aria-label="Папки проектов из диалогов" onClick={() => setBulkOpen(true)}><ListPlus size={16} /></button>}
         </header>
         <label className="ag-search"><Search size={13} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Найти файл или папку" aria-label="Поиск" />
           {query && <button type="button" aria-label="Очистить" onClick={() => setQuery('')}><X size={12} /></button>}
@@ -578,14 +597,33 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
         {creating === 'project' && (
           <form className="ag-new" onSubmit={(event) => { event.preventDefault(); void submitCreate(); }}>
             <input autoFocus value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Название проекта" aria-label="Название проекта" />
+            {onLinkChat && chats.length > 0 && <button type="button" className={pickingChat ? 'is-on' : ''} onClick={() => setPickingChat((value) => !value)} title="Взять название из диалога" aria-label="Из диалога"><MessageSquareText size={13} /></button>}
             <button type="submit" disabled={!newName.trim()}>Создать</button>
             <button type="button" onClick={() => setCreating(undefined)} aria-label="Отмена"><X size={13} /></button>
+            {pickingChat && (
+              <div className="ag-chatpick" role="listbox" aria-label="Диалоги">
+                <input value={pickQuery} onChange={(event) => setPickQuery(event.target.value)} placeholder="Найти диалог…" aria-label="Найти диалог" autoFocus />
+                {searchChats(chats.filter((chat) => !chat.isArchived), pickQuery, 7).map((chat) => (
+                  <button type="button" role="option" aria-selected={createChat?.id === chat.id} key={chat.id} onClick={() => { setCreateChat(chat); setNewName(agentFolderNameFromChat(chat)); setPickingChat(false); setPickQuery(''); }}>
+                    <b>{chat.title}</b><small>{chat.agentProject ? `уже привязан: ${chat.agentProject}` : 'без проекта'}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+            {createChat && <small className="ag-chatpick-chosen">Диалог: {createChat.title} — привяжу и заполню бриф из CRM.</small>}
             <small>Создам бриф, мост, документы, базу знаний, артефакты и архив.</small>
           </form>
         )}
         <div className="ag-list-scroll">
           {!overview && !loadError && <p className="ag-muted">Загружаю…</p>}
           {loadError && <p className="ag-muted ag-pad" role="alert">{loadError}</p>}
+          {chats.length > 0 && allProjects.length > 0 && (
+            <div className="ag-filter" role="tablist" aria-label="Фильтр проектов">
+              {([['all', `Все ${allProjects.length}`], ['linked', 'С диалогом'], ['unlinked', `Без диалога ${allProjects.filter((entry) => !linkedNames.has(entry.name)).length}`]] as const).map(([id, label]) => (
+                <button type="button" role="tab" aria-selected={listFilter === id} key={id} className={listFilter === id ? 'is-on' : ''} onClick={() => setListFilter(id)}>{label}</button>
+              ))}
+            </div>
+          )}
           {projects.map(renderProjectRow)}
           {systems.length > 0 && (
             <>
@@ -887,6 +925,15 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
       {operation && <OperationCard operation={operation} onCancel={operation.status === 'running' ? () => void cancelOperation() : undefined} onClose={() => setOperation(undefined)} />}
 
       {(notice || error) && <div className={`ag-toast ${error ? 'bad' : ''}`} role={error ? 'alert' : 'status'}>{error || notice}</div>}
+      {bulkOpen && onLinkChat && (
+        <BulkProjectsDialog
+          chats={chats}
+          existingNames={allProjects.map((entry) => entry.name)}
+          onLink={onLinkChat}
+          onClose={() => setBulkOpen(false)}
+          onDone={() => { void loadOverview(); }}
+        />
+      )}
     </main>
   );
 }

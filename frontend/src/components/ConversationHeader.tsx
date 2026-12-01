@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { AtSign, ChevronLeft, ContactRound, Bookmark, Columns2, ExternalLink, FileDown, Flag, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
+import { AtSign, ChevronLeft, ContactRound, Bookmark, Columns2, ExternalLink, FileDown, Flag, GalleryVerticalEnd, Folder, Hash, Minus, MoreHorizontal, Pin, X } from 'lucide-react';
 import { ChatMenu, type ChatActions } from './ChatMenu';
 import { FloatingPanel, useAnchoredMenu } from './ui/Menu';
 import { ChatAvatar } from './ChatAvatar';
@@ -18,7 +18,7 @@ import type { Chat, ChatDetails, ChatParticipant, CRMCatalog, FocusScheduledMess
  * where it sits in the CRM. Kept to two lines — the full card is the
  * inspector's job, and a header that grows is a header nobody reads.
  */
-export function ConversationHeader({ chat, catalog, details, typing, actions, onMinimize, onClose, onExport, onOpenBeside }: {
+export function ConversationHeader({ chat, catalog, details, typing, actions, onMinimize, onClose, onExport, onOpenBeside, onMaterials }: {
   chat: Chat;
   catalog: CRMCatalog;
   details?: ChatDetails;
@@ -30,6 +30,8 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
   onExport?: () => void;
   /** Lets the user pick a chat to open beside this one. */
   onOpenBeside?: () => void;
+  /** Opens the panel of media, files, music, voice notes, links and shared groups. */
+  onMaterials?: () => void;
 }) {
   const menu = useAnchoredMenu();
   const participantsMenu = useAnchoredMenu();
@@ -252,6 +254,18 @@ export function ConversationHeader({ chat, catalog, details, typing, actions, on
             onClick={onOpenBeside}
           >
             <Columns2 size={16} />
+          </button>
+        )}
+
+        {onMaterials && (
+          <button
+            type="button"
+            className="icon-button conversation-materials-button"
+            aria-label="Медиа, файлы и ссылки чата"
+            title="Медиа, файлы, музыка, голосовые, ссылки"
+            onClick={onMaterials}
+          >
+            <GalleryVerticalEnd size={16} />
           </button>
         )}
 

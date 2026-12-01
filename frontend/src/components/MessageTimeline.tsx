@@ -11,6 +11,7 @@ import {
 import { ChatAvatar } from './ChatAvatar';
 import { BotBar, InlineKeyboard, ReplyKeyboard } from './BotTools';
 import { PinnedBar } from './PinnedBar';
+import { ChatMaterials } from './ChatMaterials';
 import { ConversationHeader } from './ConversationHeader';
 import { DocumentAttachment } from './DocumentAttachment';
 import { MessageText } from './MessageText';
@@ -112,6 +113,8 @@ export function MessageTimeline(props: Props) {
   const [historyErrorDirection, setHistoryErrorDirection] = useState<'older' | 'newer'>('older');
   const [reply, setReply] = useState<Message | undefined>();
   const [bot, setBot] = useState<BotInfo | undefined>();
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  useEffect(() => { setMaterialsOpen(false); }, [chat.id]);
   const [hiddenKeyboardID, setHiddenKeyboardID] = useState<string | undefined>();
   useEffect(() => {
     setBot(undefined);
@@ -834,6 +837,7 @@ export function MessageTimeline(props: Props) {
   return (
     <section
       className="chat-workspace"
+      data-channel={chat.kind === 'whatsapp' ? 'whatsapp' : undefined}
       ref={sectionRef}
       data-forward-target={chatID}
       data-forward-title={chat.title}
@@ -851,9 +855,21 @@ export function MessageTimeline(props: Props) {
         onMinimize={props.onMinimize}
         onExport={() => setExportDraft({ selectedIDs: selectedMessages.map((message) => message.id) })}
         onOpenBeside={props.onOpenBeside}
+        onMaterials={() => setMaterialsOpen((open) => !open)}
       />
 
       <PinnedBar chatID={chatID} onOpen={(messageID) => void openQuoted(messageID)} />
+
+      {materialsOpen && (
+        <ChatMaterials
+          chatID={chatID}
+          title={chat.title}
+          canHaveGroups={chat.kind === 'privateChat'}
+          onClose={() => setMaterialsOpen(false)}
+          onJump={(messageID) => { setMaterialsOpen(false); void openQuoted(messageID); }}
+          onOpenChat={(targetID) => props.chatActions.open(targetID)}
+        />
+      )}
 
       <div className={`timeline-shell ${selecting ? 'selecting' : ''}`}>
         <div
@@ -3025,7 +3041,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
           aria-label="Вложения"
           onChange={(event) => queueFiles(event.target.files)}
         />
-        <button className="composer-action attach-button" onClick={() => fileInput.current?.click()} title="Прикрепить фото или файл" disabled={busy}>
+        <button className={`composer-action attach-button ${chat.kind === 'whatsapp' ? 'wa-hidden' : ''}`} onClick={() => fileInput.current?.click()} title="Прикрепить фото или файл" disabled={busy}>
           <span>+</span>
         </button>
         <button className="composer-action meeting-composer-button" onClick={() => setMeetingOpen(true)} title="Пригласить на встречу" disabled={busy} aria-label="Пригласить на встречу">
@@ -3096,8 +3112,8 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
           <Maximize2 size={16} />
         </button>
         <span className="composer-hint">⌘V — файл · ⇧ Enter — новая строка</span>
-        {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('audio')} title="Записать голосовое" disabled={busy} aria-label="Записать голосовое"><Mic size={16} /></button>}
-        {!text.trim() && <button className="composer-action" onClick={() => setRecorderKind('video')} title="Записать видео" disabled={busy} aria-label="Записать видео"><Video size={16} /></button>}
+        {!text.trim() && chat.kind !== 'whatsapp' && <button className="composer-action" onClick={() => setRecorderKind('audio')} title="Записать голосовое" disabled={busy} aria-label="Записать голосовое"><Mic size={16} /></button>}
+        {!text.trim() && chat.kind !== 'whatsapp' && <button className="composer-action" onClick={() => setRecorderKind('video')} title="Записать видео" disabled={busy} aria-label="Записать видео"><Video size={16} /></button>}
         <button className="send-button" onClick={() => void submit()} disabled={!canSubmit} aria-label="Отправить сообщение" data-expand-submit="Отправить">
           {busy ? <LoaderCircle size={17} className="spin" /> : <Send size={16} />}
         </button>

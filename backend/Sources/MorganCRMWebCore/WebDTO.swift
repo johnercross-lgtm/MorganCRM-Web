@@ -1078,3 +1078,30 @@ struct ReplyMarkupDTO: Codable, Sendable {
 struct PinnedMessagesDTO: Codable, Sendable {
     let messages: [MessageDTO]
 }
+
+struct SharedPageDTO: Codable, Sendable {
+    let messages: [MessageDTO]
+    let nextCursor: String?
+    let total: Int
+}
+
+struct SharedCountsDTO: Codable, Sendable {
+    let media: Int
+    let files: Int
+    let music: Int
+    let voice: Int
+    let links: Int
+    let gifs: Int
+    /// Groups in common; only for a private chat with a person.
+    let groups: Int?
+}
+
+struct CommonGroupDTO: Codable, Sendable {
+    let id: String
+    let title: String
+    let avatarFileID: String?
+}
+
+struct CommonGroupsDTO: Codable, Sendable {
+    let groups: [CommonGroupDTO]
+}

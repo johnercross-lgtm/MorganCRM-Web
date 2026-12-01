@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { createAgentProjectForChat } from '@/lib/project-flow';
+import { agentFolderNameFromChat, crmFolderNameFromChat } from '@/lib/project-names';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import {
   Bookmark, CalendarClock, ChevronDown, ChevronRight, CircleSlash, Copy, Flag, Folder, Hash, ListTodo, Pencil,
@@ -155,6 +157,7 @@ export function CRMInspector({
                       onToggle={(id) => void toggleFolder(id)}
                       onPrimary={(id) => void save({ projectID: id, additionalProjectIDs: folders.map((folder) => folder.id).filter((entry) => entry !== id) })}
                       createNoun="папку"
+                      suggestion={crmFolderNameFromChat(chat)}
                       onCreate={async (title) => {
                         const next = await catalogActions.createFolder(title);
                         const created = next.folders.find((entry) => vocabularyTitle(entry.title) === vocabularyTitle(title));
@@ -363,7 +366,7 @@ export function CRMInspector({
                   />
                 </section>
 
-                <AgentProjectLink value={chat.agentProject ?? ''} onSave={(value) => void save({ agentProject: value })} />
+                <AgentProjectLink value={chat.agentProject ?? ''} chat={chat} folderTitles={folders.map((folder) => folder.title)} onSave={(value) => void save({ agentProject: value })} onCreated={(name) => void save({ agentProject: name })} />
 
                 <ClientResources chatID={chat.id} />
 
@@ -414,19 +417,37 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 /** Which Agents project folder belongs to this client; the list comes from the local-only Agents API. */
-function AgentProjectLink({ value, onSave }: { value: string; onSave: (value: string) => void }) {
+function AgentProjectLink({ value, chat, folderTitles, onSave, onCreated }: {
+  value: string; chat: Chat; folderTitles: string[]; onSave: (value: string) => void; onCreated: (name: string) => void;
+}) {
   const [names, setNames] = useState<string[]>();
-  useEffect(() => {
-    let active = true;
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const load = useCallback(() => {
     api.agentsOverview()
-      .then((overview) => { if (active) setNames(overview.projects.filter((entry) => entry.kind === 'project').map((entry) => entry.name)); })
-      .catch(() => { if (active) setNames(undefined); });
-    return () => { active = false; };
+      .then((overview) => setNames(overview.projects.filter((entry) => entry.kind === 'project').map((entry) => entry.name)))
+      .catch(() => setNames(undefined));
   }, []);
+  useEffect(() => { load(); }, [load]);
   // The Agents folder is only offered in the local window; elsewhere the link is shown, not edited.
   if (!names && !value) return null;
   const options = names ?? [];
   const all = value && !options.includes(value) ? [value, ...options] : options;
+  const suggested = agentFolderNameFromChat(chat);
+
+  const createFromChat = async () => {
+    setBusy(true); setNote('');
+    try {
+      const result = await createAgentProjectForChat(chat, async () => undefined, folderTitles);
+      onCreated(result.name);
+      load();
+      setNote(result.created ? 'Папка проекта создана.' : 'Такая папка уже была — привязал.');
+      window.dispatchEvent(new CustomEvent('morgancrm:agent-project', { detail: { name: result.name } }));
+    } catch (reason) {
+      setNote(reason instanceof Error ? reason.message : 'Не удалось создать папку.');
+    } finally { setBusy(false); }
+  };
+
   return (
     <section className="cc-section">
       <h3 className="cc-heading">Проект агентов</h3>
@@ -439,6 +460,12 @@ function AgentProjectLink({ value, onSave }: { value: string; onSave: (value: st
           <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('morgancrm:agent-project', { detail: { name: value } }))}>Открыть</button>
         )}
       </div>
+      {!value && names && suggested && (
+        <button type="button" className="cc-agent-create" disabled={busy} onClick={() => void createFromChat()} title={`Создать папку «${suggested}» с брифом из CRM`}>
+          {busy ? 'Создаю…' : `＋ Создать папку проекта «${suggested.length > 34 ? `${suggested.slice(0, 33)}…` : suggested}»`}
+        </button>
+      )}
+      {note && <p className="cc-agent-note" role="status">{note}</p>}
     </section>
   );
 }

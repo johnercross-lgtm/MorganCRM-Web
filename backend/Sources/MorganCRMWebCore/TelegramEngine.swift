@@ -133,6 +133,20 @@ actor TelegramEngine {
     }
 
     func chatContext(chatID: Int64) async throws -> ChatContextDTO {
+        // WhatsApp chats live in the CRM only: there is no Telegram chat to ask.
+        if WhatsAppBridge.isWhatsAppChat(chatID) {
+            guard let record = try await repository.chat(telegramID: chatID) else { throw EngineError.chatNotFound }
+            let tasks = try await repository.tasks(telegramID: chatID)
+            return ChatContextDTO(
+                chat: ChatDTO(telegram: nil, crm: record, hasOpenTask: tasks.contains { $0.isCompleted == false }),
+                catalog: try await catalog(),
+                tasks: tasks.map { TaskDTO($0, chatTitle: record.title) },
+                details: ChatDetailsDTO(
+                    chatID: String(chatID), presence: nil, lastSeenAt: nil, memberCount: nil, onlineMemberCount: nil, bio: nil,
+                    isVerified: false, canSendMessages: true, canReactToMessages: false, availableReactions: []
+                )
+            )
+        }
         let telegram = try await getChat(chatID)
         let record = try await repository.syncTelegramChat(telegram)
         let tasks = try await repository.tasks(telegramID: chatID)
@@ -2380,6 +2394,80 @@ actor TelegramEngine {
         let message = base.withCapabilities(TelegramMessageCapabilities.from(properties))
         upsert(message)
         return await messageDTO(message)
+    }
+
+    // MARK: - Общие материалы чата (медиа, файлы, музыка, голосовые, ссылки, группы)
+
+    private static let sharedFilters: [String: String] = [
+        "media": "searchMessagesFilterPhotoAndVideo", "files": "searchMessagesFilterDocument", "music": "searchMessagesFilterAudio",
+        "voice": "searchMessagesFilterVoiceAndVideoNote", "links": "searchMessagesFilterUrl", "gifs": "searchMessagesFilterAnimation"
+    ]
+
+    /// One page of a chat's shared material of one kind, newest first. `cursor` is the id the last page ended on.
+    func sharedMessages(chatID: Int64, kind: String, cursor: Int64?, limit: Int) async throws -> SharedPageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        guard let filter = Self.sharedFilters[kind] else { throw EngineError.invalidInput }
+        let response = await request([
+            "@type": "searchChatMessages", "chat_id": chatID, "topic_id": NSNull(), "query": "",
+            "sender_id": NSNull(), "from_message_id": cursor ?? 0, "offset": 0, "limit": max(1, min(limit, 60)),
+            "filter": ["@type": filter]
+        ], within: 12)
+        if response.string(forKey: "@type") == "error" {
+            throw EngineError.tdlib(response.string(forKey: "message") ?? "Ошибка Telegram")
+        }
+        var result: [MessageDTO] = []
+        for raw in (response.array(forKey: "messages") ?? []).compactMap({ $0 as? [String: Any] }) {
+            guard let message = TelegramMessage.fromMessageObject(raw), message.isScheduled == false else { continue }
+            result.append(await messageDTO(message))
+        }
+        let next = response.int64(forKey: "next_from_message_id") ?? 0
+        return SharedPageDTO(messages: result, nextCursor: next > 0 ? String(next) : nil, total: response.int(forKey: "total_count") ?? result.count)
+    }
+
+    /// How much of each kind the chat holds, for the tab labels.
+    func sharedCounts(chatID: Int64) async throws -> SharedCountsDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        var counts: [String: Int] = [:]
+        try await withThrowingTaskGroup(of: (String, Int).self) { group in
+            for (kind, filter) in Self.sharedFilters {
+                group.addTask {
+                    let response = await self.request([
+                        "@type": "getChatMessageCount", "chat_id": chatID, "topic_id": NSNull(),
+                        "filter": ["@type": filter], "return_local": false
+                    ], within: 8)
+                    return (kind, response.int(forKey: "count") ?? 0)
+                }
+            }
+            for try await (kind, count) in group { counts[kind] = count }
+        }
+        var groups: Int?
+        if let userID = chats[chatID]?.privateUserID {
+            let response = await request(["@type": "getGroupsInCommon", "user_id": userID, "offset_chat_id": 0, "limit": 1], within: 8)
+            if response.string(forKey: "@type") != "error" { groups = response.int(forKey: "total_count") }
+        }
+        return SharedCountsDTO(media: counts["media"] ?? 0, files: counts["files"] ?? 0, music: counts["music"] ?? 0, voice: counts["voice"] ?? 0,
+                               links: counts["links"] ?? 0, gifs: counts["gifs"] ?? 0, groups: groups)
+    }
+
+    /// Groups this person and the signed-in account both belong to.
+    func commonGroups(chatID: Int64) async throws -> CommonGroupsDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        guard let userID = chats[chatID]?.privateUserID else { return CommonGroupsDTO(groups: []) }
+        let response = await request(["@type": "getGroupsInCommon", "user_id": userID, "offset_chat_id": 0, "limit": 100], within: 10)
+        if response.string(forKey: "@type") == "error" {
+            throw EngineError.tdlib(response.string(forKey: "message") ?? "Ошибка Telegram")
+        }
+        let ids = (response.array(forKey: "chat_ids") ?? []).compactMap(Self.int64Value)
+        var groups: [CommonGroupDTO] = []
+        for id in ids {
+            if let known = chats[id] {
+                groups.append(CommonGroupDTO(id: String(id), title: known.title, avatarFileID: known.avatarFileID.map(String.init)))
+            } else {
+                let raw = await request(["@type": "getChat", "chat_id": id], within: 6)
+                if let title = raw.string(forKey: "title") { groups.append(CommonGroupDTO(id: String(id), title: title, avatarFileID: nil)) }
+            }
+        }
+        return CommonGroupsDTO(groups: groups)
     }
 
     /// What is pinned in a chat, newest pin first (the order Telegram shows it in).

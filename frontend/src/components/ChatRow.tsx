@@ -41,7 +41,7 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
 
   return (
     <div
-      className={`chat-row ${active ? 'active' : ''}`}
+      className={`chat-row ${active ? 'active' : ''} ${chat.kind === 'whatsapp' ? 'is-whatsapp' : ''}`}
       role="listitem"
       data-forward-target={chat.id}
       data-forward-title={chat.title}
@@ -61,7 +61,7 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
         />
         <span className="chat-row-copy">
           <span className="chat-row-top">
-            <span className="chat-title">{chat.title}</span>
+            <span className="chat-title">{chat.kind === 'whatsapp' && <i className="channel-badge" title="WhatsApp" aria-label="WhatsApp" />}{chat.title}</span>
             <time>{formatListTime(chat.lastMessageAt)}</time>
           </span>
           <span className="chat-row-bottom">

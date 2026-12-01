@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Archive, Clock3, CircleHelp, Crosshair, Folder, FolderKanban, House, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, PanelRight, Settings, SlidersHorizontal, Sun,
+  Archive, Clock3, CircleHelp, Crosshair, Folder, FolderKanban, House, MessageCircleMore, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, PanelRight, Settings, SlidersHorizontal, Sun,
 } from 'lucide-react';
 import { AuthScreen } from './AuthScreen';
 import { CRMInspector } from './CRMInspector';
@@ -10,6 +10,9 @@ import { FocusDashboard } from './FocusDashboard';
 import { ChatHub } from './ChatHub';
 import { InstagramFormatter } from './InstagramFormatter';
 import { AgentProjects } from './AgentProjects';
+import { WhatsAppWorkspace } from './WhatsAppWorkspace';
+import { toMessage } from '@/lib/whatsapp-channel';
+import type { WhatsAppChat, WhatsAppMessage } from '@/lib/whatsapp';
 import { MessageTimeline } from './MessageTimeline';
 import { ChatOrbs } from './ChatOrbs';
 import { ProjectsWorkspace } from './ProjectsWorkspace';
@@ -73,6 +76,7 @@ export function MorganCRMWorkspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [instagramOpen, setInstagramOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
+  const [whatsappOpen, setWhatsappOpen] = useState(false);
   const [agentFocus, setAgentFocus] = useState<{ name: string; nonce: number }>();
   const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
   const [targetMessageID, setTargetMessageID] = useState<string>();
@@ -397,6 +401,54 @@ export function MorganCRMWorkspace() {
     });
   };
 
+  // WhatsApp: its chats are CRM clients like any other; their live messages come straight from the bridge.
+  useEffect(() => {
+    if (!isReady) return undefined;
+    let source: EventSource | undefined;
+    let timer: number | undefined;
+    let stopped = false;
+    const toISO = (ms: number) => new Date(ms).toISOString();
+    const connect = async () => {
+      try {
+        const response = await fetch('/api/whatsapp/status', { cache: 'no-store' });
+        const status = response.ok ? await response.json() as { phase?: string } : undefined;
+        if (stopped) return;
+        if (!status || status.phase === 'idle') { timer = window.setTimeout(() => void connect(), 20_000); return; }
+        source = new EventSource('/api/whatsapp/events');
+        source.onerror = () => {
+          source?.close(); source = undefined;
+          if (!stopped) timer = window.setTimeout(() => void connect(), 15_000);
+        };
+        source.onmessage = (event) => {
+          let data: { type: string; message?: WhatsAppMessage; chat?: WhatsAppChat; chatID?: string; id?: string };
+          try { data = JSON.parse(event.data); } catch { return; }
+          if (data.type === 'message' && data.message) {
+            store.dispatch({ type: 'live', chatID: data.message.chatID, event: 'created', message: toMessage(data.message) });
+          } else if (data.type === 'deleted' && data.chatID && data.id) {
+            store.dispatch({ type: 'deleted', chatID: data.chatID, messageID: data.id });
+          } else if (data.type === 'chat' && data.chat) {
+            const chat = data.chat;
+            let known = false;
+            const patch = (list: Chat[]) => list.map((item) => {
+              if (item.id !== chat.id) return item;
+              known = true;
+              return { ...item, preview: chat.preview || item.preview, lastMessageAt: chat.lastAt > 0 ? toISO(chat.lastAt) : item.lastMessageAt, unreadCount: chat.unread };
+            });
+            setChats(patch);
+            setAllChats(patch);
+            // A chat that is not in the list yet comes with the next sync of the CRM.
+            window.setTimeout(() => { if (!known) scheduleWorkspaceRefresh(); }, 12_000);
+          }
+        };
+      } catch {
+        if (!stopped) timer = window.setTimeout(() => void connect(), 20_000);
+      }
+    };
+    void connect();
+    return () => { stopped = true; window.clearTimeout(timer); source?.close(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReady]);
+
   const ensureOpen = useCallback((chatID: string, origin = 'open') => {
     const existing = openRequests.current.get(chatID);
     if (existing) return existing;
@@ -424,7 +476,7 @@ export function MorganCRMWorkspace() {
     );
     setCommandMode(undefined);
     setInstagramOpen(false);
-    setAgentsOpen(false);
+    setAgentsOpen(false); setWhatsappOpen(false);
     setSettingsOpen(false);
     setTargetMessageID(messageID);
     setActiveChatID(chatID);
@@ -919,7 +971,7 @@ export function MorganCRMWorkspace() {
   const selectLane = useCallback((next: string) => {
     if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
     setInstagramOpen(false);
-    setAgentsOpen(false);
+    setAgentsOpen(false); setWhatsappOpen(false);
     setSettingsOpen(false);
     setActiveChatID(undefined);
     setTargetMessageID(undefined);
@@ -940,7 +992,7 @@ export function MorganCRMWorkspace() {
   const selectSidebarAspect = useCallback((next: SidebarAspect) => {
     if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
     setInstagramOpen(false);
-    setAgentsOpen(false);
+    setAgentsOpen(false); setWhatsappOpen(false);
     setSettingsOpen(false);
     setActiveChatID(undefined);
     setTargetMessageID(undefined);
@@ -1044,15 +1096,16 @@ export function MorganCRMWorkspace() {
           />
   );
 
-  const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen;
-  const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen;
-  const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen;
+  const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen;
+  const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen;
+  const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen;
 
   // Which single screen a phone shows: the open chat, a full page, or the chat list.
   // Bottom tabs, in bar order; swiping left/right on a tab screen walks this list.
-  const openInstagram = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setAgentsOpen(false); setActiveChatID(undefined); setInstagramOpen(true); };
-  const openAgents = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setActiveChatID(undefined); setAgentsOpen(true); };
-  const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setAgentsOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
+  const openInstagram = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setActiveChatID(undefined); setInstagramOpen(true); };
+  const openAgents = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setWhatsappOpen(false); setActiveChatID(undefined); setAgentsOpen(true); };
+  const openWhatsapp = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setAgentsOpen(false); setActiveChatID(undefined); setWhatsappOpen(true); };
+  const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
   const mobileTabs: (() => void)[] = [
     () => selectSidebarAspect('space'),
     () => selectSidebarAspect('focus'),
@@ -1063,7 +1116,7 @@ export function MorganCRMWorkspace() {
     openInstagram,
     openSettings,
   ];
-  const mobileTabIndex = settingsOpen ? 7 : instagramOpen ? 6 : agentsOpen ? 5
+  const mobileTabIndex = settingsOpen ? 7 : instagramOpen ? 6 : agentsOpen || whatsappOpen ? 5
     : sidebarAspect === 'space' ? 0 : sidebarAspect === 'focus' ? 1 : sidebarAspect === 'chats' ? 2
     : sidebarAspect === 'triage' ? 4 : 3;
   // What a swipe means on this screen; the gesture engine (lib/swipe-nav) reads it live.
@@ -1118,18 +1171,19 @@ export function MorganCRMWorkspace() {
   };
   const onTabCancel = () => { tabDrag.current = undefined; peekTab(-1); };
 
-  const mobileScreen = activeChat ? 'chat' : showFocus || showChatHub || showProjects || settingsOpen || instagramOpen || agentsOpen ? 'main' : 'list';
+  const mobileScreen = activeChat ? 'chat' : showFocus || showChatHub || showProjects || settingsOpen || instagramOpen || agentsOpen || whatsappOpen ? 'main' : 'list';
 
   return (
     <PeopleProvider value={peopleActions}>
-    <div ref={shellRef} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen || agentsOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''} ${agentsOpen ? 'agents-app-workspace' : ''}`}>
+    <div ref={shellRef} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen || agentsOpen || whatsappOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''} ${agentsOpen || whatsappOpen ? 'agents-app-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация" ref={tabBar} onPointerDown={onTabDown} onPointerMove={onTabMove} onPointerUp={onTabUp} onPointerCancel={onTabCancel}>
-        <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !agentsOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
+        <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
         <div className="rail-group">
           <RailButton short="Фокус" title="Фокус" active={sidebarAspect === 'focus'} onClick={() => selectSidebarAspect('focus')}><Crosshair size={19} /></RailButton>
           <RailButton short="Чаты" title="Сообщения" badge={unreadChatCount} active={sidebarAspect === 'chats'} onClick={() => selectLane(isMessageLane(lane) ? lane : 'all')}><MessagesSquare size={19} /></RailButton>
           <RailButton short="Папки" title="Папки и статусы" active={sidebarAspect === 'projects' || sidebarAspect === 'statuses'} onClick={() => selectSidebarAspect('projects')}><Folder size={19} /></RailButton>
           <RailButton short="Разбор" title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
+          <RailButton short="WhatsApp" title="WhatsApp" active={whatsappOpen} onClick={openWhatsapp}><MessageCircleMore size={19} /></RailButton>
           <RailButton short="Агенты" title="Проекты агентов" active={agentsOpen} onClick={openAgents}><FolderKanban size={19} /></RailButton>
           <RailButton short="Insta" title="Instagram Formatter" active={instagramOpen} onClick={openInstagram}><ImagePlus size={19} /></RailButton>
         </div>
@@ -1181,6 +1235,8 @@ export function MorganCRMWorkspace() {
             onReloadCalendar={reloadCalendar}
             onConnectCalendar={connectCalendar}
           />
+        ) : whatsappOpen ? (
+          <WhatsAppWorkspace />
         ) : agentsOpen ? (
           <AgentProjects chats={chats} onOpenChat={(chatID) => openChat(chatID)} onLinkChat={(chatID, name) => chatActions.patch(chatID, { agentProject: name })} focus={agentFocus} />
         ) : instagramOpen ? (
@@ -1398,7 +1454,7 @@ export function MorganCRMWorkspace() {
         </div>
       )}
 
-      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && !agentsOpen && <div className="mobile-card-sheet"><div className="mobile-card-bar"><strong>Карточка клиента</strong><button type="button" onClick={() => setMobileCardOpen(false)}>Готово</button></div><CRMInspector
+      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && <div className="mobile-card-sheet"><div className="mobile-card-bar"><strong>Карточка клиента</strong><button type="button" onClick={() => setMobileCardOpen(false)}>Готово</button></div><CRMInspector
         context={activeContext}
         actions={chatActions}
         catalogActions={catalogActions}

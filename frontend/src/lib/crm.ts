@@ -93,7 +93,7 @@ export const VISIBILITY_TITLES: Record<string, string> = {
 
 export const CHAT_KIND_TITLES: Record<string, string> = {
   privateChat: 'Личный чат', bot: 'Бот', basicGroup: 'Группа', supergroup: 'Супергруппа',
-  channel: 'Канал', service: 'Служебный', unknown: 'Telegram',
+  channel: 'Канал', service: 'Служебный', unknown: 'Telegram', whatsapp: 'WhatsApp',
 };
 
 export const COLOR_TOKENS: ColorToken[] = [

@@ -2,8 +2,9 @@ import type {
   Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask, CRMTaskInput,
   SystemSnapshot, ReactionOption,
     FocusData, FocusScheduledMessage, CalendarInfo, CalendarAgenda, CalendarSnapshot, CalendarEvent, CalendarEventInput,
-    BotInfo, CallbackAnswer, WebAppInput, WebAppLaunch, Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
+    BotInfo, CommonGroup, SharedCounts, SharedKind, SharedPage, CallbackAnswer, WebAppInput, WebAppLaunch, Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
 } from './types';
+import { withWhatsApp } from './whatsapp-channel';
 import type { AgentBridge, AgentEntry, AgentFile, AgentOverview, AgentProject, AgentJob, AgentMergePreview, AgentReferences, AgentRename } from './agents';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -26,7 +27,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const id = (value: string) => encodeURIComponent(value);
 
-export const api = {
+const telegramApi = {
   // Project shell over ~/AI_Workspace/Agents (served to the local window only).
   agentsOverview: () => request<AgentOverview>('/agents/overview'),
   agentsList: (path: string) => request<AgentEntry[]>(`/agents/list?p=${id(path)}`),
@@ -275,6 +276,10 @@ export const api = {
     request<CalendarEvent>('/calendar/event/update', { method: 'POST', body: JSON.stringify(input) }),
   deleteCalendarEvent: (input: CalendarEventInput) =>
     request<{ status: string }>('/calendar/event/delete', { method: 'POST', body: JSON.stringify(input) }),
+  sharedMessages: (chatID: string, kind: SharedKind, cursor?: string) =>
+    request<SharedPage>(`/chats/${id(chatID)}/shared?kind=${kind}&limit=30${cursor ? `&from=${id(cursor)}` : ''}`),
+  sharedCounts: (chatID: string) => request<SharedCounts>(`/chats/${id(chatID)}/shared/counts`),
+  commonGroups: (chatID: string) => request<{ groups: CommonGroup[] }>(`/chats/${id(chatID)}/common-groups`),
   pinnedMessages: (chatID: string) => request<{ messages: Message[] }>(`/chats/${id(chatID)}/pinned`),
   botInfo: (chatID: string) => request<BotInfo>(`/chats/${id(chatID)}/bot`),
   pressCallback: (chatID: string, messageID: string, data: string) =>
@@ -394,3 +399,6 @@ export function subscribeToEvents(onEvent: (event: ServerEvent) => void, onRecon
     stream?.close();
   };
 }
+
+/** Calls about WhatsApp chats go to the WhatsApp bridge; the rest is Telegram, as before. */
+export const api = withWhatsApp(telegramApi);

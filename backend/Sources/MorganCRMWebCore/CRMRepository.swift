@@ -127,6 +127,41 @@ actor CRMRepository {
         return record
     }
 
+    /// A chat that does not come from Telegram (WhatsApp): one row per chat, keyed by a number
+    /// in a range Telegram never uses. New ones join the working list with no status, or
+    /// «требует действия» when something waits unread. Everything the user sets stays.
+    @discardableResult
+    func upsertExternalChat(
+        id: Int64, title: String, preview: String, lastMessageAt: Date?, unreadCount: Int, kind: String
+    ) throws -> (record: CRMChatRecord, changed: Bool) {
+        let existing = try self.chat(telegramID: id)
+        if existing == nil {
+            try execute("""
+                INSERT INTO crm_chats (
+                    telegram_id, title, preview, last_message_at, unread_count, kind,
+                    visibility, visibility_source, status_id, priority, note_text, next_action,
+                    tag_ids, label_ids, is_focus_pinned, is_note_focus_pinned
+                ) VALUES (?, ?, ?, ?, ?, ?, 'included', 'automatic', ?, 'none', '', '', '[]', '[]', 0, 0)
+                """, values: [
+                    .text(String(id)), .text(title), .text(preview), .real(lastMessageAt?.timeIntervalSince1970),
+                    .integer(Int64(unreadCount)), .text(kind), .text(unreadCount > 0 ? CRMStatusSeed.needsAction : CRMStatusSeed.none)
+                ])
+        } else {
+            try execute("""
+                UPDATE crm_chats SET title = ?, preview = CASE WHEN ? = '' THEN preview ELSE ? END,
+                    last_message_at = COALESCE(?, last_message_at), unread_count = ?, kind = ?
+                WHERE telegram_id = ?
+                """, values: [
+                    .text(title), .text(preview), .text(preview), .real(lastMessageAt?.timeIntervalSince1970),
+                    .integer(Int64(unreadCount)), .text(kind), .text(String(id))
+                ])
+        }
+        guard let record = try self.chat(telegramID: id) else { throw RepositoryError.recordMissing }
+        let changed = existing == nil || existing?.title != record.title || existing?.preview != record.preview
+            || existing?.lastMessageAt != record.lastMessageAt || existing?.unreadCount != record.unreadCount
+        return (record, changed)
+    }
+
     /// A project folder was renamed: every client that pointed at the old name follows it.
     func renameAgentProject(from: String, to: String) throws {
         try execute("UPDATE crm_chats SET agent_project = ? WHERE agent_project = ?", values: [.text(to), .text(from)])
