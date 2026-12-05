@@ -2,8 +2,12 @@
   "name": "morgancrm-web",
   "private": true,
   "scripts": {
+    "setup": "npm install --prefix frontend && npm install --prefix whatsapp --ignore-scripts",
+    "doctor": "node scripts/doctor.mjs",
+    "launch": "node scripts/dev.mjs --launch",
+    "stop": "node scripts/dev.mjs --stop",
     "dev": "node scripts/dev.mjs",
     "build": "npm run build --prefix frontend",
-    "test": "npm run test --prefix frontend"
+    "test": "npm run test --prefix frontend && npm run test --prefix azeroth"
   }
 }

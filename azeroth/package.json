@@ -1,0 +1,9 @@
+{
+  "name": "morgancrm-azeroth",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Azeroth Capital for Morgan CRM: WoW Forever market collector, deterministic analytics and a local-only JSON API. No dependencies.",
+  "scripts": { "start": "node src/server.mjs", "test": "node --test test/*.test.mjs" },
+  "engines": { "node": ">=22.5" }
+}

@@ -175,7 +175,14 @@ function binaryHasValidSignature(binary) {
 }
 
 function signBackend(binary) {
-  const signing = findSigningIdentity();
+  let signing;
+  try {
+    signing = findSigningIdentity();
+  } catch {
+    // No Apple Development certificate (a fresh Mac): an ad-hoc signature still runs the server,
+    // but macOS may ask for Keychain access again after each rebuild.
+    signing = { identity: '-', label: 'ad hoc (нет сертификата Apple Development; Keychain может спрашивать пароль)' };
+  }
   process.stdout.write(`🔐 Signing backend: ${signing.label}\n`);
   runSync('codesign', ['--force', '--sign', signing.identity, '--identifier', 'com.morgancrm.web.server', '--timestamp=none', binary]);
   runSync('codesign', ['--verify', '--verbose=2', binary]);
@@ -285,6 +292,7 @@ async function stopFromState() {
   await wait(750);
   stopProcessGroup(state.frontendPid);
   stopProcessGroup(state.whatsappPid);
+  stopProcessGroup(state.azerothPid);
   stopProcessGroup(state.backendPid);
   await ensureExited(state.backendPid, 'Backend');
   clearState();
@@ -370,16 +378,34 @@ async function serve() {
   } else {
     process.stdout.write('ℹ️ WhatsApp-мост не запущен: нет whatsapp/node_modules (npm install --ignore-scripts в папке whatsapp) или занят порт 8082.\n');
   }
+  // Azeroth Capital (Node, no dependencies): market analytics with its own database. Optional like WhatsApp:
+  // its failure must not take the CRM down. The data lives on KINGSTON when that volume is mounted.
+  const azerothToken = randomBytes(24).toString('hex');
+  const azerothDirectory = resolve(root, 'azeroth');
+  const azerothData = process.env.MORGANCRM_AZEROTH_DATA
+    ?? (existsSync('/Volumes/KINGSTON/AI_Workspace/AzerothCapital') ? '/Volumes/KINGSTON/AI_Workspace/AzerothCapital/data' : '');
+  let azerothProcess;
+  if (existsSync(resolve(azerothDirectory, 'src', 'server.mjs')) && await portIsAvailable(8083)) {
+    azerothProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', resolve(azerothDirectory, 'src', 'server.mjs')], {
+      cwd: azerothDirectory, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, MORGANCRM_AZEROTH_TOKEN: azerothToken, MORGANCRM_AZEROTH_PORT: '8083', ...(azerothData ? { MORGANCRM_AZEROTH_DATA: azerothData } : {}) },
+    });
+    attachOutput(azerothProcess, 'Azeroth');
+    azerothProcess.on('exit', (code) => { if (!stopping) process.stderr.write(`[Azeroth] завершился (${code ?? 'unknown'}); остальное продолжает работать.\n`); });
+  } else {
+    process.stdout.write('ℹ️ Azeroth Capital не запущен: нет azeroth/src/server.mjs или занят порт 8083.\n');
+  }
   const frontendProcess = spawn('npm', ['run', production ? 'start' : 'dev', '--prefix', 'frontend', '--', '--port', String(frontendPort)], {
     cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, MORGANCRM_WA_TOKEN: whatsappProcess ? whatsappToken : '', MORGANCRM_WA_PORT: '8082' },
+    env: { ...process.env, MORGANCRM_WA_TOKEN: whatsappProcess ? whatsappToken : '', MORGANCRM_WA_PORT: '8082', MORGANCRM_AZEROTH_TOKEN: azerothProcess ? azerothToken : '', MORGANCRM_AZEROTH_PORT: '8083' },
   });
   children.push(backendProcess, frontendProcess);
   if (whatsappProcess) children.push(whatsappProcess);
+  if (azerothProcess) children.push(azerothProcess);
   attachOutput(backendProcess, 'MorganCRM API');
   attachOutput(frontendProcess, 'MorganCRM Web');
   for (const [index, child] of children.entries()) {
-    if (child === whatsappProcess) continue; // optional: its failure must not take the CRM down
+    if (child === whatsappProcess || child === azerothProcess) continue; // optional: its failure must not take the CRM down
     const label = index === 0 ? 'MorganCRM API' : 'MorganCRM Web';
     child.on('error', (error) => { process.stderr.write(`[${label}] ${error.message}\n`); stop(1); });
     child.on('exit', (code, signal) => {
@@ -397,6 +423,7 @@ async function serve() {
     backendPid: backendProcess.pid,
     frontendPid: frontendProcess.pid,
     whatsappPid: whatsappProcess?.pid,
+    azerothPid: azerothProcess?.pid,
     frontendPort,
     startedAt: new Date().toISOString(),
   });
