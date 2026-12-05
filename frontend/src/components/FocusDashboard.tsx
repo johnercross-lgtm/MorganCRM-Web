@@ -60,7 +60,6 @@ export function FocusDashboard({
     try {
       const url = new URL(primaryMeetURL.trim());
       if (url.protocol !== 'https:' || url.hostname !== 'meet.google.com') return '';
-      url.searchParams.set('authuser', 'Yevhen.tamara@gmail.com');
       return url.href;
     } catch {
       return '';

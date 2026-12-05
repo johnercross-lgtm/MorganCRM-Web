@@ -1,50 +1,37 @@
-# MorganCRM Web
+# Morgan CRM Web
 
-Отдельный локальный web-клиент MorganCRM. Native приложение остаётся самостоятельным и использует собственные SwiftData и TDLib-хранилища.
+Локальный CRM-клиент для работы с клиентами в Telegram (и WhatsApp): список диалогов, статусы, папки, задачи, доступы, «Фокус», календарь macOS, проекты агентов. Работает на вашем Mac и ничего не отправляет на чужие серверы.
+
+> **Хотите развернуть у себя вместе с Claude Code?** Откройте Claude Code в этой папке и напишите:
+> «Прочитай `docs/DEPLOY_WITH_CLAUDE.md` и разверни Morgan CRM на этом Mac». В файле всё расписано пошагово.
 
 ## Требования
 
-- macOS на Apple silicon — подключённый TDLib binary собран для `arm64`;
-- Swift 6.0+;
-- Node.js 20.9+ и npm;
-- Telegram API ID и API hash из [my.telegram.org](https://my.telegram.org).
+- Mac на Apple silicon (вложенный TDLib собран для `arm64`), macOS 14+;
+- Xcode (Swift 6+); [Node.js](https://nodejs.org) 22.5+ и npm;
+- Telegram API ID и API hash с [my.telegram.org](https://my.telegram.org) (бесплатно, на свой аккаунт).
 
 ## Запуск
 
 ```sh
-cd /Users/eugentamara/Developer/MorganCRM-Web
-npm install --prefix frontend
-npm run dev
+npm run doctor   # проверит, что всё нужное есть
+npm run setup    # один раз: зависимости frontend и WhatsApp-моста
+npm run launch   # соберёт backend (первый раз 5–15 минут) и откроет http://localhost:3000
+npm run stop     # остановить
 ```
 
-Откройте `http://localhost:3000`. Backend доступен только на `127.0.0.1:8081`; при первом запуске введите Telegram API ID/hash, затем пройдите авторизацию Telegram. Секреты сохраняются в macOS Keychain backend-процессом.
+При первом входе приложение попросит Telegram API ID/hash и номер телефона, затем код из Telegram. Секреты сохраняются в связке ключей macOS (Keychain).
 
-### Google Calendar для «Фокуса»
+## Что где лежит
 
-План дня читает события из подключённого Google Account через OAuth 2.0. Он показывает primary, MyChatBot и остальные доступные календари; можно выбрать один либо объединённый режим «Все календари». Создайте в Google Cloud OAuth client типа **Web application**, включите Google Calendar API и добавьте redirect URI `http://127.0.0.1:8081/api/calendar/google/callback`. Перед запуском backend задайте:
+- `frontend/` — Next.js (React 19), интерфейс;
+- `backend/` — Swift/Hummingbird: Telegram (TDLib), CRM на SQLite, календарь macOS (EventKit), проекты агентов;
+- `whatsapp/` — необязательный мост WhatsApp (Node, Baileys): подключение по QR-коду, неофициально, возможна блокировка номера;
+- `scripts/dev.mjs` — launcher (`launch` / `stop` / `status`), `scripts/doctor.mjs` — проверка окружения;
+- `ARCHITECTURE.md`, `NATIVE_TO_WEB_MAP.md` — устройство и границы процессов.
 
-```sh
-export MORGANCRM_GOOGLE_CLIENT_ID="…"
-export MORGANCRM_GOOGLE_CLIENT_SECRET="…"
-export MORGANCRM_GOOGLE_REDIRECT_URI="http://127.0.0.1:8081/api/calendar/google/callback"
-```
+Данные приложения: `~/Library/Application Support/MorganCRMWeb` (Telegram и CRM), `~/Library/Application Support/MorganCRM/WhatsApp` (WhatsApp). Репозиторий их не содержит.
 
-После этого в Фокусе появится кнопка «Подключить». Day agenda работает в timezone `Europe/Kyiv`, разворачивает recurring events, включает all-day события, Meet, место и описание. Доступ только на чтение; refresh token хранится в macOS Keychain, а не в репозитории или CRM SQLite.
+## Безопасность
 
-Web использует отдельные каталоги:
-
-- Telegram: `~/Library/Application Support/MorganCRMWeb/Telegram`
-- CRM SQLite: `~/Library/Application Support/MorganCRMWeb/CRM.sqlite`
-
-Они не читают, не мигрируют и не изменяют native store или TDLib session. Первое подключение требует отдельного входа Telegram.
-
-## Состояние
-
-Это рабочая основа с реальным TDLib backend, API/WebSocket и изолированной CRM базой. Сверяйте раздел «Известные ограничения» в `ARCHITECTURE.md`: функции, которые ещё не прошли реальную проверку на Telegram аккаунте и браузере, там явно отмечены.
-
-## Структура
-
-- `frontend/` — Next.js App Router, TypeScript, virtualized chat UI.
-- `backend/` — Swift/Hummingbird API, отдельный TDLib-клиент и SQLite CRM.
-- `ARCHITECTURE.md` — границы процессов, данных и безопасности.
-- `NATIVE_TO_WEB_MAP.md` — карта native компонентов и решений по переносу.
+У приложения нет входа по паролю. Backend слушает только `127.0.0.1`, а разделы с доступами клиентов, «Агенты», WhatsApp и мини-приложения ботов открываются только из локального окна. Не выставляйте порт 3000 в интернет.
