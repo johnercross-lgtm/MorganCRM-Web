@@ -64,6 +64,8 @@ export const KEYCHAIN = Object.freeze({ service: 'com.morgancrm.web', refreshAcc
  * and meeting saves are deliberately absent: there is no code path to them.
  */
 export const WRITE_FUNCTIONS = Object.freeze(['task-create', 'task-update']);
+/** The only project columns the service may change, through a plain PostgREST PATCH (what the web app itself does), never project-save. */
+export const PROJECT_PATCH_COLUMNS = Object.freeze(['status', 'warmth', 'manager_id', 'integrator_id']);
 export const PATCH_FIELDS = Object.freeze(['title', 'description', 'status', 'priority', 'deadline', 'responsible']);
 export const WRITE_PLAN_TTL_MS = 10 * 60_000;
 

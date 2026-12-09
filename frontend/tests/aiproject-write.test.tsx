@@ -133,3 +133,43 @@ describe('write controls in the project card', () => {
     await waitFor(() => expect(calls.find((c) => c.url.endsWith('/write/enable'))?.body).toEqual({ enabled: true }));
   });
 });
+
+describe('drag and drop in the kanban', () => {
+  const dt = () => { const data: Record<string, string> = {}; return { setData: (k: string, v: string) => { data[k] = v; }, getData: (k: string) => data[k], effectAllowed: '' }; };
+
+  it('dropping a card on another column sends one quick move with only the new status', async () => {
+    const calls = mockService({ '/status': status(true), '/projects/p1': detail(true), '/write/quick': { planId: 'q', ok: true, outcome: 'updated', verified: true, message: 'ok' } });
+    const changed = vi.fn();
+    render(<ProjectDetail projectID="p1" folders={[]} chats={[]} version={0} onOpenChat={() => {}} onChanged={changed} />);
+    const card = (await screen.findByText('Задача')).closest('article') as HTMLElement;
+    await screen.findByRole('button', { name: /Новая задача/ });
+    const target = screen.getByText('Готово').closest('section') as HTMLElement;
+    const transfer = dt();
+    fireEvent.dragStart(card, { dataTransfer: transfer });
+    fireEvent.dragOver(target, { dataTransfer: transfer });
+    fireEvent.drop(target, { dataTransfer: transfer });
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith('/write/quick'))?.body).toEqual({ kind: 'task', projectId: 'p1', taskId: 't_1', patch: { status: 'done' } }));
+    await waitFor(() => expect(changed).toHaveBeenCalled());
+  });
+
+  it('a refused move is rolled back and explained', async () => {
+    mockService({ '/status': status(true), '/projects/p1': detail(true), '/write/quick': { planId: 'q', ok: false, outcome: 'conflict', message: 'Задачу уже изменили в AI Project.' } });
+    render(<ProjectDetail projectID="p1" folders={[]} chats={[]} version={0} onOpenChat={() => {}} onChanged={() => {}} />);
+    const card = (await screen.findByText('Задача')).closest('article') as HTMLElement;
+    await screen.findByRole('button', { name: /Новая задача/ });
+    const todo = screen.getByText('К выполнению').closest('section') as HTMLElement;
+    const done = screen.getByText('Готово').closest('section') as HTMLElement;
+    const transfer = dt();
+    fireEvent.dragStart(card, { dataTransfer: transfer });
+    fireEvent.drop(done, { dataTransfer: transfer });
+    expect(await screen.findByText('Задачу уже изменили в AI Project.')).toBeTruthy();
+    await waitFor(() => expect(todo.contains(screen.getByText('Задача'))).toBe(true));
+  });
+
+  it('read-only mode and other people\'s projects have no draggable cards', async () => {
+    mockService({ '/status': status(false), '/projects/p1': detail(true) });
+    render(<ProjectDetail projectID="p1" folders={[]} chats={[]} version={0} onOpenChat={() => {}} onChanged={() => {}} />);
+    const card = (await screen.findByText('Задача')).closest('article') as HTMLElement;
+    expect(card.getAttribute('draggable')).toBe('false');
+  });
+});

@@ -51,7 +51,8 @@ export function createApp({ fetchImpl = fetch, secrets, dataDir = null, endpoint
 
     // Writes: off until the user turns them on; every change is a plan that a person confirms (see write.mjs).
     ['POST', /^\/write\/enable$/, (_, __, body) => { settings.setWritesEnabled(body.enabled === true); return ops.status(); }],
-    ['POST', /^\/write\/plan$/, (_, __, body) => (body.action === 'create_task' ? writer.planCreate(body) : body.action === 'update_task' ? writer.planUpdate(body) : Promise.reject(new HttpError(400, 'Неизвестное действие.')))],
+    ['POST', /^\/write\/plan$/, (_, __, body) => (body.action === 'create_task' ? writer.planCreate(body) : body.action === 'update_task' ? writer.planUpdate(body) : body.action === 'update_project' ? writer.planProject(body) : Promise.reject(new HttpError(400, 'Неизвестное действие.')))],
+    ['POST', /^\/write\/quick$/, (_, __, body) => writer.quick(body)],
     ['POST', /^\/write\/confirm$/, (_, __, body) => writer.confirm(text(body.planId, 'planId', 100))],
     ['POST', /^\/write\/cancel$/, (_, __, body) => writer.cancel(body.planId)],
 

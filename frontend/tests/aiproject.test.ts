@@ -3,7 +3,7 @@ import { daysUntil, deadlineLabel, filterProjects, formatAge, sortProjects, stat
 
 function project(partial: Partial<ApProject> & { id: string }): ApProject {
   return {
-    name: `Проект ${partial.id}`, company: '', description: '', status: 'В роботі', warmth: '', integrator: null, manager: null, startDate: null, endDate: null,
+    name: `Проект ${partial.id}`, company: '', description: '', status: 'В роботі', warmth: '', integrator: null, manager: null, integratorId: null, managerId: null, startDate: null, endDate: null,
     createdAt: null, updatedAt: null, mine: true, mineReasons: ['integrator'], tasks: { open: 0, overdue: 0, done: 0, total: 0 }, nextDeadline: null,
     oldestOverdue: null, responsibles: [], lastActivity: null, idleDays: 0, sameNameCount: 1, links: [], url: `https://ai-project.app/projects/${partial.id}`,
     kanbanColumns: [], ...partial,

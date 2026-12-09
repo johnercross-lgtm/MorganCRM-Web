@@ -130,6 +130,7 @@ export function createOps({ client, session, links, settings, endpoints, now = (
       if (participants.some((x) => myIds.has(x?.id))) reasons.push('participant');
       return {
         id: p.id, name: p.name ?? '', company: p.company ?? '', description: clip(p.description, 600), status: p.status ?? '', warmth: p.warmth ?? '',
+        integratorId: p.integrator_id ?? null, managerId: p.manager_id ?? null,
         integrator: people.get(p.integrator_id)?.name || null, manager: people.get(p.manager_id)?.name || null,
         startDate: dateOnly(p.start_date), endDate: dateOnly(p.end_date), createdAt: p.created_at ?? null, updatedAt: p.updated_at ?? null,
         mine: reasons.length > 0, mineReasons: reasons,
@@ -184,6 +185,8 @@ export function createOps({ client, session, links, settings, endpoints, now = (
       for (const t of d.tasks) if (t.open && t.responsible) labels.set(t.responsible, (labels.get(t.responsible) ?? 0) + 1);
       const me = d.me.name.trim().toLowerCase();
       return {
+        people: [...new Map(snap.raw.profiles.map((p) => [p.legacy_id ?? p.id, { id: p.legacy_id ?? p.id, name: p.name ?? '', role: p.role ?? '' }])).values()].filter((p) => p.id && p.name).sort((a, b) => a.name.localeCompare(b.name)),
+        warmths: [...new Set(d.projects.map((p) => p.warmth).filter(Boolean))].sort(),
         ...freshness(snap), deletionsKnown: snap.raw.deletionsKnown, hiddenDeleted: snap.raw.hiddenDeleted, today: d.today, me: { name: d.me.name, role: d.me.role },
         projects: d.projects, statuses,
         responsibles: [...labels.entries()].sort((a, b) => b[1] - a[1]).map(([label, open]) => ({ label, open, likelyMe: me.length >= 3 && label.toLowerCase().includes(me) })),

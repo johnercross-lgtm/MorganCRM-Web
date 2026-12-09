@@ -184,3 +184,103 @@ test('no secret reaches the logs or the audit file during writes', async (t) => 
   const all = JSON.stringify(s.logs) + (existsSync(join(s.dataDir, 'audit.jsonl')) ? readFileSync(join(s.dataDir, 'audit.jsonl'), 'utf8') : '');
   for (const secret of [DEMO_USER.password, 'refresh-', 'fake-signature', 'SECRET-']) assert.ok(!all.includes(secret), secret);
 });
+
+// ------------------------------------------------------------------------------------------------ quick moves and project fields
+const patches = (s) => s.mock.state.requests.filter((r) => r.method === 'PATCH');
+const clinic = (s) => s.mock.state.seed.projects_v2.find((p) => p.id === 'p_clinic');
+
+test('quick move: dragging a task to another column is one request with a verified result and an audit entry', async (t) => {
+  const s = await setup(); t.after(s.close);
+  const result = await s.call('POST', '/write/quick', { kind: 'task', projectId: 'p_clinic', taskId: 't_2', patch: { status: 'done' } });
+  assert.equal(result.outcome, 'updated'); assert.equal(result.verified, true);
+  assert.equal(s.writes().length, 1);
+  assert.deepEqual(Object.keys(JSON.parse(s.writes()[0].body).patch), ['status']);
+  assert.equal(row(s, 't_2').done, true);
+  assert.match(readFileSync(join(s.dataDir, 'audit.jsonl'), 'utf8'), /update_task/);
+});
+
+test('quick move is only for a task status or a project status/warmth; anything else needs a reviewed plan', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await rejects(s.call('POST', '/write/quick', { kind: 'task', projectId: 'p_clinic', taskId: 't_2', patch: { status: 'done', title: 'x' } }), 400);
+  await rejects(s.call('POST', '/write/quick', { kind: 'task', projectId: 'p_clinic', taskId: 't_2', patch: { deadline: '2030-01-01' } }), 400);
+  await rejects(s.call('POST', '/write/quick', { kind: 'project', projectId: 'p_clinic', patch: { managerId: 'u_other' } }), 400);
+  assert.equal(s.writes().length + patches(s).length, 0);
+});
+
+test('quick move on a task changed meanwhile is a conflict, not an overwrite', async (t) => {
+  const s = await setup(); t.after(s.close);
+  const plan = await s.call('POST', '/write/plan', { action: 'update_task', projectId: 'p_clinic', taskId: 't_2', patch: { status: 'done' } });
+  row(s, 't_2').updated_at = new Date(Date.now() + 9000).toISOString();
+  assert.equal((await s.call('POST', '/write/confirm', { planId: plan.planId })).outcome, 'conflict');
+  assert.equal(s.writes().length, 0);
+});
+
+test('a deleted (tombstoned) task cannot be edited', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await rejects(s.call('POST', '/write/quick', { kind: 'task', projectId: 'p_clinic', taskId: 't_98', patch: { status: 'done' } }), 404, 'task-missing');
+});
+
+test('project status and warmth: partial PATCH with the version the person saw, verified', async (t) => {
+  const s = await setup(); t.after(s.close);
+  const before = clinic(s);
+  const base = before.updated_at; const warmthBefore = before.warmth; const tokenBefore = before.tg_token;
+  const result = await s.call('POST', '/write/quick', { kind: 'project', projectId: 'p_clinic', patch: { status: 'На паузі', warmth: '🔵 Холодний' } });
+  assert.equal(result.outcome, 'updated'); assert.equal(result.verified, true);
+  const [req] = patches(s);
+  assert.match(req.search, /id=eq\.p_clinic/); assert.ok(decodeURIComponent(req.search).includes(`updated_at=eq.${base}`));
+  assert.deepEqual(Object.keys(JSON.parse(req.body)).sort(), ['status', 'updated_at', 'warmth']);
+  assert.equal(clinic(s).status, 'На паузі'); assert.notEqual(clinic(s).warmth, warmthBefore);
+  assert.equal(clinic(s).tg_token, tokenBefore, 'columns that were not named are untouched');
+});
+
+test('project status must be a status AI Project already uses; unknown values are refused', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await rejects(s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_clinic', patch: { status: 'Придуманный' } }), 400);
+  await rejects(s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_clinic', patch: { warmth: '💥' } }), 400);
+  await rejects(s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_clinic', patch: { managerId: 'nobody' } }), 400);
+  await rejects(s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_other', patch: { status: 'На паузі' } }), 403, 'not-mine');
+  assert.equal(patches(s).length, 0);
+});
+
+test('manager and integrator changes always show a review, warn about losing access, and are confirmed by a person', async (t) => {
+  const s = await setup(); t.after(s.close);
+  const plan = await s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_clinic', patch: { integratorId: 'u_other', managerId: 'u_other' } });
+  assert.deepEqual(plan.changes.map((c) => c.label).sort(), ['Интегратор', 'Менеджер'].sort());
+  assert.equal(plan.warnings.length, 0, 'the creator is still me, so access is kept');
+  const gone = s.mock.state.seed.projects_v2.find((p) => p.id === 'p_shop'); gone.created_by = 'u_other';
+  const risky = await s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_shop', patch: { integratorId: 'u_other', managerId: 'u_other' } });
+  assert.equal(risky.warnings.length, 1);
+  assert.equal(patches(s).length, 0, 'plans send nothing');
+  const done = await s.call('POST', '/write/confirm', { planId: plan.planId });
+  assert.equal(done.verified, true); assert.equal(clinic(s).integrator_id, 'u_other');
+});
+
+test('project write: a change made meanwhile is a conflict; a row this account may not edit is reported as refused', async (t) => {
+  const s = await setup(); t.after(s.close);
+  const plan = await s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_clinic', patch: { status: 'На паузі' } });
+  clinic(s).updated_at = new Date(Date.now() + 9000).toISOString();
+  assert.equal((await s.call('POST', '/write/confirm', { planId: plan.planId })).outcome, 'conflict');
+  assert.equal(patches(s).length, 0);
+  const plan2 = await s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_clinic', patch: { status: 'На паузі' } });
+  s.mock.state.writeMode = 'hidden';
+  const refused = await s.call('POST', '/write/confirm', { planId: plan2.planId });
+  assert.equal(refused.outcome, 'rejected'); assert.match(refused.message, /нет права/);
+});
+
+test('project write: accepted but not applied is unverified; the client cannot patch other columns', async (t) => {
+  const s = await setup(); t.after(s.close);
+  const plan = await s.call('POST', '/write/plan', { action: 'update_project', projectId: 'p_clinic', patch: { status: 'На паузі' } });
+  s.mock.state.writeMode = 'noop';
+  const r = await s.call('POST', '/write/confirm', { planId: plan.planId });
+  assert.equal(r.ok, true); assert.equal(r.verified, false);
+  const client = createClient({ fetchImpl: fetch, endpoints: s.mock.endpoints, getAccessToken: async () => 'x', forceRefresh: async () => 'x' });
+  for (const column of ['tg_token', 'org_id', 'created_by', 'name', 'participants_jsonb']) await rejects(client.patchProject('p_clinic', 'x', { [column]: 'z' }), 500, 'forbidden-column');
+});
+
+test('the overview offers the people and warmth values that exist, for the selects', async (t) => {
+  const s = await setup(); t.after(s.close);
+  const o = await s.call('GET', '/overview');
+  assert.ok(o.people.some((x) => x.id === 'u_boss' && x.name === 'Юрій'));
+  assert.ok(o.warmths.includes('🔥 Гарячий'));
+  assert.ok(!JSON.stringify(o.people).includes('SECRET'));
+});

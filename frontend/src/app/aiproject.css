@@ -220,3 +220,27 @@ html[data-theme='light'] .ap {
 .ap-form-error { color: var(--ap-bad); } .ap-form-warn { color: var(--ap-warn); } .ap-form-ok { color: var(--ap-good); }
 .ap-mismatch { margin: 0; padding-left: 18px; color: var(--ap-dim); font-size: 12px; line-height: 1.5; }
 @media (max-width: 560px) { .ap-fields { grid-template-columns: 1fr; } }
+
+/* ---- drag and drop, project fields, Telegram block, analysis ---- */
+.ap-subtabs { align-items: flex-end; }
+.ap-write-state { padding: 0 2px 7px; }
+.ap-task.draggable { cursor: grab; } .ap-task.dragging { opacity: .45; }
+.ap-col.over { outline: 2px dashed var(--ap-accent); outline-offset: -2px; background: var(--ap-accent-bg); }
+.ap-col-body { min-height: 44px; }
+select.ap-pick { height: 24px; padding: 0 6px; border: 1px solid var(--ap-line); cursor: pointer; font: inherit; font-size: 11.5px; color: var(--ap-text); background: var(--ap-card); }
+select.ap-pick:disabled { opacity: .55; cursor: progress; }
+.ap-tg { display: grid; gap: 4px; margin: 8px 0; font-size: 12px; }
+.ap-tg > b { display: inline-flex; align-items: center; gap: 5px; color: var(--ap-dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.ap-tg-row { display: grid; grid-template-columns: minmax(100px, 220px) 1fr auto auto; gap: 10px; align-items: center; padding: 6px 10px; border: 1px solid var(--ap-line); border-radius: 9px; background: var(--ap-card); color: var(--ap-text); cursor: pointer; text-align: left; }
+.ap-tg-row:hover { background: var(--ap-hover); }
+.ap-tg-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-tg-text { color: var(--ap-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-tg-row time { color: var(--ap-faint); font-size: 11px; }
+.ap-tg-unread { min-width: 18px; padding: 1px 6px; border-radius: 999px; color: #fff; background: var(--ap-accent); font-size: 10.5px; text-align: center; }
+.ap-analysis { display: grid; gap: 14px; }
+.ap-analysis h4 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ap-dim); }
+.ap-analysis ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.ap-bar { display: grid; grid-template-columns: minmax(110px, 200px) 1fr auto; gap: 10px; align-items: center; margin: 3px 0; font-size: 12px; }
+.ap-bar i { display: block; height: 8px; min-width: 2px; border-radius: 4px; background: var(--ap-accent); }
+.ap-bar em { color: var(--ap-dim); font-style: normal; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) { .ap-tg-row { grid-template-columns: 1fr auto; } .ap-tg-text { grid-column: 1 / -1; order: 3; } }

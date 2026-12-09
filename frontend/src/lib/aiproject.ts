@@ -8,7 +8,7 @@ export interface ApStatus {
 }
 
 export interface ApWriteChange { label: string; from: string; to: string }
-export interface ApWritePlan { planId: string; action: 'create_task' | 'update_task'; projectId: string; projectName: string; taskId: string | null; title: string; changes: ApWriteChange[]; warnings: string[]; blockers: string[]; expiresInSec: number }
+export interface ApWritePlan { planId: string; action: 'create_task' | 'update_task' | 'update_project'; projectId: string; projectName: string; taskId: string | null; title: string; changes: ApWriteChange[]; warnings: string[]; blockers: string[]; expiresInSec: number }
 export interface ApWriteResult {
   planId: string; action: string; projectId: string; taskId: string | null; ok: boolean; outcome: 'created' | 'updated' | 'conflict' | 'rejected' | 'unknown';
   verified?: boolean; mismatches?: { field: string; expected: string; actual: string }[]; retryable?: boolean; message: string; server?: Record<string, string | null>;
@@ -18,7 +18,7 @@ export interface ApTaskInput { title?: string; description?: string; status?: st
 export interface Freshness { fetchedAt: string; ageSec: number; stale: boolean; error: { code: string; message: string } | null }
 
 export interface ApProject {
-  id: string; name: string; company: string; description: string; status: string; warmth: string; integrator: string | null; manager: string | null;
+  id: string; name: string; company: string; description: string; status: string; warmth: string; integrator: string | null; manager: string | null; integratorId: string | null; managerId: string | null;
   startDate: string | null; endDate: string | null; createdAt: string | null; updatedAt: string | null; mine: boolean; mineReasons: string[];
   tasks: { open: number; overdue: number; done: number; total: number }; nextDeadline: string | null; oldestOverdue: string | null;
   responsibles: string[]; lastActivity: string | null; idleDays: number | null; sameNameCount: number;
@@ -28,6 +28,7 @@ export interface ApProject {
 export interface ApOverview extends Freshness {
   /** false when AI Project's deletion lists could not be read: deleted tasks/projects may then still be shown. */
   deletionsKnown: boolean; hiddenDeleted: { tasks: number; projects: number };
+  people: { id: string; name: string; role: string }[]; warmths: string[];
   today: string; me: { name: string; role: string }; projects: ApProject[]; statuses: Record<string, number>;
   responsibles: { label: string; open: number; likelyMe: boolean }[];
   totals: { projects: number; mine: number; openTasks: number; overdueTasks: number };
@@ -85,6 +86,9 @@ export const aiproject = {
   link: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links', { aiProjectId, kind, targetId }),
   writeEnable: (enabled: boolean) => request<ApStatus>('POST', '/write/enable', { enabled }),
   planCreate: (projectId: string, input: ApTaskInput & { title: string }, allowDuplicate = false) => request<ApWritePlan>('POST', '/write/plan', { action: 'create_task', projectId, ...input, allowDuplicate }),
+  quickTask: (projectId: string, taskId: string, status: string) => request<ApWriteResult>('POST', '/write/quick', { kind: 'task', projectId, taskId, patch: { status } }),
+  quickProject: (projectId: string, patch: { status?: string; warmth?: string }) => request<ApWriteResult>('POST', '/write/quick', { kind: 'project', projectId, patch }),
+  planProject: (projectId: string, patch: { managerId?: string; integratorId?: string; status?: string; warmth?: string }) => request<ApWritePlan>('POST', '/write/plan', { action: 'update_project', projectId, patch }),
   planUpdate: (projectId: string, taskId: string, patch: ApTaskInput) => request<ApWritePlan>('POST', '/write/plan', { action: 'update_task', projectId, taskId, patch }),
   confirm: (planId: string) => request<ApWriteResult>('POST', '/write/confirm', { planId }),
   cancel: (planId: string) => request<{ cancelled: boolean }>('POST', '/write/cancel', { planId }),

@@ -88,6 +88,27 @@ export function WriteDialog({ title, buildPlan, form, canSubmit, onClose, onDone
   );
 }
 
+export function ProjectPeopleDialog({ projectID, people, integratorId, managerId, onClose, onDone }: { projectID: string; people: { id: string; name: string }[]; integratorId: string | null; managerId: string | null; onClose: () => void; onDone: () => void }) {
+  const [integrator, setIntegrator] = useState(integratorId ?? '');
+  const [manager, setManager] = useState(managerId ?? '');
+  const patch: { integratorId?: string; managerId?: string } = {};
+  if (integrator !== (integratorId ?? '')) patch.integratorId = integrator;
+  if (manager !== (managerId ?? '')) patch.managerId = manager;
+  const options = (current: string) => [...(current && !people.some((x) => x.id === current) ? [{ id: current, name: current }] : []), ...people].map((x) => <option key={x.id} value={x.id}>{x.name}</option>);
+  return (
+    <WriteDialog
+      title="Интегратор и менеджер"
+      canSubmit={Object.keys(patch).length > 0}
+      form={<div className="ap-fields">
+        <label>Интегратор<select value={integrator} onChange={(e) => setIntegrator(e.target.value)}>{!integrator && <option value="">—</option>}{options(integrator)}</select></label>
+        <label>Менеджер<select value={manager} onChange={(e) => setManager(e.target.value)}>{!manager && <option value="">—</option>}{options(manager)}</select></label>
+      </div>}
+      buildPlan={() => aiproject.planProject(projectID, patch)}
+      onClose={onClose} onDone={onDone}
+    />
+  );
+}
+
 type FieldsProps = {
   value: { title: string; description: string; status: string; priority: 'low' | 'medium' | 'high'; deadline: string; responsible: string };
   onChange: (patch: Partial<FieldsProps['value']>) => void;

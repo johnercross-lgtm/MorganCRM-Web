@@ -121,6 +121,54 @@ export function createWriter({ client, ops, session, settings, dataDir = null, n
       return publicPlan(remember({ action: 'update_task', projectId: p.id, projectName: p.name, taskId, title: current.title ?? '', fields: effective, baseUpdatedAt: current.updated_at ?? null, changes, warnings, blockers: [] }));
     },
 
+    // ---------------------------------------------------------------------------- project fields (status, warmth, people)
+    async planProject(input) {
+      requireEnabled();
+      const { o, p } = await project(String(input.projectId ?? ''));
+      const patchIn = input.patch ?? {};
+      const fields = {};
+      if ('status' in patchIn) { const v = String(patchIn.status); if (!(v in o.statuses)) throw new HttpError(400, 'Такого статуса проекта нет в AI Project.', 'invalid'); fields.status = v; }
+      if ('warmth' in patchIn) { const v = String(patchIn.warmth); if (!o.warmths.includes(v)) throw new HttpError(400, 'Такой «температуры» проекта нет в AI Project.', 'invalid'); fields.warmth = v; }
+      const people = new Map(o.people.map((x) => [x.id, x.name]));
+      for (const [key, column] of [['managerId', 'manager_id'], ['integratorId', 'integrator_id']]) {
+        if (!(key in patchIn)) continue;
+        const v = String(patchIn[key] ?? '');
+        if (!people.has(v)) throw new HttpError(400, 'Такого сотрудника нет в AI Project.', 'invalid');
+        fields[column] = v;
+      }
+      if (!Object.keys(fields).length) throw new HttpError(400, 'Нечего менять.', 'invalid');
+      const row = (await client.rest('projects_v2', { filters: { id: p.id }, limit: 1 }))[0];
+      if (!row) throw new HttpError(404, 'Проект не найден.', 'project-missing');
+      const labels = { status: 'Статус проекта', warmth: 'Температура', manager_id: 'Менеджер', integrator_id: 'Интегратор' };
+      const shown = (k, v) => (k.endsWith('_id') ? (people.get(v) ?? (v ? 'неизвестный' : '—')) : (v || '—'));
+      const effective = Object.fromEntries(Object.entries(fields).filter(([k, v]) => (row[k] ?? '') !== v));
+      const changes = Object.entries(effective).map(([k, v]) => ({ label: labels[k], from: shown(k, row[k] ?? ''), to: shown(k, v) }));
+      if (!changes.length) throw new HttpError(400, 'Эти значения уже установлены.', 'no-change');
+      const warnings = [];
+      const me = session.status().user;
+      const mine = new Set([me?.legacyId, me?.id].filter(Boolean));
+      if (('integrator_id' in effective || 'manager_id' in effective) && ![effective.integrator_id ?? row.integrator_id, effective.manager_id ?? row.manager_id, row.created_by].some((x) => mine.has(x))) warnings.push('После этого вы больше не интегратор, не менеджер и не автор проекта: он может пропасть из списка «Мои» и стать недоступным для изменений.');
+      return publicPlan(remember({ action: 'update_project', projectId: p.id, projectName: p.name, title: p.name, fields: effective, baseUpdatedAt: row.updated_at ?? null, changes, warnings, blockers: [] }));
+    },
+
+    /** Drag-and-drop and inline selects: plan and confirm in one step. Only for harmless one-field moves; ownership changes always get a review. */
+    async quick(input) {
+      requireEnabled();
+      if (input.kind === 'task') {
+        const patch = Object.fromEntries(Object.entries(input.patch ?? {}).filter(([k]) => k === 'status'));
+        if (!('status' in patch) || Object.keys(input.patch ?? {}).length !== 1) throw new HttpError(400, 'Быстро можно менять только статус задачи.', 'invalid');
+        const plan = await api.planUpdate({ projectId: input.projectId, taskId: input.taskId, patch });
+        return api.confirm(plan.planId);
+      }
+      if (input.kind === 'project') {
+        const keys = Object.keys(input.patch ?? {});
+        if (!keys.length || keys.some((k) => k !== 'status' && k !== 'warmth')) throw new HttpError(400, 'Быстро можно менять только статус и температуру проекта.', 'invalid');
+        const plan = await api.planProject({ projectId: input.projectId, patch: input.patch });
+        return api.confirm(plan.planId);
+      }
+      throw new HttpError(400, 'Неизвестное действие.', 'invalid');
+    },
+
     cancel(planId) { return { cancelled: plans.delete(String(planId)) }; },
 
     // ------------------------------------------------------------------------- step 2–4: confirm, write, verify
@@ -129,7 +177,9 @@ export function createWriter({ client, ops, session, settings, dataDir = null, n
       const plan = plans.get(String(planId));
       if (!plan || plan.expiresAt < now()) { plans.delete(String(planId)); throw new HttpError(404, 'План устарел или уже выполнен. Составьте его заново.', 'plan-missing'); }
       if (plan.blockers.length) throw new HttpError(409, plan.blockers[0], 'blocked');
-      return plan.action === 'create_task' ? confirmCreate(plan) : confirmUpdate(plan);
+      if (plan.action === 'create_task') return confirmCreate(plan);
+      if (plan.action === 'update_project') return confirmProject(plan);
+      return confirmUpdate(plan);
     },
   };
 
@@ -193,6 +243,41 @@ export function createWriter({ client, ops, session, settings, dataDir = null, n
     plans.delete(plan.id);
     const mismatches = after ? compare(plan.fields, after, false) : [{ field: 'task', expected: 'есть', actual: 'не прочитана' }];
     return finish(plan, { ok: true, outcome: 'updated', verified: mismatches.length === 0, mismatches, message: mismatches.length ? 'Запрос принят, но в AI Project значения отличаются от плана — проверьте задачу там.' : 'Изменение применено и проверено.' });
+  }
+
+  async function confirmProject(plan) {
+    const read = () => client.rest('projects_v2', { filters: { id: plan.projectId }, limit: 1 }).then((rows) => rows[0] ?? null);
+    const same = (row) => Object.entries(plan.fields).every(([k, v]) => (row?.[k] ?? '') === v);
+    const row = await read();
+    if (!row) { plans.delete(plan.id); throw new HttpError(404, 'Проект уже не найден в AI Project.', 'project-missing'); }
+    if (plan.state === 'sent') {
+      if (!same(row)) return unknown(plan, 'Изменение пока не видно в AI Project. Подождите и нажмите «Проверить» ещё раз.');
+      plans.delete(plan.id);
+      return finish(plan, { ok: true, outcome: 'updated', verified: true, mismatches: [], message: 'Изменение применено и проверено.' });
+    }
+    if ((row.updated_at ?? null) !== plan.baseUpdatedAt) {
+      plans.delete(plan.id);
+      return finish(plan, { ok: false, outcome: 'conflict', message: 'Проект уже изменили в AI Project после составления плана. Ничего не записано — обновите и повторите.' });
+    }
+    plan.state = 'sent';
+    let response;
+    try { response = await client.patchProject(plan.projectId, plan.baseUpdatedAt, plan.fields); } catch (error) {
+      if (error instanceof Unreachable) return unknown(plan, 'AI Project не ответил: неизвестно, применено ли изменение. Нажмите «Проверить».');
+      plans.delete(plan.id); throw error;
+    }
+    if (response.status >= 500) return unknown(plan, `AI Project ответил ошибкой ${response.status}: неизвестно, применено ли изменение. Нажмите «Проверить».`);
+    if (response.status >= 400) { plans.delete(plan.id); return finish(plan, { ok: false, outcome: 'rejected', message: `AI Project не разрешил изменение (${response.status}). Ничего не изменено.` }); }
+    if (response.rows.length === 0) {
+      // Nothing matched: either somebody changed the project in the meantime, or this account may not edit it.
+      const now2 = await read().catch(() => null);
+      plans.delete(plan.id);
+      if (now2 && now2.updated_at !== plan.baseUpdatedAt) return finish(plan, { ok: false, outcome: 'conflict', message: 'Проект изменили одновременно с вами. Ничего не перезаписано.' });
+      return finish(plan, { ok: false, outcome: 'rejected', message: 'AI Project не применил изменение: у вашего аккаунта, скорее всего, нет права менять этот проект.' });
+    }
+    const after = await read().catch(() => response.rows[0]);
+    plans.delete(plan.id);
+    const mismatches = Object.entries(plan.fields).filter(([k, v]) => (after?.[k] ?? '') !== v).map(([k, v]) => ({ field: k, expected: v, actual: after?.[k] ?? '' }));
+    return finish(plan, { ok: true, outcome: 'updated', verified: mismatches.length === 0, mismatches, message: mismatches.length ? 'Запрос принят, но в AI Project значения отличаются от плана — проверьте проект там.' : 'Изменение применено и проверено.' });
   }
 
   async function unknown(plan, message) {

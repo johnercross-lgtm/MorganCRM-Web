@@ -1,4 +1,4 @@
-import { FORBIDDEN_COLUMN, REQUEST_TIMEOUT_MS, TABLES, WRITE_FUNCTIONS } from './config.mjs';
+import { FORBIDDEN_COLUMN, PROJECT_PATCH_COLUMNS, REQUEST_TIMEOUT_MS, TABLES, WRITE_FUNCTIONS } from './config.mjs';
 
 export class HttpError extends Error {
   constructor(status, message, code = 'error') { super(message); this.status = status; this.code = code; }
@@ -121,5 +121,29 @@ export function createClient({ fetchImpl = fetch, endpoints, getAccessToken, for
     return { status: response.status, body: await readJson(response) };
   }
 
-  return { rest, restAll, token, signOut, call };
+  /**
+   * Changes a few columns of ONE project row, only if its `updated_at` is still the one the person saw (the filter makes the
+   * check and the write atomic). Partial by nature: columns not named here are never touched. Returns the status and the
+   * changed rows; an empty list means nothing matched (changed meanwhile, or not allowed).
+   */
+  async function patchProject(id, ifUpdatedAt, patch) {
+    const keys = Object.keys(patch);
+    if (!keys.length || keys.some((k) => !PROJECT_PATCH_COLUMNS.includes(k))) throw new HttpError(500, 'Это поле проекта менять нельзя.', 'forbidden-column');
+    if (!id || !ifUpdatedAt) throw new HttpError(500, 'Не хватает данных для безопасной записи.', 'invalid');
+    const url = new URL(`${base}/rest/v1/projects_v2`);
+    url.searchParams.set('id', `eq.${id}`);
+    url.searchParams.set('updated_at', `eq.${ifUpdatedAt}`);
+    const send1 = (accessToken) => send(url, {
+      method: 'PATCH',
+      headers: { apikey: endpoints.anonKey, authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', accept: 'application/json', 'accept-profile': endpoints.profile, 'content-profile': endpoints.profile, prefer: 'return=representation' },
+      body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() }),
+    });
+    let response = await send1(await getAccessToken());
+    if (response.status === 401) response = await send1(await forceRefresh());
+    if (response.status === 401) throw new NotSignedIn();
+    const body = await readJson(response);
+    return { status: response.status, rows: Array.isArray(body) ? body : [] };
+  }
+
+  return { rest, restAll, token, signOut, call, patchProject };
 }

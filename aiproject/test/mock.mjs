@@ -112,6 +112,18 @@ export async function startMock({ seed = demoSeed(), accessTtlSec = 3600, port =
       try { const c = JSON.parse(Buffer.from(auth.split('.')[1], 'base64url').toString()); valid = c.role === 'authenticated' && c.exp * 1000 > Date.now() && auth === state.validAccess; } catch { valid = false; }
       if (!valid) return send(401, { code: 'PGRST301', message: 'JWT expired' });
       const table = url.pathname.slice('/rest/v1/'.length);
+      if (req.method === 'PATCH' && table === 'projects_v2') {
+        // PostgREST PATCH: filters id=eq. and updated_at=eq.; returns the changed rows (empty when nothing matched).
+        if (state.writeMode === 'down-before') return send(503, { message: 'unavailable' });
+        if (state.writeMode === 'reject') return send(403, { code: '42501', message: 'permission denied' });
+        if (state.writeMode === 'hidden') return send(200, []); // RLS: the row is not editable for this account
+        const body = JSON.parse(raw || '{}');
+        const id = url.searchParams.get('id')?.replace(/^eq\./, ''); const at = url.searchParams.get('updated_at')?.replace(/^eq\./, '');
+        const row = state.seed.projects_v2.find((x) => x.id === id && new Date(x.updated_at).getTime() === new Date(at).getTime());
+        if (!row) return send(200, []);
+        if (state.writeMode !== 'noop') Object.assign(row, body);
+        return send(200, [{ ...row }]);
+      }
       if (req.method !== 'GET') return send(405, { message: 'method not allowed in this mock' });
       if (!(table in state.seed)) return send(404, { code: 'PGRST205', message: `Could not find the table '${table}'` });
       if (state.forbidden?.has(table)) return send(403, { code: '42501', message: 'permission denied' });

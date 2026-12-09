@@ -8,9 +8,10 @@ import {
 } from '@/lib/aiproject';
 import type { Chat, CRMFolder } from '@/lib/types';
 import { Empty, Notice, useAsync } from './parts';
-import { EditTaskDialog, NewTaskDialog } from './TaskEditor';
+import { EditTaskDialog, NewTaskDialog, ProjectPeopleDialog } from './TaskEditor';
+import { Analysis } from './Analysis';
 
-type Tab = 'kanban' | 'tasks' | 'history';
+type Tab = 'kanban' | 'tasks' | 'analysis' | 'history';
 
 type Props = {
   projectID: string;
@@ -22,9 +23,9 @@ type Props = {
   onChanged: () => void;
 };
 
-function TaskCard({ task, today, onEdit }: { task: ApTask; today: string; onEdit?: () => void }) {
+function TaskCard({ task, today, onEdit, onDragStart, dragging }: { task: ApTask; today: string; onEdit?: () => void; onDragStart?: (e: React.DragEvent) => void; dragging?: boolean }) {
   return (
-    <article className={`ap-task ${task.overdue ? 'overdue' : ''}`}>
+    <article className={`ap-task ${task.overdue ? 'overdue' : ''} ${onDragStart ? 'draggable' : ''} ${dragging ? 'dragging' : ''}`} draggable={Boolean(onDragStart)} onDragStart={onDragStart} onDragEnd={(e) => e.currentTarget.classList.remove('dragging')}>
       <b title={task.description || task.title}>{task.title}</b>
       {onEdit && <button className="ap-task-edit" onClick={onEdit} aria-label={`Изменить задачу: ${task.title}`} title="Изменить"><Pencil size={11} /></button>}
       <div className="ap-task-meta">
@@ -48,6 +49,13 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<ApTask | null>(null);
   const [gate, setGate] = useState(false);
+  const [people, setPeople] = useState(false);
+  const [moved, setMoved] = useState<Record<string, string>>({});
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overCol, setOverCol] = useState<string | null>(null);
+  const [moveMsg, setMoveMsg] = useState<{ tone: 'bad' | 'warn'; text: string } | null>(null);
+  const [fieldBusy, setFieldBusy] = useState(false);
+  const overview = useAsync(() => aiproject.overview(), [version]);
   const writesOn = status.data?.writesEnabled === true;
 
   const refresh = async () => {
@@ -61,11 +69,12 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
     for (const col of d.columns) map.set(col.id, []);
     const first = d.columns[0]?.id;
     for (const task of d.tasks) {
-      const key = map.has(task.status) ? task.status : first;
+      const status = moved[task.id] ?? task.status;
+      const key = map.has(status) ? status : first;
       if (key) map.get(key)!.push(task);
     }
     return map;
-  }, [d]);
+  }, [d, moved]);
 
   if (detail.error && !d) return <div className="ap-detail"><Notice tone="bad">{detail.error.message}</Notice></div>;
   if (!d) return <div className="ap-detail"><Empty busy>Загружаю проект…</Empty></div>;
@@ -76,6 +85,32 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
   const canWrite = writesOn && p.mine;
   const responsibles = [...new Set(d.tasks.map((t) => t.responsible).filter((r): r is string => Boolean(r)))];
   const edit = (t: ApTask) => (canWrite && t.legacyId ? () => setEditing(t) : undefined);
+  const lastMessages = linkedChats.filter((c) => c.preview || c.lastMessageAt);
+
+  const move = async (task: ApTask, to: string) => {
+    if (!task.legacyId || to === (moved[task.id] ?? task.status)) return;
+    setMoveMsg(null);
+    setMoved((m) => ({ ...m, [task.id]: to }));
+    const undo = () => setMoved((m) => { const { [task.id]: _drop, ...rest } = m; return rest; });
+    try {
+      const result = await aiproject.quickTask(p.id, task.legacyId, to);
+      if (!result.ok || result.verified === false) { undo(); setMoveMsg({ tone: result.ok ? 'warn' : 'bad', text: result.message }); }
+      onChanged();
+      if (result.ok) setTimeout(undo, 1500);
+    } catch (e) { undo(); setMoveMsg({ tone: 'bad', text: e instanceof Error ? e.message : 'Не удалось переместить задачу.' }); }
+  };
+
+  const setField = async (patch: { status?: string; warmth?: string }) => {
+    setFieldBusy(true); setMoveMsg(null);
+    try {
+      const result = await aiproject.quickProject(p.id, patch);
+      if (!result.ok || result.verified === false) setMoveMsg({ tone: result.ok ? 'warn' : 'bad', text: result.message });
+      onChanged();
+    } catch (e) { setMoveMsg({ tone: 'bad', text: e instanceof Error ? e.message : 'Не удалось изменить проект.' }); } finally { setFieldBusy(false); }
+  };
+  const statusNames = Object.keys(overview.data?.statuses ?? {});
+  const warmthNames = overview.data?.warmths ?? [];
+
   const listed = d.tasks.filter((t) => only === 'all' || (only === 'open' ? t.open : t.overdue));
 
   return (
@@ -85,8 +120,16 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
         <div className="ap-detail-title">
           <h2 title={p.name}>{p.name}</h2>
           <div className="ap-detail-sub">
-            <span className={`ap-badge ${statusTone(p.status)}`}>{p.status || '—'}</span>
-            {p.warmth && <span className="ap-badge muted">{p.warmth}</span>}
+            {canWrite && statusNames.length > 0 ? (
+              <select className={`ap-pick ap-badge ${statusTone(p.status)}`} aria-label="Статус проекта" disabled={fieldBusy} value={p.status} onChange={(e) => void setField({ status: e.target.value })}>
+                {[...new Set([p.status, ...statusNames].filter(Boolean))].map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            ) : <span className={`ap-badge ${statusTone(p.status)}`}>{p.status || '—'}</span>}
+            {canWrite && warmthNames.length > 0 ? (
+              <select className="ap-pick ap-badge muted" aria-label="Температура проекта" disabled={fieldBusy} value={p.warmth} onChange={(e) => void setField({ warmth: e.target.value })}>
+                {[...new Set([p.warmth, ...warmthNames].filter(Boolean))].map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            ) : p.warmth && <span className="ap-badge muted">{p.warmth}</span>}
             {p.company && <span className="ap-muted">{p.company}</span>}
           </div>
         </div>
@@ -105,8 +148,8 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
       )}
 
       <dl className="ap-facts">
-        <div><dt>Интегратор</dt><dd>{p.integrator ?? '—'}</dd></div>
-        <div><dt>Менеджер</dt><dd>{p.manager ?? '—'}</dd></div>
+        <div><dt>Интегратор</dt><dd>{p.integrator ?? '—'}{canWrite && <button className="ap-link" onClick={() => setPeople(true)}> <Pencil size={10} /> изменить</button>}</dd></div>
+        <div><dt>Менеджер</dt><dd>{p.manager ?? '—'}{canWrite && <button className="ap-link" onClick={() => setPeople(true)}> <Pencil size={10} /> изменить</button>}</dd></div>
         <div><dt>Срок проекта</dt><dd>{p.startDate && p.endDate ? `${formatDay(p.startDate)} — ${formatDay(p.endDate)}` : p.endDate ? `до ${formatDay(p.endDate)}` : p.startDate ? `с ${formatDay(p.startDate)}` : '—'}</dd></div>
         <div><dt>Открытых задач</dt><dd>{p.tasks.open}{p.tasks.overdue > 0 && <b className="ap-bad"> · просрочено {p.tasks.overdue}</b>}</dd></div>
         <div><dt>Ближайший срок</dt><dd>{p.nextDeadline ? formatDay(p.nextDeadline) : '—'}</dd></div>
@@ -121,9 +164,23 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
         {linkedFolders.map((f) => <span key={f.id} className="ap-chip"><Folder size={11} /> {f.title}</span>)}
         {linkedChats.map((c) => <button key={c.id} className="ap-chip click" onClick={() => onOpenChat(c.id)}><MessageSquare size={11} /> {c.title}</button>)}
       </div>
+      {lastMessages.length > 0 && (
+        <div className="ap-tg">
+          <b><MessageSquare size={12} /> Telegram · последние сообщения</b>
+          {lastMessages.map((c) => (
+            <button key={c.id} className="ap-tg-row" onClick={() => onOpenChat(c.id)} title="Открыть диалог в CRM">
+              <span className="ap-tg-title">{c.title}</span>
+              <span className="ap-tg-text">{c.preview || '—'}</span>
+              <time>{c.lastMessageAt ? formatDateTime(String(c.lastMessageAt)) : ''}</time>
+              {c.unreadCount > 0 && <span className="ap-tg-unread">{c.unreadCount}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {moveMsg && <Notice tone={moveMsg.tone}>{moveMsg.text}</Notice>}
 
       <nav className="ap-subtabs" aria-label="Разделы проекта">
-        {([['kanban', 'Канбан'], ['tasks', `Задачи (${d.tasks.length})`], ['history', 'История']] as [Tab, string][]).map(([id, label]) => (
+        {([['kanban', 'Канбан'], ['tasks', `Задачи (${d.tasks.length})`], ['analysis', 'Анализ'], ['history', 'История']] as [Tab, string][]).map(([id, label]) => (
           <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
         ))}
         <span className="ap-write-state">
@@ -146,6 +203,7 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
           </div>
         </div>
       )}
+      {people && <ProjectPeopleDialog projectID={p.id} people={overview.data?.people ?? []} integratorId={p.integratorId} managerId={p.managerId} onClose={() => setPeople(false)} onDone={() => onChanged()} />}
       {creating && <NewTaskDialog projectID={p.id} responsibles={responsibles} onClose={() => setCreating(false)} onDone={() => onChanged()} />}
       {editing && <EditTaskDialog projectID={p.id} task={editing} columns={d.columns} responsibles={responsibles} onClose={() => setEditing(null)} onDone={() => onChanged()} />}
 
@@ -155,9 +213,12 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
             {d.columns.map((col) => {
               const items = grouped.get(col.id) ?? [];
               return (
-                <section key={col.id} className="ap-col">
+                <section key={col.id} className={`ap-col ${overCol === col.id ? 'over' : ''}`}
+                  onDragOver={canWrite && dragId ? (e) => { e.preventDefault(); setOverCol(col.id); } : undefined}
+                  onDragLeave={() => setOverCol((c) => (c === col.id ? null : c))}
+                  onDrop={canWrite ? (e) => { e.preventDefault(); const t = d.tasks.find((x) => x.id === dragId); setOverCol(null); setDragId(null); if (t) void move(t, col.id); } : undefined}>
                   <h4>{col.title}<span>{items.length}</span></h4>
-                  <div className="ap-col-body">{items.map((t) => <TaskCard key={t.id} task={t} today={d.today} onEdit={edit(t)} />)}{items.length === 0 && <i className="ap-col-empty">пусто</i>}</div>
+                  <div className="ap-col-body">{items.map((t) => <TaskCard key={t.id} task={t} today={d.today} onEdit={edit(t)} dragging={dragId === t.id} onDragStart={canWrite && t.legacyId ? (e) => { setDragId(t.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', t.id); } : undefined} />)}{items.length === 0 && <i className="ap-col-empty">пусто</i>}</div>
                 </section>
               );
             })}
@@ -189,6 +250,8 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
           )}
         </div>
       )}
+
+      {tab === 'analysis' && <Analysis tasks={d.tasks} columns={d.columns} today={d.today} />}
 
       {tab === 'history' && (
         <div className="ap-history">
