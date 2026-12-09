@@ -244,3 +244,5 @@ select.ap-pick:disabled { opacity: .55; cursor: progress; }
 .ap-bar i { display: block; height: 8px; min-width: 2px; border-radius: 4px; background: var(--ap-accent); }
 .ap-bar em { color: var(--ap-dim); font-style: normal; font-variant-numeric: tabular-nums; }
 @media (max-width: 700px) { .ap-tg-row { grid-template-columns: 1fr auto; } .ap-tg-text { grid-column: 1 / -1; order: 3; } }
+button.ap-p-task { width: 100%; padding: 2px 0; border: 0; background: transparent; text-align: left; cursor: pointer; } button.ap-p-task:hover span { color: var(--cc-text); text-decoration: underline; }
+.ap-p-more { justify-self: start; padding: 0; border: 0; background: transparent; color: var(--cc-muted); font-size: 11px; cursor: pointer; } .ap-p-more:hover { color: var(--cc-text); text-decoration: underline; }

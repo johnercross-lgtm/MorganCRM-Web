@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckSquare, ClipboardList, Copy, CornerUpLeft, Download, FileDown, Forward, GripVertical, LoaderCircle, NotebookPen, Pin, Trash2, X,
+  CheckSquare, ClipboardList, FolderKanban, Copy, CornerUpLeft, Download, FileDown, Forward, GripVertical, LoaderCircle, NotebookPen, Pin, Trash2, X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/crm';
@@ -72,6 +72,7 @@ type ToolbarProps = {
   onForward: () => void;
   onDownload: () => void;
   onTask: () => void;
+  onAiProject?: () => void;
   onNote: () => void;
   onPin: () => void;
   onDelete: () => void;
@@ -106,6 +107,7 @@ export function SelectionToolbar(props: ToolbarProps) {
       <ToolbarButton icon={<Copy size={15} />} label="Копировать" title="Копировать текст (⌘C)" onClick={props.onCopy} />
       {files > 0 && <ToolbarButton icon={<Download size={15} />} label={files > 1 ? `Скачать ${files}` : 'Скачать'} onClick={props.onDownload} />}
       <ToolbarButton icon={<ClipboardList size={15} />} label="В задачу" title="Создать задачу клиента из выбранного" onClick={props.onTask} />
+      {props.onAiProject && <ToolbarButton icon={<FolderKanban size={15} />} label="В AI Project" title="Создать задачу в проекте AI Project из выбранного" onClick={props.onAiProject} />}
       <ToolbarButton icon={<NotebookPen size={15} />} label="В заметку" title="Дописать в заметку клиента" onClick={props.onNote} />
       <ToolbarButton icon={<FileDown size={15} />} label="Выгрузить" title="Выгрузить выбранное в файл — HTML, TXT, CSV или JSON" onClick={props.onExport} />
       {single && <ToolbarButton icon={<Pin size={15} />} label="Закрепить" onClick={props.onPin} />}

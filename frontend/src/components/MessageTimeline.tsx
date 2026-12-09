@@ -22,6 +22,7 @@ import {
 import { loadChatParticipants } from '@/lib/participants';
 import { MediaRecorderDialog } from './MediaRecorderDialog';
 import { MeetingInviteDialog } from './MeetingInviteDialog';
+import { TaskFromMessagesAiProject } from './aiproject/TaskFromMessages';
 import { FloatingPanel, MenuHeading, MenuItem, MenuSeparator, useAnchoredMenu } from './ui/Menu';
 import type { ChatActions } from './ChatMenu';
 import { api } from '@/lib/api';
@@ -153,6 +154,7 @@ export function MessageTimeline(props: Props) {
   const [notice, setNotice] = useState<{ text: string; action?: { label: string; run: () => void } }>();
   const [deleteDraft, setDeleteDraft] = useState<Message[]>();
   const [taskDraft, setTaskDraft] = useState<Message[]>();
+  const [aiTaskDraft, setAiTaskDraft] = useState<Message[]>();
   /** Open export dialog; the IDs of a selection when it was opened from one. */
   const [exportDraft, setExportDraft] = useState<{ selectedIDs: string[] }>();
   const selectionAnchor = useRef<string | undefined>(undefined);
@@ -490,7 +492,7 @@ export function MessageTimeline(props: Props) {
   }, [notice]);
 
   // Selection shortcuts, only in the timeline last touched and never while typing.
-  const dialogOpen = Boolean(forwardDraft || deleteDraft || taskDraft || exportDraft);
+  const dialogOpen = Boolean(forwardDraft || deleteDraft || taskDraft || aiTaskDraft || exportDraft);
   useEffect(() => {
     if (!selecting || dialogOpen) return undefined;
     const onKey = (event: KeyboardEvent) => {
@@ -997,6 +999,7 @@ export function MessageTimeline(props: Props) {
             onForward={() => openForward(selectedIDs)}
             onDownload={downloadSelected}
             onTask={() => setTaskDraft(selectedMessages)}
+            onAiProject={() => setAiTaskDraft(selectedMessages)}
             onNote={() => void noteSelected()}
             onPin={() => { const [only] = selectedMessages; if (only) { void pinMessage(only); clearSelection(); } }}
             onDelete={() => setDeleteDraft(selectedMessages)}
@@ -1068,6 +1071,9 @@ export function MessageTimeline(props: Props) {
           selectedIDs={exportDraft.selectedIDs}
           onClose={() => setExportDraft(undefined)}
         />
+      )}
+      {aiTaskDraft && (
+        <TaskFromMessagesAiProject chat={chat} catalogFolders={props.catalog.folders} messages={aiTaskDraft} onClose={() => { setAiTaskDraft(undefined); clearSelection(); }} />
       )}
       {taskDraft && (
         <TaskFromMessagesDialog

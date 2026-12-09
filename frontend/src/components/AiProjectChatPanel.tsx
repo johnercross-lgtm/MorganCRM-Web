@@ -11,12 +11,14 @@ import { useAsync } from './aiproject/parts';
 
 /** The workspace listens for this to open a project from a conversation's card. */
 export const OPEN_AIPROJECT_EVENT = 'morgancrm:open-aiproject';
+/** Fired after a task was written from a conversation so every panel rereads its project. */
+export const AIPROJECT_CHANGED_EVENT = 'morgancrm:aiproject-changed';
 export const openAiProject = (id?: string) => window.dispatchEvent(new CustomEvent(OPEN_AIPROJECT_EVENT, { detail: { id } }));
 
 type Props = { chat: Chat; catalogFolders: CRMFolder[] };
 
 /** The chat's folder and every ancestor: a project linked to "Клиенты" or to the client's own folder applies to the conversation. */
-function folderChain(chat: Chat, folders: CRMFolder[]): string[] {
+export function folderChain(chat: Chat, folders: CRMFolder[]): string[] {
   const ids = new Set<string>();
   for (const start of [chat.projectID, ...chat.additionalProjectIDs]) {
     let id = start;
@@ -49,6 +51,12 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
   const c = context.data ?? undefined;
   const list = useAsync<ApOverview | null>(() => (picking && ready ? aiproject.overview() : Promise.resolve(null)), [picking, ready]);
 
+  useEffect(() => {
+    const reload = () => { void aiproject.overview(true).catch(() => undefined).finally(() => setVersion((v) => v + 1)); };
+    window.addEventListener(AIPROJECT_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(AIPROJECT_CHANGED_EVENT, reload);
+  }, []);
+  const [showAll, setShowAll] = useState(false);
   useEffect(() => { setPicking(false); setQuery(''); setChoice(''); setError(''); }, [chat.id]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -108,9 +116,10 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
               {p.tasks.overdue > 0 && <span className="ap-bad">{p.tasks.overdue} просроч.</span>}
               {p.sameNameCount > 1 && <span className="ap-p-warn-inline" title="Есть другой проект с таким же названием">дубль названия</span>}
             </div>
-            {p.openTasks.slice(0, 3).map((t) => (
-              <div key={t.id} className={`ap-p-task ${t.overdue ? 'overdue' : ''}`}><span title={t.title}>{t.title}</span><em>{deadlineLabel(t.deadline, today)}</em></div>
+            {p.openTasks.slice(0, showAll ? 50 : 6).map((t) => (
+              <button type="button" key={t.id} className={`ap-p-task ${t.overdue ? 'overdue' : ''}`} onClick={() => openAiProject(p.id)} title={t.title}><span>{t.title}</span><em>{deadlineLabel(t.deadline, today)}</em></button>
             ))}
+            {p.openTasks.length > 6 && <button type="button" className="ap-p-more" onClick={() => setShowAll((x) => !x)}>{showAll ? 'Свернуть' : `Показать все (${p.openTasks.length})`}</button>}
             {p.tasks.open === 0 && <div className="ap-p-muted">Открытых задач нет</div>}
             <div className="ap-p-actions">
               <button type="button" onClick={() => openAiProject(p.id)}>Карточка</button>

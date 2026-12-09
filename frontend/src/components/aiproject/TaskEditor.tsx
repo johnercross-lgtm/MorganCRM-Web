@@ -130,13 +130,23 @@ function Fields({ value, onChange, columns = [], responsibles, withStatus }: Fie
   );
 }
 
-export function NewTaskDialog({ projectID, responsibles, onClose, onDone }: { projectID: string; responsibles: string[]; onClose: () => void; onDone: () => void }) {
-  const [v, setV] = useState<FieldsProps['value']>({ title: '', description: '', status: 'todo', priority: 'medium', deadline: '', responsible: '' });
+type NewTaskProps = {
+  projectID: string; responsibles: string[]; onClose: () => void; onDone: () => void;
+  /** A task made from chat messages starts with their text and may be filed under any of the chat's projects. */
+  initial?: { title: string; description: string }; projects?: { id: string; name: string }[]; heading?: string;
+};
+
+export function NewTaskDialog({ projectID: firstProject, responsibles, onClose, onDone, initial, projects, heading }: NewTaskProps) {
+  const [v, setV] = useState<FieldsProps['value']>({ title: initial?.title ?? '', description: initial?.description ?? '', status: 'todo', priority: 'medium', deadline: '', responsible: '' });
+  const [projectID, setProjectID] = useState(firstProject);
   return (
     <WriteDialog
-      title="Новая задача"
+      title={heading ?? 'Новая задача'}
       canSubmit={v.title.trim().length > 0}
-      form={<Fields value={v} onChange={(p) => setV((x) => ({ ...x, ...p }))} responsibles={responsibles} withStatus={false} />}
+      form={<>
+        {projects && projects.length > 1 && <div className="ap-fields"><label className="wide">Проект<select value={projectID} onChange={(e) => setProjectID(e.target.value)}>{projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label></div>}
+        <Fields value={v} onChange={(p) => setV((x) => ({ ...x, ...p }))} responsibles={responsibles} withStatus={false} />
+      </>}
       buildPlan={(allowDuplicate) => aiproject.planCreate(projectID, { title: v.title, description: v.description, priority: v.priority, deadline: v.deadline, responsible: v.responsible }, allowDuplicate)}
       onClose={onClose} onDone={onDone}
     />

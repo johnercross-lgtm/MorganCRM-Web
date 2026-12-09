@@ -247,7 +247,7 @@ export function createOps({ client, session, links, settings, endpoints, now = (
       const byId = new Map(d.projects.map((p) => [p.id, p]));
       const projects = [...new Set(linked.map((l) => l.aiProjectId))].map((id) => byId.get(id)).filter(Boolean).map((p) => ({
         ...p, linkedVia: linked.filter((l) => l.aiProjectId === p.id).map((l) => l.kind),
-        openTasks: (d.tasksByProject.get(p.id) ?? []).filter((t) => t.open).sort((a, b) => (a.deadline ?? '9').localeCompare(b.deadline ?? '9')).slice(0, 5)
+        openTasks: (d.tasksByProject.get(p.id) ?? []).filter((t) => t.open).sort((a, b) => (a.deadline ?? '9').localeCompare(b.deadline ?? '9')).slice(0, 30)
           .map((t) => ({ id: t.id, title: t.title, status: t.status, priority: t.priority, deadline: t.deadline, overdue: t.overdue, responsible: t.responsible })),
       }));
       const missing = linked.filter((l) => !byId.has(l.aiProjectId)).map((l) => l.aiProjectId);
