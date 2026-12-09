@@ -1,12 +1,13 @@
 'use client';
 
 import { memo } from 'react';
-import { ArrowUpRight, CheckSquare, Flag, Folder, MoreHorizontal, NotebookPen, Pin } from 'lucide-react';
+import { ArrowUpRight, CheckSquare, Flag, Folder, FolderKanban, MoreHorizontal, NotebookPen, Pin } from 'lucide-react';
 import { ChatMenu, type ChatActions } from './ChatMenu';
 import { FloatingPanel, useAnchoredMenu } from './ui/Menu';
 import { ChatAvatar } from './ChatAvatar';
 import { chatFolders, formatListTime, lookup, previewText, statusOf, vocabularyTitle } from '@/lib/crm';
 import type { Chat, CRMCatalog } from '@/lib/types';
+import { useChatAiProjects } from '@/lib/aiproject-links';
 
 /**
  * One conversation as the CRM reads it.
@@ -25,6 +26,7 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
   onOpen: (event?: React.MouseEvent) => void;
 }) {
   const menu = useAnchoredMenu();
+  const aip = useChatAiProjects(chat, catalog.folders);
   const status = statusOf(chat, catalog.statuses);
   const folders = chatFolders(chat, catalog.folders);
   const tags = lookup(catalog.tags, chat.tagIDs);
@@ -41,7 +43,7 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
 
   return (
     <div
-      className={`chat-row ${active ? 'active' : ''} ${chat.kind === 'whatsapp' ? 'is-whatsapp' : ''}`}
+      className={`chat-row ${active ? 'active' : ''} ${chat.kind === 'whatsapp' ? 'is-whatsapp' : ''} ${aip.length ? 'has-aip' : ''}`}
       role="listitem"
       data-forward-target={chat.id}
       data-forward-title={chat.title}
@@ -62,6 +64,7 @@ export const ChatRow = memo(function ChatRow({ chat, catalog, actions, active, o
         <span className="chat-row-copy">
           <span className="chat-row-top">
             <span className="chat-title">{chat.kind === 'whatsapp' && <i className="channel-badge" title="WhatsApp" aria-label="WhatsApp" />}{chat.title}</span>
+            {aip.length > 0 && <span className="aip-badge" title={`AI Project: ${aip.map((p) => (p.status ? `${p.name} · ${p.status}` : p.name)).join('\n')}`} aria-label={`Связан с AI Project: ${aip.map((p) => p.name).join(', ')}`}><FolderKanban size={11} /></span>}
             <time>{formatListTime(chat.lastMessageAt)}</time>
           </span>
           <span className="chat-row-bottom">

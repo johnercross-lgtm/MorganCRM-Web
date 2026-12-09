@@ -63,6 +63,10 @@ export class AiProjectError extends Error {
   constructor(message: string, readonly status: number, readonly code: string) { super(message); }
 }
 
+/** The chat list marks linked conversations; it rereads the links whenever one is made or removed. */
+export const AIPROJECT_LINKS_EVENT = 'morgancrm:aiproject-links-changed';
+function announceLinksChanged() { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AIPROJECT_LINKS_EVENT)); }
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(`/api/aiproject${path}`, {
     method,
@@ -85,7 +89,8 @@ export const aiproject = {
   project: (id: string, force = false) => request<ApDetail>('GET', `/projects/${encodeURIComponent(id)}${force ? '?force=1' : ''}`),
   match: (queries: { key: string; name: string }[]) => request<{ results: ApMatch[] }>('POST', '/match', { queries }),
   chatContext: (input: { chatId: string; folderIds: string[]; agentName: string }) => request<ApChatContext>('POST', '/chat-context', input),
-  link: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links', { aiProjectId, kind, targetId }),
+  links: () => request<{ links: { aiProjectId: string; kind: 'chat' | 'folder'; targetId: string }[] }>('GET', '/links'),
+  link: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links', { aiProjectId, kind, targetId }).then((r) => { announceLinksChanged(); return r; }),
   writeEnable: (enabled: boolean) => request<ApStatus>('POST', '/write/enable', { enabled }),
   planCreate: (projectId: string, input: ApTaskInput & { title: string }, allowDuplicate = false) => request<ApWritePlan>('POST', '/write/plan', { action: 'create_task', projectId, ...input, allowDuplicate }),
   quickTask: (projectId: string, taskId: string, status: string) => request<ApWriteResult>('POST', '/write/quick', { kind: 'task', projectId, taskId, patch: { status } }),
@@ -94,7 +99,7 @@ export const aiproject = {
   planUpdate: (projectId: string, taskId: string, patch: ApTaskInput) => request<ApWritePlan>('POST', '/write/plan', { action: 'update_task', projectId, taskId, patch }),
   confirm: (planId: string) => request<ApWriteResult>('POST', '/write/confirm', { planId }),
   cancel: (planId: string) => request<{ cancelled: boolean }>('POST', '/write/cancel', { planId }),
-  unlink: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links/remove', { aiProjectId, kind, targetId }),
+  unlink: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links/remove', { aiProjectId, kind, targetId }).then((r) => { announceLinksChanged(); return r; }),
 };
 
 // ---- presentation helpers ------------------------------------------------------------------------------------------
