@@ -121,6 +121,8 @@ export function MessageTimeline(props: Props) {
   const newerRequestRef = useRef(false);
   const quickOpenUserInteracted = useRef(false);
   const didInitializeScroll = useRef(false);
+  /** While a chat opens its rows are measured and the view settles at the bottom; that is hidden behind a loading bar. */
+  const [opening, setOpening] = useState(!props.initialTargetMessageID);
   const nearBottomRef = useRef(true);
   const previousLastID = useRef<string | undefined>(undefined);
   const initialUnreadCount = useRef(Math.max(0, chat.unreadCount));
@@ -596,6 +598,37 @@ export function MessageTimeline(props: Props) {
     previousLastID.current = lastID;
   }, [chatID, messages.length, messages.at(-1)?.id, oldestID, page, props.viewportMemory, virtualizer]);
 
+  // A chat opens hidden: the list is pinned to the newest message while rows are measured, and shown only once nothing has
+  // moved for a moment, so the person sees a finished chat at the bottom instead of a view that jumps.
+  useEffect(() => {
+    if (!opening) return;
+    if (page && !messages.length) { setOpening(false); return; }
+    const element = scrollRef.current;
+    if (!messages.length || !element) return;
+    const started = Date.now();
+    let stopped = false;
+    let quiet = 0;
+    const pin = () => {
+      if (stopped) return;
+      virtualizer.scrollToIndex(entries.length - 1, { align: 'end' });
+      requestAnimationFrame(() => {
+        if (stopped) return;
+        element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+        nearBottomRef.current = true;
+      });
+    };
+    const finish = () => { if (stopped) return; pin(); requestAnimationFrame(() => { if (!stopped) setOpening(false); }); };
+    const bump = () => { pin(); window.clearTimeout(quiet); quiet = window.setTimeout(finish, Date.now() - started > 2500 ? 0 : 200); };
+    // Without ResizeObserver (old engines, test environments) there is nothing to wait for.
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(bump);
+    observer?.observe(element);
+    const spacer = element.querySelector('.virtual-spacer');
+    if (spacer) observer?.observe(spacer);
+    if (observer) bump(); else { pin(); setOpening(false); return; }
+    const hardStop = window.setTimeout(finish, 3200);
+    return () => { stopped = true; observer.disconnect(); window.clearTimeout(quiet); window.clearTimeout(hardStop); };
+  }, [opening, messages.length, page, entries.length, virtualizer]);
+
   // Keep quick chat at the latest message while virtual rows
   // are being measured. Stop as soon as the user interacts.
   useEffect(() => {
@@ -898,8 +931,11 @@ export function MessageTimeline(props: Props) {
       )}
 
       <div className={`timeline-shell ${selecting ? 'selecting' : ''}`}>
+        {opening && (
+          <div className="timeline-opening" role="progressbar" aria-label="Открываю чат"><span className="timeline-opening-bar" /><small>Открываю чат…</small></div>
+        )}
         <div
-          className="timeline-scroll"
+          className={`timeline-scroll ${opening ? 'is-opening' : ''}`}
           ref={scrollRef}
           onScroll={() => {
             handleScroll();

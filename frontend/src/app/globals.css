@@ -8451,3 +8451,11 @@ html:not([data-theme='light']) .attachment-asfile.on { color: #9cc2f5; border-co
 
 .audio-file { display: grid; gap: 6px; width: min(300px, 100%); }
 .audio-file audio { width: 100%; height: 38px; }
+
+/* A chat opens hidden behind a loading bar and appears already settled at the newest message. */
+.timeline-scroll.is-opening { opacity: 0; pointer-events: none; }
+.timeline-scroll { transition: opacity .14s ease; }
+.timeline-opening { position: absolute; inset: 0; z-index: 3; display: grid; place-content: center; justify-items: center; gap: 10px; pointer-events: none; color: #7b8591; font-size: 12px; }
+.timeline-opening-bar { position: relative; display: block; width: 170px; height: 4px; overflow: hidden; border-radius: 4px; background: rgba(128, 128, 128, .22); }
+.timeline-opening-bar::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 45%; border-radius: 4px; background: #1768f6; animation: timeline-opening-slide 1s ease-in-out infinite; }
+@keyframes timeline-opening-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(240%); } }
