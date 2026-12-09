@@ -8459,3 +8459,7 @@ html:not([data-theme='light']) .attachment-asfile.on { color: #9cc2f5; border-co
 .timeline-opening-bar { position: relative; display: block; width: 170px; height: 4px; overflow: hidden; border-radius: 4px; background: rgba(128, 128, 128, .22); }
 .timeline-opening-bar::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 45%; border-radius: 4px; background: #1768f6; animation: timeline-opening-slide 1s ease-in-out infinite; }
 @keyframes timeline-opening-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(240%); } }
+
+/* The virtual list manages its own scroll position; the browser's automatic anchoring would fight it and cause jumps. */
+.timeline-scroll { overflow-anchor: none; }
+.virtual-message { overflow-anchor: none; }

@@ -121,7 +121,7 @@ export function MessageTimeline(props: Props) {
   const entries = useMemo(() => groupMediaAlbums(messages), [messages]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
-  const prependRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
+  const prependRef = useRef<{ scrollTop: number; scrollHeight: number; anchorKey?: string; anchorOffset?: number } | null>(null);
   const newerRequestRef = useRef(false);
   const quickOpenUserInteracted = useRef(false);
   const didInitializeScroll = useRef(false);
@@ -589,11 +589,17 @@ export function MessageTimeline(props: Props) {
       const restore = () => {
         const current = scrollRef.current;
         if (!current) return;
-        current.scrollTop = offsetAfterPrepend(pending.scrollTop, pending.scrollHeight, current.scrollHeight);
+        const anchorIndex = pending.anchorKey === undefined ? -1 : entries.findIndex((entry) => String(entry.key) === pending.anchorKey);
+        const anchorStart = anchorIndex >= 0 ? virtualizer.getOffsetForIndex(anchorIndex, 'start')?.[0] : undefined;
+        if (anchorStart !== undefined && pending.anchorOffset !== undefined) {
+          const spacerTop = current.querySelector<HTMLElement>('.virtual-spacer')?.offsetTop ?? 0;
+          current.scrollTop = Math.max(0, spacerTop + anchorStart + pending.anchorOffset);
+        } else {
+          current.scrollTop = offsetAfterPrepend(pending.scrollTop, pending.scrollHeight, current.scrollHeight);
+        }
         nearBottomRef.current = isNearBottom(current.scrollHeight, current.scrollTop, current.clientHeight);
       };
       restore();
-      requestAnimationFrame(restore);
       previousLastID.current = messages.at(-1)?.id;
       return;
     }
@@ -714,7 +720,15 @@ export function MessageTimeline(props: Props) {
     const cursor = page.oldestID;
     if (!manual && requestedCursors.current.has(cursor)) return;
     requestedCursors.current.add(cursor);
-    prependRef.current = { scrollTop: scrollRef.current.scrollTop, scrollHeight: scrollRef.current.scrollHeight };
+    // Remember the message at the top of the screen and how far below its edge the view is (the way Telegram keeps its place).
+    const scroller = scrollRef.current;
+    const spacerTop = scroller.querySelector<HTMLElement>('.virtual-spacer')?.offsetTop ?? 0;
+    const topRow = virtualizer.getVirtualItems().find((row) => row.end > scroller.scrollTop - spacerTop);
+    prependRef.current = {
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      ...(topRow ? { anchorKey: String(topRow.key), anchorOffset: scroller.scrollTop - spacerTop - topRow.start } : {}),
+    };
     setLoadingOlder(true);
     setHistoryError('');
     try {
