@@ -89,6 +89,10 @@ type Props = {
 };
 
 /** Rough height of a timeline row from its text and attachments; measured exactly once it is drawn. */
+/** Heights rows really had when last drawn (per chat width): coming back to a chat or re-loading history starts from true sizes. */
+const measuredHeights = new Map<string, number>();
+const MAX_MEASURED = 20000;
+
 function estimateRowHeight(entry?: { message: Message; members: Message[] }): number {
   if (!entry) return 96;
   const { message, members } = entry;
@@ -190,7 +194,11 @@ export function MessageTimeline(props: Props) {
     count: entries.length,
     getScrollElement: () => scrollRef.current,
     // A close guess of each row's height, so rows measured later hardly change the layout under the person's finger.
-    estimateSize: (index) => estimateRowHeight(entries[index]),
+    estimateSize: (index) => {
+      const entry = entries[index];
+      const width = scrollRef.current?.clientWidth ?? 0;
+      return (entry && measuredHeights.get(`${Math.round(width / 40)}:${entry.key}`)) || estimateRowHeight(entry);
+    },
     initialRect: { width: 1200, height: 640 },
     // Rows well outside the screen are already drawn and measured, so corrections happen out of sight while scrolling.
     overscan: 24,
@@ -198,6 +206,19 @@ export function MessageTimeline(props: Props) {
   });
 
   const virtualRows = virtualizer.getVirtualItems();
+
+  // Remember the real height of every row that has been drawn and measured.
+  useEffect(() => {
+    const width = Math.round((scrollRef.current?.clientWidth ?? 0) / 40);
+    const measured = (virtualizer as unknown as { elementsCache?: Map<unknown, unknown> }).elementsCache;
+    for (const row of virtualRows) {
+      if (measured && !measured.has(row.key)) continue;
+      measuredHeights.set(`${width}:${String(row.key)}`, row.size);
+    }
+    if (measuredHeights.size > MAX_MEASURED) {
+      for (const key of [...measuredHeights.keys()].slice(0, MAX_MEASURED / 4)) measuredHeights.delete(key);
+    }
+  });
   const oldestID = page?.oldestID;
 
   useEffect(() => {
@@ -739,7 +760,8 @@ export function MessageTimeline(props: Props) {
     nearBottomRef.current = nearBottom;
     rememberViewport(props.viewportMemory, chatID, element.scrollTop);
     if (nearBottom) setUnseenCount(0);
-    if (element.scrollTop < 90 && page?.hasOlder && !loadingOlder) void loadOlder();
+    // Like Telegram: start loading when two screens of history are left above, so it is already there when reached.
+    if (element.scrollTop < Math.max(90, element.clientHeight * 2) && page?.hasOlder && !loadingOlder) void loadOlder();
     if (nearBottom && page?.hasNewer && !loadingOlder) void loadNewer();
   };
 
