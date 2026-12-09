@@ -30,15 +30,17 @@ describe('AiProjectChatPanel (the AI Project block in every conversation card)',
     expect(await screen.findByText('Подключить AI Project')).toBeTruthy();
   });
 
-  it('shows the linked project with its overdue task, and opens it in the section', async () => {
+  it('shows the linked project with its overdue task, and opens the full card over the chat', async () => {
     mockFetch({ '/status': status(), '/chat-context': { ...fresh, projects: [project], missingProjectIds: [], suggestion: null } });
     const opened = vi.fn();
     window.addEventListener(OPEN_AIPROJECT_EVENT, (e) => opened((e as CustomEvent).detail));
     render(<AiProjectChatPanel chat={chat} catalogFolders={[]} />);
     expect(await screen.findByText('Налаштувати календар')).toBeTruthy();
     expect(screen.getByText('1 просроч.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /Карточка/ }));
-    expect(opened).toHaveBeenCalledWith({ id: 'p_clinic' });
+    fireEvent.click(screen.getByRole('button', { name: /Открыть карточку/ }));
+    expect(await screen.findByRole('dialog', { name: 'Проект AI Project' })).toBeTruthy(); // large card over the chat, not a section switch
+    expect(opened).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
     const original = screen.getByRole('link', { name: /AI Project/ }) as HTMLAnchorElement;
     expect(original.href).toBe('https://ai-project.app/projects/p_clinic');
     expect(original.rel).toContain('noopener');

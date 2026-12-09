@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CheckCircle2, LoaderCircle, TriangleAlert, X } from 'lucide-react';
 
 import { aiproject, type ApTask, type ApTaskInput, type ApWritePlan, type ApWriteResult } from '@/lib/aiproject';
@@ -40,7 +41,7 @@ export function WriteDialog({ title, buildPlan, form, canSubmit, onClose, onDone
   const confirm = (planId: string) => run(async () => { const result = await aiproject.confirm(planId); setStep({ kind: 'result', result }); if (result.ok) onDone(); });
   const close = () => { if (step.kind === 'review') void aiproject.cancel(step.plan.planId).catch(() => undefined); onClose(); };
 
-  return (
+  return createPortal(
     <div className="ap-modal-back" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) close(); }}>
       <div className="ap-modal" role="dialog" aria-modal="true" aria-label={title}>
         <header><b>{title}</b><button className="ap-icon" onClick={close} aria-label="Закрыть"><X size={14} /></button></header>
@@ -84,7 +85,8 @@ export function WriteDialog({ title, buildPlan, form, canSubmit, onClose, onDone
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

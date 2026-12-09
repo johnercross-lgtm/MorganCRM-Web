@@ -6,6 +6,21 @@
   --ap-accent: #5b9dff; --ap-accent-bg: #1d2f4d; --ap-good: #62b98a; --ap-bad: #e57373; --ap-warn: #e0b25a; --ap-hover: #202020;
   display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; color: var(--ap-text); background: var(--ap-bg); font-size: 12px;
 }
+/* Dialogs and the project overlay open inside the chat, outside .ap: they bring their own colour tokens. */
+.ap-modal-back {
+  --ap-bg: #0d0d0d; --ap-panel: #141414; --ap-card: #1a1a1a; --ap-line: #292929; --ap-text: #e6e6e6; --ap-dim: #8a8a8a; --ap-faint: #5e5e5e;
+  --ap-accent: #5b9dff; --ap-accent-bg: #1d2f4d; --ap-good: #62b98a; --ap-bad: #e57373; --ap-warn: #e0b25a; --ap-hover: #202020;
+}
+html[data-theme='light'] .ap-modal-back {
+  --ap-bg: #f7f7f7; --ap-panel: #f0f0f0; --ap-card: #ffffff; --ap-line: #dcdcdc; --ap-text: #252525; --ap-dim: #6f6f6f; --ap-faint: #a0a0a0;
+  --ap-accent: #1768f6; --ap-accent-bg: #e3edff; --ap-good: #1f8f63; --ap-bad: #c4564a; --ap-warn: #a8730f; --ap-hover: #e8e8e8;
+}
+.ap-modal-back button, .ap-modal-back input, .ap-modal-back select, .ap-modal-back textarea { font: inherit; color: inherit; }
+.ap-modal-back a { color: var(--ap-accent); text-decoration: none; }
+.ap-modal-back code { font-size: 11px; padding: 1px 5px; border-radius: 5px; background: var(--ap-hover); }
+.ap-modal-back .ap-muted { color: var(--ap-dim); } .ap-modal-back .ap-bad { color: var(--ap-bad); }
+.ap-modal-back .ap-spin { animation: ap-spin .8s linear infinite; }
+.ap-modal { font-size: 12.5px; }
 html[data-theme='light'] .ap {
   --ap-bg: #f7f7f7; --ap-panel: #f0f0f0; --ap-card: #ffffff; --ap-line: #dcdcdc; --ap-text: #252525; --ap-dim: #6f6f6f; --ap-faint: #a0a0a0;
   --ap-accent: #1768f6; --ap-accent-bg: #e3edff; --ap-good: #1f8f63; --ap-bad: #c4564a; --ap-warn: #a8730f; --ap-hover: #e8e8e8;
@@ -246,3 +261,21 @@ select.ap-pick:disabled { opacity: .55; cursor: progress; }
 @media (max-width: 700px) { .ap-tg-row { grid-template-columns: 1fr auto; } .ap-tg-text { grid-column: 1 / -1; order: 3; } }
 button.ap-p-task { width: 100%; padding: 2px 0; border: 0; background: transparent; text-align: left; cursor: pointer; } button.ap-p-task:hover span { color: var(--cc-text); text-decoration: underline; }
 .ap-p-more { justify-self: start; padding: 0; border: 0; background: transparent; color: var(--cc-muted); font-size: 11px; cursor: pointer; } .ap-p-more:hover { color: var(--cc-text); text-decoration: underline; }
+
+/* Large project card over the chat */
+.ap-overlay { z-index: 70; padding: 3vh 3vw; backdrop-filter: blur(3px); }
+.ap-overlay-card { position: relative; width: min(1180px, 100%); height: min(92vh, 100%); overflow: hidden; border: 1px solid var(--ap-line); border-radius: 18px; background: var(--ap-bg); color: var(--ap-text); box-shadow: 0 30px 100px rgba(0, 0, 0, .55); font-size: 13px; }
+.ap-overlay-card .ap-detail { height: 100%; overflow: auto; padding: 18px 22px 22px; }
+.ap-overlay-close { position: absolute; top: 12px; right: 14px; z-index: 2; width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--ap-line); border-radius: 9px; background: var(--ap-card); color: var(--ap-text); cursor: pointer; }
+.ap-overlay-close:hover { background: var(--ap-hover); }
+.ap-overlay-card .ap-detail-head { padding-right: 44px; }
+.ap-overlay-card .ap-detail-title h2 { font-size: 20px; }
+.ap-overlay-card .ap-facts { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.ap-overlay-card .ap-facts div { padding: 10px 12px; border-radius: 12px; box-shadow: 0 1px 0 rgba(0, 0, 0, .06); }
+.ap-overlay-card .ap-facts dt { font-size: 10px; letter-spacing: .06em; }
+.ap-overlay-card .ap-facts dd { font-size: 13.5px; font-weight: 600; }
+.ap-overlay-card .ap-kanban { grid-auto-columns: minmax(230px, 1fr); gap: 12px; }
+.ap-overlay-card .ap-col { padding: 10px; border-radius: 14px; min-height: 160px; }
+.ap-overlay-card .ap-task { padding: 10px 11px; border-radius: 11px; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); font-size: 12.5px; }
+.ap-overlay-card .ap-btn { min-height: 32px; font-size: 12.5px; }
+@media (max-width: 700px) { .ap-overlay { padding: 0; } .ap-overlay-card { border-radius: 0; height: 100%; } }

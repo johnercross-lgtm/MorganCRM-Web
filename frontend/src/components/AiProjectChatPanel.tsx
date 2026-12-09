@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, FolderKanban, LoaderCircle, Plug, RefreshCw, Search } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Maximize2, ExternalLink, FolderKanban, X, LoaderCircle, Plug, RefreshCw, Search } from 'lucide-react';
 
 import {
   aiproject, AiProjectError, deadlineLabel, statusTone, type ApCandidate, type ApChatContext, type ApOverview, type ApStatus,
 } from '@/lib/aiproject';
 import type { Chat, CRMFolder } from '@/lib/types';
 import { useAsync } from './aiproject/parts';
+import { ProjectDetail } from './aiproject/ProjectDetail';
 
 /** The workspace listens for this to open a project from a conversation's card. */
 export const OPEN_AIPROJECT_EVENT = 'morgancrm:open-aiproject';
@@ -57,6 +59,7 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
     return () => window.removeEventListener(AIPROJECT_CHANGED_EVENT, reload);
   }, []);
   const [showAll, setShowAll] = useState(false);
+  const [card, setCard] = useState<string | null>(null);
   useEffect(() => { setPicking(false); setQuery(''); setChoice(''); setError(''); }, [chat.id]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -97,6 +100,7 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
 
   return (
     <section className="cc-section ap-panel">
+      {card && <ProjectOverlay projectID={card} chat={chat} folders={catalogFolders} version={version} onClose={() => setCard(null)} onChanged={() => { window.dispatchEvent(new CustomEvent(AIPROJECT_CHANGED_EVENT)); }} />}
       {header}
       {c?.stale && <p className="ap-p-warn">AI Project недоступен — данные {Math.round(c.ageSec / 60)} мин назад.</p>}
       {err && <p className="ap-p-bad">{err}</p>}
@@ -107,7 +111,7 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
         const viaChat = p.linkedVia.includes('chat');
         return (
           <div key={p.id} className="ap-p-card">
-            <button type="button" className="ap-p-title" onClick={() => openAiProject(p.id)} title={p.name}>
+            <button type="button" className="ap-p-title" onClick={() => setCard(p.id)} title={p.name}>
               <span className={`ap-status-dot ${statusTone(p.status)}`} /><b>{p.name}</b>
             </button>
             <div className="ap-p-line">
@@ -117,12 +121,12 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
               {p.sameNameCount > 1 && <span className="ap-p-warn-inline" title="Есть другой проект с таким же названием">дубль названия</span>}
             </div>
             {p.openTasks.slice(0, showAll ? 50 : 6).map((t) => (
-              <button type="button" key={t.id} className={`ap-p-task ${t.overdue ? 'overdue' : ''}`} onClick={() => openAiProject(p.id)} title={t.title}><span>{t.title}</span><em>{deadlineLabel(t.deadline, today)}</em></button>
+              <button type="button" key={t.id} className={`ap-p-task ${t.overdue ? 'overdue' : ''}`} onClick={() => setCard(p.id)} title={t.title}><span>{t.title}</span><em>{deadlineLabel(t.deadline, today)}</em></button>
             ))}
             {p.openTasks.length > 6 && <button type="button" className="ap-p-more" onClick={() => setShowAll((x) => !x)}>{showAll ? 'Свернуть' : `Показать все (${p.openTasks.length})`}</button>}
             {p.tasks.open === 0 && <div className="ap-p-muted">Открытых задач нет</div>}
             <div className="ap-p-actions">
-              <button type="button" onClick={() => openAiProject(p.id)}>Карточка</button>
+              <button type="button" className="primary" onClick={() => setCard(p.id)}><Maximize2 size={11} /> Открыть карточку</button>
               <a href={p.url} target="_blank" rel="noopener noreferrer" title="Открыть в AI Project"><ExternalLink size={11} /> AI Project</a>
               {viaChat
                 ? <button type="button" disabled={busy} onClick={() => void act(() => aiproject.unlink(p.id, 'chat', chat.id))}>Отвязать</button>
@@ -175,5 +179,23 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
         </div>
       )}
     </section>
+  );
+}
+
+/** The whole project card in a large layer over the conversation: kanban with drag and drop, tasks, analysis, history. */
+function ProjectOverlay({ projectID, chat, folders, version, onClose, onChanged }: { projectID: string; chat: Chat; folders: CRMFolder[]; version: number; onClose: () => void; onChanged: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.ap-modal-back:not(.ap-overlay)')) { e.stopPropagation(); onClose(); } };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [onClose]);
+  return createPortal(
+    <div className="ap-modal-back ap-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="ap-overlay-card ap" role="dialog" aria-modal="true" aria-label="Проект AI Project">
+        <button type="button" className="ap-overlay-close" onClick={onClose} aria-label="Закрыть" title="Закрыть (Esc)"><X size={15} /></button>
+        <ProjectDetail projectID={projectID} folders={folders} chats={[chat]} version={version} onOpenChat={() => onClose()} onChanged={onChanged} />
+      </div>
+    </div>,
+    document.body,
   );
 }

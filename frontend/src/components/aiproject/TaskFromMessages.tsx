@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { LoaderCircle, X } from 'lucide-react';
 
 import { aiproject, type ApChatContext, type ApStatus } from '@/lib/aiproject';
@@ -58,7 +59,7 @@ export function TaskFromMessagesAiProject({ chat, catalogFolders, messages, onCl
     : !status.writesEnabled ? 'Запись в AI Project выключена. Включите её в карточке любого вашего проекта: «только чтение · включить запись».'
     : context && context.projects.length > 0 ? 'Задачи можно создавать только в своих проектах, а связанный с этим чатом проект — чужой.'
     : 'Этот чат не связан с проектом AI Project. Свяжите его в правой панели («Выбрать проект…»).';
-  return (
+  return createPortal(
     <div className="ap-modal-back" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="ap-modal" role="dialog" aria-modal="true" aria-label="Задача в AI Project">
         <header><b>Задача в AI Project</b><button className="ap-icon" onClick={onClose} aria-label="Закрыть"><X size={14} /></button></header>
@@ -70,6 +71,7 @@ export function TaskFromMessagesAiProject({ chat, catalogFolders, messages, onCl
           </footer>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
