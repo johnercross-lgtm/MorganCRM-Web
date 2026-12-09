@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Archive, Clock3, CircleHelp, Coins, Crosshair, Folder, FolderKanban, House, MessageCircleMore, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, PanelRight, Settings, SlidersHorizontal, Sun,
+  Archive, Briefcase, Clock3, CircleHelp, Coins, Crosshair, Folder, FolderKanban, House, MessageCircleMore, ImagePlus, Inbox, LoaderCircle, MessagesSquare, Moon, PanelRight, Settings, SlidersHorizontal, Sun,
 } from 'lucide-react';
 import { AuthScreen } from './AuthScreen';
 import { CRMInspector } from './CRMInspector';
@@ -12,6 +12,8 @@ import { InstagramFormatter } from './InstagramFormatter';
 import { AgentProjects } from './AgentProjects';
 import { WhatsAppWorkspace } from './WhatsAppWorkspace';
 import { AzerothWorkspace } from './azeroth/AzerothWorkspace';
+import { AiProjectWorkspace } from './aiproject/AiProjectWorkspace';
+import { OPEN_AIPROJECT_EVENT } from './AiProjectChatPanel';
 import { toMessage } from '@/lib/whatsapp-channel';
 import type { WhatsAppChat, WhatsAppMessage } from '@/lib/whatsapp';
 import { MessageTimeline } from './MessageTimeline';
@@ -79,6 +81,15 @@ export function MorganCRMWorkspace() {
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [whatsappOpen, setWhatsappOpen] = useState(false);
   const [azerothOpen, setAzerothOpen] = useState(false);
+  const [aiprojectOpen, setAiprojectOpen] = useState(false);
+  const [aiprojectFocus, setAiprojectFocus] = useState<{ id: string; nonce: number } | undefined>();
+  // A conversation's card asks the workspace to open a project in the AI Project section (declared here: hooks must precede the early returns).
+  const openAiprojectRef = useRef<(projectID?: string) => void>(() => undefined);
+  useEffect(() => {
+    const handler = (event: Event) => openAiprojectRef.current((event as CustomEvent<{ id?: string }>).detail?.id);
+    window.addEventListener(OPEN_AIPROJECT_EVENT, handler);
+    return () => window.removeEventListener(OPEN_AIPROJECT_EVENT, handler);
+  }, []);
   const [agentFocus, setAgentFocus] = useState<{ name: string; nonce: number }>();
   const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
   const [targetMessageID, setTargetMessageID] = useState<string>();
@@ -478,7 +489,7 @@ export function MorganCRMWorkspace() {
     );
     setCommandMode(undefined);
     setInstagramOpen(false);
-    setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false);
+    setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setAiprojectOpen(false);
     setSettingsOpen(false);
     setTargetMessageID(messageID);
     setActiveChatID(chatID);
@@ -837,7 +848,7 @@ export function MorganCRMWorkspace() {
       setInstagramOpen(false);
       setActiveChatID(undefined);
       setMobileCardOpen(false);
-      setAzerothOpen(false);
+      setAzerothOpen(false); setAiprojectOpen(false);
       setAgentsOpen(true);
       setAgentFocus((current) => ({ name, nonce: (current?.nonce ?? 0) + 1 }));
     };
@@ -974,7 +985,7 @@ export function MorganCRMWorkspace() {
   const selectLane = useCallback((next: string) => {
     if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
     setInstagramOpen(false);
-    setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false);
+    setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setAiprojectOpen(false);
     setSettingsOpen(false);
     setActiveChatID(undefined);
     setTargetMessageID(undefined);
@@ -995,7 +1006,7 @@ export function MorganCRMWorkspace() {
   const selectSidebarAspect = useCallback((next: SidebarAspect) => {
     if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
     setInstagramOpen(false);
-    setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false);
+    setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setAiprojectOpen(false);
     setSettingsOpen(false);
     setActiveChatID(undefined);
     setTargetMessageID(undefined);
@@ -1099,17 +1110,24 @@ export function MorganCRMWorkspace() {
           />
   );
 
-  const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen;
-  const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen;
-  const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen;
+  const showFocus = lane === 'focus' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen && !aiprojectOpen;
+  const showChatHub = sidebarAspect === 'space' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen && !aiprojectOpen;
+  const showProjects = sidebarAspect === 'projects' && !activeChat && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen && !aiprojectOpen;
 
   // Which single screen a phone shows: the open chat, a full page, or the chat list.
   // Bottom tabs, in bar order; swiping left/right on a tab screen walks this list.
-  const openInstagram = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setActiveChatID(undefined); setInstagramOpen(true); };
-  const openAgents = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setActiveChatID(undefined); setAgentsOpen(true); };
-  const openWhatsapp = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setAgentsOpen(false); setAzerothOpen(false); setActiveChatID(undefined); setWhatsappOpen(true); };
-  const openAzeroth = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setActiveChatID(undefined); setAzerothOpen(true); };
-  const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
+  const openInstagram = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setAiprojectOpen(false); setActiveChatID(undefined); setInstagramOpen(true); };
+  const openAgents = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setAiprojectOpen(false); setActiveChatID(undefined); setAgentsOpen(true); };
+  const openWhatsapp = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setAgentsOpen(false); setAzerothOpen(false); setAiprojectOpen(false); setActiveChatID(undefined); setWhatsappOpen(true); };
+  const openAzeroth = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setSettingsOpen(false); setInstagramOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setAiprojectOpen(false); setActiveChatID(undefined); setAzerothOpen(true); };
+  const openAiproject = (projectID?: string) => {
+    if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined);
+    setSettingsOpen(false); setInstagramOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setMobileCardOpen(false);
+    setActiveChatID(undefined); setAiprojectOpen(true);
+    if (projectID) setAiprojectFocus((current) => ({ id: projectID, nonce: (current?.nonce ?? 0) + 1 }));
+  };
+  openAiprojectRef.current = openAiproject;
+  const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setAiprojectOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
   const mobileTabs: (() => void)[] = [
     () => selectSidebarAspect('space'),
     () => selectSidebarAspect('focus'),
@@ -1120,7 +1138,7 @@ export function MorganCRMWorkspace() {
     openInstagram,
     openSettings,
   ];
-  const mobileTabIndex = settingsOpen ? 7 : instagramOpen ? 6 : agentsOpen || whatsappOpen || azerothOpen ? 5
+  const mobileTabIndex = settingsOpen ? 7 : instagramOpen ? 6 : agentsOpen || whatsappOpen || azerothOpen || aiprojectOpen ? 5
     : sidebarAspect === 'space' ? 0 : sidebarAspect === 'focus' ? 1 : sidebarAspect === 'chats' ? 2
     : sidebarAspect === 'triage' ? 4 : 3;
   // What a swipe means on this screen; the gesture engine (lib/swipe-nav) reads it live.
@@ -1175,13 +1193,13 @@ export function MorganCRMWorkspace() {
   };
   const onTabCancel = () => { tabDrag.current = undefined; peekTab(-1); };
 
-  const mobileScreen = activeChat ? 'chat' : showFocus || showChatHub || showProjects || settingsOpen || instagramOpen || agentsOpen || whatsappOpen || azerothOpen ? 'main' : 'list';
+  const mobileScreen = activeChat ? 'chat' : showFocus || showChatHub || showProjects || settingsOpen || instagramOpen || agentsOpen || whatsappOpen || azerothOpen || aiprojectOpen ? 'main' : 'list';
 
   return (
     <PeopleProvider value={peopleActions}>
-    <div ref={shellRef} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen || agentsOpen || whatsappOpen || azerothOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''} ${agentsOpen || whatsappOpen || azerothOpen ? 'agents-app-workspace' : ''}`}>
+    <div ref={shellRef} className={`app-shell m-${mobileScreen} ${mobileCardOpen ? 'm-card-open' : ''} ${!activeChatID ? 'no-inspector' : ''} ${showFocus || settingsOpen || instagramOpen || agentsOpen || whatsappOpen || azerothOpen || aiprojectOpen ? 'focus-workspace' : ''} ${instagramOpen ? 'instagram-app-workspace' : ''} ${agentsOpen || whatsappOpen || azerothOpen || aiprojectOpen ? 'agents-app-workspace' : ''}`}>
       <nav className="icon-rail" aria-label="Главная навигация" ref={tabBar} onPointerDown={onTabDown} onPointerMove={onTabMove} onPointerUp={onTabUp} onPointerCancel={onTabCancel}>
-        <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
+        <button className={`rail-logo ${sidebarAspect === 'space' && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen && !aiprojectOpen && !activeChat ? 'selected' : ''}`} data-label="Главная" aria-label="Пространство" title="Пространство" onClick={() => selectSidebarAspect('space')}><House size={18} /></button>
         <div className="rail-group">
           <RailButton short="Фокус" title="Фокус" active={sidebarAspect === 'focus'} onClick={() => selectSidebarAspect('focus')}><Crosshair size={19} /></RailButton>
           <RailButton short="Чаты" title="Сообщения" badge={unreadChatCount} active={sidebarAspect === 'chats'} onClick={() => selectLane(isMessageLane(lane) ? lane : 'all')}><MessagesSquare size={19} /></RailButton>
@@ -1189,6 +1207,7 @@ export function MorganCRMWorkspace() {
           <RailButton short="Разбор" title="Разбор" active={sidebarAspect === 'triage'} onClick={() => selectSidebarAspect('triage')}><Inbox size={19} /></RailButton>
           <RailButton short="WhatsApp" title="WhatsApp" active={whatsappOpen} onClick={openWhatsapp}><MessageCircleMore size={19} /></RailButton>
           <RailButton short="Azeroth" title="Azeroth Capital" active={azerothOpen} onClick={openAzeroth}><Coins size={19} /></RailButton>
+          <RailButton short="Проекты" title="AI Project: корпоративные проекты" active={aiprojectOpen} onClick={() => openAiproject()}><Briefcase size={19} /></RailButton>
           <RailButton short="Агенты" title="Проекты агентов" active={agentsOpen} onClick={openAgents}><FolderKanban size={19} /></RailButton>
           <RailButton short="Insta" title="Instagram Formatter" active={instagramOpen} onClick={openInstagram}><ImagePlus size={19} /></RailButton>
         </div>
@@ -1240,6 +1259,8 @@ export function MorganCRMWorkspace() {
             onReloadCalendar={reloadCalendar}
             onConnectCalendar={connectCalendar}
           />
+        ) : aiprojectOpen ? (
+          <AiProjectWorkspace chats={allChats} catalog={catalog} onOpenChat={(chatID) => openChat(chatID)} focus={aiprojectFocus} />
         ) : azerothOpen ? (
           <AzerothWorkspace />
         ) : whatsappOpen ? (
@@ -1461,7 +1482,7 @@ export function MorganCRMWorkspace() {
         </div>
       )}
 
-      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen && <div className="mobile-card-sheet"><div className="mobile-card-bar"><strong>Карточка клиента</strong><button type="button" onClick={() => setMobileCardOpen(false)}>Готово</button></div><CRMInspector
+      {activeChatID && !showFocus && !settingsOpen && !instagramOpen && !agentsOpen && !whatsappOpen && !azerothOpen && !aiprojectOpen && <div className="mobile-card-sheet"><div className="mobile-card-bar"><strong>Карточка клиента</strong><button type="button" onClick={() => setMobileCardOpen(false)}>Готово</button></div><CRMInspector
         context={activeContext}
         actions={chatActions}
         catalogActions={catalogActions}

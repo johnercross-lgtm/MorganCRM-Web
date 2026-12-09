@@ -293,6 +293,7 @@ async function stopFromState() {
   stopProcessGroup(state.frontendPid);
   stopProcessGroup(state.whatsappPid);
   stopProcessGroup(state.azerothPid);
+  stopProcessGroup(state.aiprojectPid);
   stopProcessGroup(state.backendPid);
   await ensureExited(state.backendPid, 'Backend');
   clearState();
@@ -395,17 +396,32 @@ async function serve() {
   } else {
     process.stdout.write('ℹ️ Azeroth Capital не запущен: нет azeroth/src/server.mjs или занят порт 8083.\n');
   }
+  // AI Project (read-only service, own session, tokens in the Keychain). Optional like Azeroth: its failure must not take the CRM down.
+  const aiprojectToken = randomBytes(24).toString('hex');
+  const aiprojectDirectory = resolve(root, 'aiproject');
+  let aiprojectProcess;
+  if (existsSync(resolve(aiprojectDirectory, 'src', 'server.mjs')) && await portIsAvailable(8084)) {
+    aiprojectProcess = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', resolve(aiprojectDirectory, 'src', 'server.mjs')], {
+      cwd: aiprojectDirectory, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, MORGANCRM_AIPROJECT_TOKEN: aiprojectToken, MORGANCRM_AIPROJECT_PORT: '8084' },
+    });
+    attachOutput(aiprojectProcess, 'AIProject');
+    aiprojectProcess.on('exit', (code) => { if (!stopping) process.stderr.write(`[AIProject] завершился (${code ?? 'unknown'}); остальное продолжает работать.\n`); });
+  } else {
+    process.stdout.write('ℹ️ AI Project не запущен: нет aiproject/src/server.mjs или занят порт 8084.\n');
+  }
   const frontendProcess = spawn('npm', ['run', production ? 'start' : 'dev', '--prefix', 'frontend', '--', '--port', String(frontendPort)], {
     cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, MORGANCRM_WA_TOKEN: whatsappProcess ? whatsappToken : '', MORGANCRM_WA_PORT: '8082', MORGANCRM_AZEROTH_TOKEN: azerothProcess ? azerothToken : '', MORGANCRM_AZEROTH_PORT: '8083' },
+    env: { ...process.env, MORGANCRM_WA_TOKEN: whatsappProcess ? whatsappToken : '', MORGANCRM_WA_PORT: '8082', MORGANCRM_AZEROTH_TOKEN: azerothProcess ? azerothToken : '', MORGANCRM_AZEROTH_PORT: '8083', MORGANCRM_AIPROJECT_TOKEN: aiprojectProcess ? aiprojectToken : '', MORGANCRM_AIPROJECT_PORT: '8084' },
   });
   children.push(backendProcess, frontendProcess);
   if (whatsappProcess) children.push(whatsappProcess);
   if (azerothProcess) children.push(azerothProcess);
+  if (aiprojectProcess) children.push(aiprojectProcess);
   attachOutput(backendProcess, 'MorganCRM API');
   attachOutput(frontendProcess, 'MorganCRM Web');
   for (const [index, child] of children.entries()) {
-    if (child === whatsappProcess || child === azerothProcess) continue; // optional: its failure must not take the CRM down
+    if (child === whatsappProcess || child === azerothProcess || child === aiprojectProcess) continue; // optional: its failure must not take the CRM down
     const label = index === 0 ? 'MorganCRM API' : 'MorganCRM Web';
     child.on('error', (error) => { process.stderr.write(`[${label}] ${error.message}\n`); stop(1); });
     child.on('exit', (code, signal) => {
@@ -424,6 +440,7 @@ async function serve() {
     frontendPid: frontendProcess.pid,
     whatsappPid: whatsappProcess?.pid,
     azerothPid: azerothProcess?.pid,
+    aiprojectPid: aiprojectProcess?.pid,
     frontendPort,
     startedAt: new Date().toISOString(),
   });

@@ -16,6 +16,7 @@ import { MeetingInviteDialog } from './MeetingInviteDialog';
 import { ClientResources } from './ClientResources';
 import { ChatAvatar } from './ChatAvatar';
 import { ClientTasksPanel } from './ClientTasksPanel';
+import { AiProjectChatPanel } from './AiProjectChatPanel';
 import {
   chatFolders, folderTree, formatDueDate, formatTaskDue, isTaskOverdue,
   lookup, PRIORITY_TITLES, statusChoices, statusOf, vocabularyTitle, VISIBILITY_TITLES,
@@ -269,6 +270,8 @@ export function CRMInspector({
           </span>
           <ChevronRight size={15} className="cc-tasks-button-chevron" />
         </button>
+
+        <AiProjectChatPanel chat={chat} catalogFolders={catalog.folders} />
 
         <button type="button" className="cc-secondary-button" onClick={() => setMeetingOpen(true)}>
           <CalendarClock size={15} /> Пригласить на встречу

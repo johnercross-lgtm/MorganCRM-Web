@@ -8,6 +8,6 @@
     "stop": "node scripts/dev.mjs --stop",
     "dev": "node scripts/dev.mjs",
     "build": "npm run build --prefix frontend",
-    "test": "npm run test --prefix frontend && npm run test --prefix azeroth"
+    "test": "npm run test --prefix frontend && npm run test --prefix azeroth && npm run test --prefix aiproject"
   }
 }

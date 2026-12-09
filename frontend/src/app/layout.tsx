@@ -7,6 +7,7 @@ import './focus-calendar.css';
 import './bots.css';
 import './whatsapp.css';
 import './azeroth.css';
+import './aiproject.css';
 import './materials.css';
 import './client-card.css';
 
