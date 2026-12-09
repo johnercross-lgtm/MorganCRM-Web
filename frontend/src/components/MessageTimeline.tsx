@@ -88,6 +88,25 @@ type Props = {
   onOpenBeside?: () => void;
 };
 
+/** Rough height of a timeline row from its text and attachments; measured exactly once it is drawn. */
+function estimateRowHeight(entry?: { message: Message; members: Message[] }): number {
+  if (!entry) return 96;
+  const { message, members } = entry;
+  const text = message.text ?? '';
+  const lines = text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 54)), 0);
+  let height = 52 + (text ? lines * 21 : 0);
+  const media = message.media;
+  if (members.length > 1) height += Math.ceil(members.length / 2) * 190;
+  else if (media?.kind === 'photo' || media?.kind === 'video') {
+    const ratio = media.width && media.height ? media.width / media.height : 4 / 3;
+    height += Math.round(Math.min(380, Math.max(120, 330 / ratio)));
+  } else if (media) height += 64;
+  return Math.min(900, height);
+}
+
+/** Telegram takes files up to 2 GB from an ordinary account; they are streamed, not held in memory. */
+const MAX_UPLOAD_BYTES = 2 * 1000 * 1024 * 1024;
+
 /** What Telegram says may be done with one message. Asked, never assumed. */
 type MessageCapabilities = { canBeEdited: boolean; canBeDeletedForSelf: boolean; canBeDeletedForAll: boolean };
 
@@ -168,9 +187,11 @@ export function MessageTimeline(props: Props) {
   const virtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 96,
+    // A close guess of each row's height, so rows measured later hardly change the layout under the person's finger.
+    estimateSize: (index) => estimateRowHeight(entries[index]),
     initialRect: { width: 1200, height: 640 },
-    overscan: 10,
+    // Rows well outside the screen are already drawn and measured, so corrections happen out of sight while scrolling.
+    overscan: 24,
     getItemKey: (index) => entries[index]?.key ?? index,
   });
 
@@ -2864,12 +2885,12 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
     if (!files?.length) return;
 
     const selected = Array.from(files);
-    const tooLarge = selected.filter((file) => file.size > 64 * 1024 * 1024);
-    const valid = selected.filter((file) => file.size > 0 && file.size <= 64 * 1024 * 1024);
+    const tooLarge = selected.filter((file) => file.size > MAX_UPLOAD_BYTES);
+    const valid = selected.filter((file) => file.size > 0 && file.size <= MAX_UPLOAD_BYTES);
 
     if (tooLarge.length > 0) {
       window.alert(
-        `Не добавлены файлы больше 64 МБ:\n${tooLarge.map((file) => file.name).join('\n')}`,
+        `Не добавлены файлы больше 2 ГБ (предел Telegram):\n${tooLarge.map((file) => file.name).join('\n')}`,
       );
     }
 

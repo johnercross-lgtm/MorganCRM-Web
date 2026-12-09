@@ -64,14 +64,17 @@ async function forward(request: NextRequest): Promise<Response> {
 
   // The event stream stays open for as long as the page does; it ends when the page leaves.
   const streaming = incoming.pathname === '/api/events/stream';
+  // A big file is passed on as a stream (never held in memory) and may take longer than an ordinary request.
+  const bigUpload = request.method === 'POST' && /^\/api\/chats\/[^/]+\/media\/upload$/.test(incoming.pathname);
   try {
     const upstream = await fetch(`${backendOrigin}${incoming.pathname}${incoming.search}`, {
       method: request.method,
       headers,
-      body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
+      body: request.method === 'GET' || request.method === 'HEAD' ? undefined : bigUpload ? request.body : await request.arrayBuffer(),
+      ...(bigUpload ? { duplex: 'half' } : {}),
       cache: 'no-store',
       redirect: 'manual',
-      signal: streaming ? request.signal : AbortSignal.timeout(120_000),
+      signal: streaming ? request.signal : AbortSignal.timeout(bigUpload ? 60 * 60_000 : 120_000),
     });
     const responseHeaders = new Headers();
     for (const name of [

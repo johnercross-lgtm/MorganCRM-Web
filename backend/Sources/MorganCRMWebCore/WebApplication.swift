@@ -358,6 +358,47 @@ public enum WebApplication {
             do { return try await telegram.sendMedia(chatID: chatID, input: input) }
             catch { throw httpError(error) }
         }
+        // A large file travels as the raw request body (not base64 inside JSON) and is written to disk piece by piece, so a
+        // video of a gigabyte never sits in memory. Details ride in the query string.
+        router.post("/api/chats/{chatID}/media/upload") { request, context async throws -> MessageDTO in
+            let chatID = try requireChatID(context)
+            let query = request.uri.queryParameters
+            let rawName = String(query["fileName"] ?? "")
+            let safeName = URL(fileURLWithPath: rawName).lastPathComponent
+            guard !safeName.isEmpty, safeName != ".", safeName != ".." else { throw HTTPError(.badRequest, message: "Нет имени файла.") }
+            let root = try AppPaths.uploadsDirectory()
+            let fileURL = root.appendingPathComponent(UUID().uuidString).appendingPathComponent(safeName)
+            try AppPaths.createPrivateDirectory(fileURL.deletingLastPathComponent())
+            guard FileManager.default.createFile(atPath: fileURL.path, contents: nil, attributes: [.posixPermissions: NSNumber(value: 0o600)]) else {
+                throw HTTPError(.internalServerError, message: "Не удалось создать файл для загрузки.")
+            }
+            var total: Int64 = 0
+            do {
+                let handle = try FileHandle(forWritingTo: fileURL)
+                defer { try? handle.close() }
+                for try await buffer in request.body {
+                    total += Int64(buffer.readableBytes)
+                    guard total <= TelegramEngine.maxStreamedUploadBytes else { throw HTTPError(.contentTooLarge, message: "Файл больше 2 ГБ: Telegram такой не принимает.") }
+                    try handle.write(contentsOf: Data(buffer: buffer))
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+                throw error
+            }
+            guard total > 0 else {
+                try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+                throw HTTPError(.badRequest, message: "Файл пустой.")
+            }
+            let flag = { (name: String) -> Bool in query[Substring(name)].map { String($0) == "1" } ?? false }
+            let input = SendMediaInput(
+                fileName: safeName, mimeType: String(query["mimeType"] ?? "application/octet-stream"), dataBase64: "",
+                caption: query["caption"].map(String.init), replyToMessageID: query["replyTo"].map(String.init),
+                asVideoNote: flag("asVideoNote"), duration: query["duration"].flatMap { Int(String($0)) },
+                asFile: flag("asFile"), asVoice: flag("asVoice")
+            )
+            do { return try await telegram.sendMediaFile(chatID: chatID, fileURL: fileURL, byteCount: Int(total), input: input) }
+            catch { throw httpError(error) }
+        }
         router.post("/api/chats/{chatID}/media/album") { request, context async throws -> [MessageDTO] in
             let chatID = try requireChatID(context)
             let input = try await request.decode(as: SendAlbumInput.self, context: context)

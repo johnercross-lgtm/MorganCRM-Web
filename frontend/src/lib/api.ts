@@ -177,6 +177,23 @@ const telegramApi = {
         }),
       },
     ),
+  /** A large file goes as the raw request body, not base64 inside JSON: no memory blow-up and no 64 MB ceiling (limit: 2 GB). */
+  sendMediaRaw: (
+    chatID: string,
+    file: File,
+    caption: string,
+    replyToMessageID?: string,
+    options?: { asVideoNote?: boolean; asFile?: boolean; asVoice?: boolean; duration?: number },
+  ) => {
+    const query = new URLSearchParams({ fileName: file.name, mimeType: file.type || 'application/octet-stream' });
+    if (caption) query.set('caption', caption);
+    if (replyToMessageID) query.set('replyTo', replyToMessageID);
+    if (options?.asVideoNote) query.set('asVideoNote', '1');
+    if (options?.asFile) query.set('asFile', '1');
+    if (options?.asVoice) query.set('asVoice', '1');
+    if (options?.duration) query.set('duration', String(options.duration));
+    return request<Message>(`/chats/${id(chatID)}/media/upload?${query}`, { method: 'POST', body: file, headers: { 'content-type': file.type || 'application/octet-stream' } });
+  },
   sendAlbum: (
     chatID: string,
     files: { fileName: string; mimeType: string; dataBase64: string }[],

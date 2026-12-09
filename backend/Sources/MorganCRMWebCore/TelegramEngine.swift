@@ -372,6 +372,16 @@ actor TelegramEngine {
         try AppPaths.createPrivateDirectory(fileURL.deletingLastPathComponent())
         try data.write(to: fileURL, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: fileURL.path)
+        return try await sendMediaFile(chatID: chatID, fileURL: fileURL, byteCount: data.count, input: input)
+    }
+
+    /// Largest file the browser may stream in (Telegram's own limit for an ordinary account).
+    static let maxStreamedUploadBytes: Int64 = 2 * 1_000 * 1_024 * 1_024
+
+    /// Sends a file that is already on disk: the shared tail of the small base64 upload and the large streamed upload.
+    func sendMediaFile(chatID: Int64, fileURL: URL, byteCount: Int, input: SendMediaInput) async throws -> MessageDTO {
+        guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
+        let safeName = fileURL.lastPathComponent
 
         let file: [String: Any] = [
             "@type": "inputFileLocal",
@@ -401,7 +411,7 @@ actor TelegramEngine {
                 )
             } catch {
                 SendTrace.log("http.sendVideoNote.transcodeFailed", chat: chatID, [
-                    "mime": normalizedMimeType, "bytes": String(data.count), "error": String(describing: error)
+                    "mime": normalizedMimeType, "bytes": String(byteCount), "error": String(describing: error)
                 ])
                 throw EngineError.invalidVideoNoteFormat
             }
@@ -444,7 +454,7 @@ actor TelegramEngine {
         if let note = videoNoteDiagnostics {
             let encodedBytes = (try? FileManager.default.attributesOfItem(atPath: note.video.path)[.size] as? NSNumber)?.intValue ?? 0
             SendTrace.log("http.sendVideoNote.request", chat: chatID, [
-                "type": "inputMessageVideoNote", "sourceMime": normalizedMimeType, "sourceBytes": String(data.count),
+                "type": "inputMessageVideoNote", "sourceMime": normalizedMimeType, "sourceBytes": String(byteCount),
                 "source": "\(note.sourceWidth)x\(note.sourceHeight)", "length": String(note.length),
                 "duration": String(note.duration), "encodedBytes": String(encodedBytes),
                 "thumbnail": note.thumbnail.map { "\($0.width)x\($0.height)" } ?? "-"
@@ -2697,7 +2707,7 @@ actor TelegramEngine {
             case .telegramNotReady: "Сначала завершите вход в Telegram."
             case .emptyMessage: "Введите текст сообщения."
             case .invalidScheduledDate: "Выберите время в будущем для отложенного сообщения."
-            case .invalidMedia: "Файл пустой, повреждён или больше 64 МБ."
+            case .invalidMedia: "Файл пустой, повреждён или слишком большой."
             case .invalidVideoNoteFormat: "Не удалось подготовить Telegram-кружок: macOS не прочитал запись. Запишите видео в MP4 (Chrome или Safari)."
             case .mediaUnavailable: "Файл Telegram пока недоступен."
             case .mediaTooLarge: "Файл больше допустимого размера для просмотра в браузере."

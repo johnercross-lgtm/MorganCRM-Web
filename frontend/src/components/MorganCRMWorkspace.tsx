@@ -796,17 +796,10 @@ export function MorganCRMWorkspace() {
       duration?: number;
     },
   ) => {
-    const dataBase64 = await fileAsBase64(file);
-
-    const message = await api.sendMedia(
-      chatID,
-      file.name,
-      file.type || 'application/octet-stream',
-      dataBase64,
-      caption,
-      replyTo,
-      options,
-    );
+    // Small files keep the JSON path; anything big is streamed as it is (base64 would swell it by a third and hold it in memory).
+    const message = file.size > 16 * 1024 * 1024
+      ? await api.sendMediaRaw(chatID, file, caption, replyTo, options)
+      : await api.sendMedia(chatID, file.name, file.type || 'application/octet-stream', await fileAsBase64(file), caption, replyTo, options);
 
     store.dispatch({
       type: 'send.acknowledged',
