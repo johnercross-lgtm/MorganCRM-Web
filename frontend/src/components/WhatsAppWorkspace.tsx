@@ -62,6 +62,9 @@ export function WhatsAppWorkspace() {
         setMessages((current) => current.map((message) => (message.chatID === update.chatID && message.id === update.id ? { ...message, status: update.status } : message)));
       } else if (data.type === 'history') {
         loadChats();
+      } else if (data.type === 'account') {
+        // Another number is now active: the old number's chats must not stay on screen.
+        setChats([]); setSelected(undefined); setMessages([]); loadChats();
       }
     };
     return () => { closed = true; source.close(); };

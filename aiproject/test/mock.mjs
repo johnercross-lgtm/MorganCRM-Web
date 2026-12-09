@@ -8,6 +8,7 @@ import http from 'node:http';
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 export const jwt = (claims) => `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(claims)}.fake-signature`;
 
+export const SECOND_USER = { email: 'second@example.test', password: 'second-password-2', legacyId: 'u_other', id: '22222222-2222-4222-8222-222222222222', name: 'Денис', role: 'integrator' };
 export const DEMO_USER = { email: 'demo@example.test', password: 'demo-password-1', legacyId: 'u_me', id: '11111111-1111-4111-8111-111111111111', name: 'Евгений', role: 'integrator' };
 
 const day = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
@@ -71,12 +72,14 @@ export function demoSeed() {
 export async function startMock({ seed = demoSeed(), accessTtlSec = 3600, port = 0 } = {}) {
   const state = { requests: [], refreshValid: new Set(), counter: 0, mode: 'ok', accessTtlSec, user: DEMO_USER, tokenAge: new Map(), seed };
 
-  const issue = () => {
+  state.latest = new Map(); state.owner = new Map();
+  const issue = (who = DEMO_USER) => {
     state.counter += 1;
     const refresh = `refresh-${state.counter}`;
-    state.refreshValid = new Set([refresh]); // rotation: only the newest refresh token works
+    state.latest.set(who.email, refresh); state.owner.set(refresh, who);
+    state.refreshValid = new Set(state.latest.values()); // rotation: only the newest refresh token of each account works
     const iat = Math.floor(Date.now() / 1000);
-    const access = jwt({ sub: DEMO_USER.id, email: DEMO_USER.email, role: 'authenticated', iat, exp: iat + state.accessTtlSec, user_metadata: { legacy_id: DEMO_USER.legacyId, name: DEMO_USER.name, role: DEMO_USER.role } });
+    const access = jwt({ sub: who.id, email: who.email, role: 'authenticated', iat, exp: iat + state.accessTtlSec, user_metadata: { legacy_id: who.legacyId, name: who.name, role: who.role } });
     state.validAccess = access;
     return { access_token: access, refresh_token: refresh, expires_in: state.accessTtlSec, token_type: 'bearer' };
   };
@@ -95,16 +98,19 @@ export async function startMock({ seed = demoSeed(), accessTtlSec = 3600, port =
       const body = JSON.parse(raw || '{}');
       const grant = url.searchParams.get('grant_type');
       if (grant === 'password') {
-        if (body.email === DEMO_USER.email && body.password === DEMO_USER.password) return send(200, issue());
+        for (const who of [DEMO_USER, SECOND_USER]) if (body.email === who.email && body.password === who.password) return send(200, issue(who));
         return send(400, { error: 'invalid_grant', error_description: 'Invalid login credentials' });
       }
       if (grant === 'refresh_token') {
-        if (state.refreshValid.has(body.refresh_token)) return send(200, issue());
+        if (state.refreshValid.has(body.refresh_token)) return send(200, issue(state.owner.get(body.refresh_token) ?? DEMO_USER));
         return send(400, { error: 'invalid_grant', error_description: 'Invalid Refresh Token: Already Used' });
       }
       return send(400, { error: 'unsupported_grant_type' });
     }
-    if (url.pathname === '/auth/v1/logout' && req.method === 'POST') { state.refreshValid = new Set(); return send(204, {}); }
+    if (url.pathname === '/auth/v1/logout' && req.method === 'POST') {
+      try { const c = JSON.parse(Buffer.from(String(req.headers.authorization ?? '').replace(/^Bearer /, '').split('.')[1], 'base64url').toString()); state.latest.delete(c.email); } catch { state.latest.clear(); }
+      state.refreshValid = new Set(state.latest.values()); return send(204, {});
+    }
 
     if (url.pathname.startsWith('/rest/v1/')) {
       const auth = String(req.headers.authorization ?? '').replace(/^Bearer /, '');

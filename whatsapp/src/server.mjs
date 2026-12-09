@@ -10,18 +10,20 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 
 import { openStore } from './store.mjs';
+import { createAccounts } from './accounts.mjs';
 import { chatNumber, isChatNumber, isGroup, jidUser, phoneAlias, prettyJid, previewOf, describe, toRow, unwrap } from './normalize.mjs';
 
 const PORT = Number(process.env.MORGANCRM_WA_PORT ?? 8082);
 const TOKEN = process.env.MORGANCRM_WA_TOKEN ?? '';
 const DATA = process.env.MORGANCRM_WA_DATA ?? join(homedir(), 'Library', 'Application Support', 'MorganCRM', 'WhatsApp');
-const AUTH_DIR = join(DATA, 'session');
+const accounts = createAccounts(DATA);
+let AUTH_DIR = accounts.paths(accounts.ensureActive()).session;
 if (!TOKEN || TOKEN.length < 24) {
   console.error('[WhatsApp] MORGANCRM_WA_TOKEN is missing or too short; refusing to start.');
   process.exit(2);
 }
 mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
-const store = openStore(join(DATA, 'store.sqlite'));
+let store = openStore(accounts.paths(accounts.active().id).store);
 const logger = pino({ level: process.env.MORGANCRM_WA_LOG ?? 'warn' });
 
 // ---- state -------------------------------------------------------------------------
@@ -117,6 +119,26 @@ function keep(message, { live, countUnread = live }) {
   }
 }
 
+// ---- accounts ----------------------------------------------------------------------
+/** Puts the running connection aside without logging out, so the account stays linked on the phone. */
+async function retire() {
+  clearTimeout(reconnectTimer);
+  const old = socket;
+  socket = undefined; starting = false; reconnectDelay = 2000;
+  try { old?.end(undefined); } catch { /* already closed */ }
+}
+/** Makes another account the one the bridge works with: its own keys and its own message database. */
+async function switchTo(id) {
+  await retire();
+  store.close();
+  accounts.activate(id);
+  AUTH_DIR = accounts.paths(id).session; mkdirSync(AUTH_DIR, { recursive: true, mode: 0o700 });
+  store = openStore(accounts.paths(id).store);
+  setPhase('idle', { me: undefined });
+  emit({ type: 'account' });
+  void start(); // a linked account reconnects; a new one goes straight to its QR code
+}
+
 // ---- WhatsApp socket ---------------------------------------------------------------
 async function start() {
   clearTimeout(reconnectTimer);
@@ -140,9 +162,12 @@ async function start() {
   });
   socket = sock;
   starting = false;
+  // A socket that was put aside (account switch) must never write into the account that is active now.
+  const retired = () => socket !== sock;
 
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('connection.update', async (update) => {
+    if (retired()) return;
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
       const svg = await QRCode.toString(qr, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
@@ -151,6 +176,7 @@ async function start() {
     if (connection === 'open') {
       reconnectDelay = 2000;
       setPhase('open', { me: { id: sock.user?.id, name: sock.user?.name } });
+      accounts.describe(accounts.active()?.id, { name: sock.user?.name, phone: String(sock.user?.id ?? '').split(/[:@]/)[0] });
       scheduleCatchUp();
     }
     if (connection === 'close') {
@@ -168,6 +194,7 @@ async function start() {
     }
   });
   sock.ev.on('messaging-history.set', ({ chats = [], contacts = [], messages = [], syncType }) => {
+    if (retired()) return;
     // 6 = asked for on purpose (backfill): those messages are news to the CRM, so they are announced.
     const requested = syncType === 6;
     for (const contact of contacts) store.saveContact(contact.id, contact.name || contact.notify);
@@ -181,12 +208,14 @@ async function start() {
     emit({ type: 'history' });
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
+    if (retired()) return;
     for (const message of messages) {
       if (applyProtocol(message)) continue;
       keep(message, { live: type === 'notify' });
     }
   });
   sock.ev.on('messages.update', (updates) => {
+    if (retired()) return;
     for (const { key, update } of updates) {
       if (!key?.fromMe || update?.status == null) continue;
       const status = ({ 0: 'error', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' })[update.status];
@@ -197,7 +226,7 @@ async function start() {
       }
     }
   });
-  const names = (list) => { for (const contact of list) store.saveContact(contact.id, contact.name || contact.notify); };
+  const names = (list) => { if (retired()) return; for (const contact of list) store.saveContact(contact.id, contact.name || contact.notify); };
   sock.ev.on('contacts.upsert', names);
   sock.ev.on('contacts.update', names);
 }
@@ -288,6 +317,30 @@ const server = http.createServer(async (request, response) => {
 
     if (method === 'GET' && path === '/status') return json(response, 200, statusDTO());
     if (method === 'POST' && path === '/connect') { void start(); return json(response, 200, statusDTO()); }
+    if (method === 'GET' && path === '/accounts') return json(response, 200, { accounts: accounts.list() });
+    if (method === 'POST' && path === '/accounts/add') { await switchTo(accounts.add()); return json(response, 200, { accounts: accounts.list(), status: statusDTO() }); }
+    if (method === 'POST' && path === '/accounts/switch') {
+      const id = String((await readBody(request)).id ?? '');
+      if (!accounts.list().some((a) => a.id === id)) throw httpError(404, 'Такого аккаунта WhatsApp нет.');
+      if (accounts.active()?.id !== id) await switchTo(id);
+      return json(response, 200, { accounts: accounts.list(), status: statusDTO() });
+    }
+    if (method === 'POST' && path === '/accounts/remove') {
+      const id = String((await readBody(request)).id ?? '');
+      if (!accounts.list().some((a) => a.id === id)) throw httpError(404, 'Такого аккаунта WhatsApp нет.');
+      if (accounts.active()?.id === id) {
+        try { await socket?.logout(); } catch { /* already gone */ }
+        await retire();
+        store.close();
+        accounts.remove(id);
+        const next = accounts.ensureActive();
+        AUTH_DIR = accounts.paths(next).session; store = openStore(accounts.paths(next).store);
+        setPhase('idle', { me: undefined });
+        emit({ type: 'account' });
+        if (existsSync(join(AUTH_DIR, 'creds.json'))) void start();
+      } else accounts.remove(id);
+      return json(response, 200, { accounts: accounts.list(), status: statusDTO() });
+    }
     if (method === 'POST' && path === '/logout') {
       try { await socket?.logout(); } catch { /* already gone */ }
       socket = undefined;

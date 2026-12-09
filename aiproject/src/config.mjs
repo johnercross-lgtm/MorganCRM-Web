@@ -57,7 +57,7 @@ export const TABLES = Object.freeze({
 /** A column name that looks like a secret is refused even if somebody adds it to the list above by mistake. */
 export const FORBIDDEN_COLUMN = /pass(word)?|token|secret|login|key|hash|tg_/i;
 
-export const KEYCHAIN = Object.freeze({ service: 'com.morgancrm.web', refreshAccount: 'aiproject.refresh-token', emailAccount: 'aiproject.email' });
+export const KEYCHAIN = Object.freeze({ service: 'com.morgancrm.web', refreshAccount: 'aiproject.refresh-token', emailAccount: 'aiproject.email', accountsList: 'aiproject.accounts', savedPrefix: 'aiproject.saved.' });
 
 /**
  * The only two Netlify Functions the service may call, and the only task fields it may change. Deleting, bulk upserts, project

@@ -4,6 +4,7 @@ export type Connection = 'needs-consent' | 'needs-login' | 'idle' | 'connected' 
 
 export interface ApStatus {
   consent: boolean; connection: Connection; email: string; user: { legacyId: string | null; id: string | null; name: string; role: string } | null;
+  accounts?: { email: string; name: string; active: boolean }[];
   accessValidUntil: number | null; fetchedAt: string | null; ageSec: number | null; ttlSec: number; lastError: string | null; appUrl: string; readOnly: boolean; writesEnabled: boolean;
 }
 
@@ -78,7 +79,8 @@ export const aiproject = {
   status: () => request<ApStatus>('GET', '/status'),
   consent: (approved: boolean) => request<ApStatus>('POST', '/consent', { approved }),
   login: (email: string, password: string) => request<ApStatus>('POST', '/auth/login', { email, password }),
-  logout: () => request<ApStatus>('POST', '/auth/logout'),
+  logout: (email?: string) => request<ApStatus>('POST', '/auth/logout', email ? { email } : undefined),
+  switchAccount: (email: string) => request<ApStatus>('POST', '/auth/switch', { email }),
   overview: (force = false) => request<ApOverview>('GET', `/overview${force ? '?force=1' : ''}`),
   project: (id: string, force = false) => request<ApDetail>('GET', `/projects/${encodeURIComponent(id)}${force ? '?force=1' : ''}`),
   match: (queries: { key: string; name: string }[]) => request<{ results: ApMatch[] }>('POST', '/match', { queries }),

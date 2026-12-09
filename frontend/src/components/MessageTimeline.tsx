@@ -98,7 +98,9 @@ export function MessageTimeline(props: Props) {
   const entries = useMemo(() => groupMediaAlbums(messages), [messages]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
-  const prependRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
+  const prependRef = useRef<{ scrollTop: number; scrollHeight: number; anchorKey?: string | number | bigint; anchorDelta?: number } | null>(null);
+  /** Average height of the rows measured so far: a far better guess for rows not yet drawn than a fixed number. */
+  const averageRow = useRef(96);
   const newerRequestRef = useRef(false);
   const quickOpenUserInteracted = useRef(false);
   const didInitializeScroll = useRef(false);
@@ -168,7 +170,7 @@ export function MessageTimeline(props: Props) {
   const virtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 96,
+    estimateSize: () => averageRow.current,
     initialRect: { width: 1200, height: 640 },
     overscan: 10,
     getItemKey: (index) => entries[index]?.key ?? index,
@@ -176,6 +178,10 @@ export function MessageTimeline(props: Props) {
 
   const virtualRows = virtualizer.getVirtualItems();
   const oldestID = page?.oldestID;
+  useEffect(() => {
+    const sizes = virtualRows.map((row) => row.size).filter((size) => size > 0);
+    if (sizes.length >= 5) averageRow.current = Math.min(400, Math.max(48, Math.round(sizes.reduce((a, b) => a + b, 0) / sizes.length)));
+  }, [virtualRows]);
 
   useEffect(() => {
     ensureOpen.current(chatID);
@@ -541,12 +547,20 @@ export function MessageTimeline(props: Props) {
     const pending = prependRef.current;
     if (pending && oldestID !== undefined) {
       prependRef.current = null;
-      requestAnimationFrame(() => {
+      // Keep the message the person was looking at exactly where it was. Done before the browser paints, so there is no
+      // frame at the wrong place; repeated for two frames because rows above are measured a little later and move things.
+      const restore = () => {
         const current = scrollRef.current;
         if (!current) return;
-        current.scrollTop = offsetAfterPrepend(pending.scrollTop, pending.scrollHeight, current.scrollHeight);
+        const index = pending.anchorKey === undefined ? -1 : entries.findIndex((entry) => entry.key === pending.anchorKey);
+        const offset = index >= 0 ? virtualizer.getOffsetForIndex(index, 'start')?.[0] : undefined;
+        current.scrollTop = offset !== undefined
+          ? Math.max(0, offset - (pending.anchorDelta ?? 0))
+          : offsetAfterPrepend(pending.scrollTop, pending.scrollHeight, current.scrollHeight);
         nearBottomRef.current = isNearBottom(current.scrollHeight, current.scrollTop, current.clientHeight);
-      });
+      };
+      restore();
+      requestAnimationFrame(() => { restore(); requestAnimationFrame(restore); });
       previousLastID.current = messages.at(-1)?.id;
       return;
     }
@@ -636,7 +650,9 @@ export function MessageTimeline(props: Props) {
     const cursor = page.oldestID;
     if (!manual && requestedCursors.current.has(cursor)) return;
     requestedCursors.current.add(cursor);
-    prependRef.current = { scrollTop: scrollRef.current.scrollTop, scrollHeight: scrollRef.current.scrollHeight };
+    const top = scrollRef.current.scrollTop;
+    const anchor = virtualizer.getVirtualItems().find((row) => row.end > top);
+    prependRef.current = { scrollTop: top, scrollHeight: scrollRef.current.scrollHeight, anchorKey: anchor?.key, anchorDelta: anchor ? anchor.start - top : undefined };
     setLoadingOlder(true);
     setHistoryError('');
     try {
@@ -651,7 +667,7 @@ export function MessageTimeline(props: Props) {
     } finally {
       setLoadingOlder(false);
     }
-  }, [chatID, loadingOlder, page]);
+  }, [chatID, loadingOlder, page, virtualizer]);
 
   const loadNewer = useCallback(async (manual = false) => {
     if (!page?.hasNewer || loadingOlder || !page.newestID || (!manual && !nearBottomRef.current)) return;
@@ -682,7 +698,8 @@ export function MessageTimeline(props: Props) {
     nearBottomRef.current = nearBottom;
     rememberViewport(props.viewportMemory, chatID, element.scrollTop);
     if (nearBottom) setUnseenCount(0);
-    if (element.scrollTop < 90 && page?.hasOlder && !loadingOlder) void loadOlder();
+    // Start fetching well before the top is reached, so history is already there when the person arrives.
+    if (element.scrollTop < Math.max(700, element.clientHeight * 1.2) && page?.hasOlder && !loadingOlder) void loadOlder();
     if (nearBottom && page?.hasNewer && !loadingOlder) void loadNewer();
   };
 

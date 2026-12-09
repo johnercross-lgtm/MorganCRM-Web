@@ -18,15 +18,17 @@ const text = (value, label, max = 300) => {
 
 /** Everything the service does as a function of its collaborators, so tests can run it with a mock server and no port. */
 export function createApp({ fetchImpl = fetch, secrets, dataDir = null, endpoints = readEndpoints(), now = () => Date.now(), ttlMs, log = () => {} }) {
-  const session = createSession({ secrets, now });
+  const settings = createSettings(dataDir, { now });
+  const session = createSession({ secrets, labels: settings, now });
   const client = createClient({ fetchImpl, endpoints, getAccessToken: () => session.getAccessToken(), forceRefresh: () => session.forceRefresh() });
   session.bind(client);
-  const settings = createSettings(dataDir, { now });
   const links = createLinkStore(dataDir, { now });
   const ops = createOps({ client, session, links, settings, endpoints, now, ttlMs, log });
 
   const writer = createWriter({ client, ops, session, settings, dataDir, now, log });
 
+  /** Another account sees other data: nothing cached or planned for the previous one may leak, and writing starts off again. */
+  const afterAccountChange = () => { ops.reset(); writer.reset(); settings.setWritesEnabled(false); };
   const requireConsent = () => { if (!settings.read().ownerApproved) throw new HttpError(403, 'Сначала подтвердите, что владелец AI Project согласовал такое подключение.', 'needs-consent'); };
 
   const routes = [
@@ -35,9 +37,11 @@ export function createApp({ fetchImpl = fetch, secrets, dataDir = null, endpoint
     ['POST', /^\/auth\/login$/, async (_, __, body) => {
       requireConsent();
       await session.login(body.email, body.password);
+      afterAccountChange();
       return ops.status();
     }],
-    ['POST', /^\/auth\/logout$/, async () => { await session.logout(); return ops.status(); }],
+    ['POST', /^\/auth\/logout$/, async (_, __, body) => { await session.logout(body?.email); afterAccountChange(); return ops.status(); }],
+    ['POST', /^\/auth\/switch$/, async (_, __, body) => { requireConsent(); await session.switchTo(String(body?.email ?? '')); afterAccountChange(); return ops.status(); }],
 
     ['GET', /^\/overview$/, ([], query) => ops.overview({ force: query.force === '1' })],
     ['GET', /^\/projects\/([^/]+)$/, ([id], query) => ops.project(decodeURIComponent(id), { force: query.force === '1' })],

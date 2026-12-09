@@ -294,3 +294,36 @@ button.ap-p-task { width: 100%; padding: 2px 0; border: 0; background: transpare
 .integration-status { flex-wrap: wrap; }
 .integration-status > span { flex: 1 1 260px; min-width: 0; }
 .integration-status > button { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Selects: our own chevron with breathing room instead of the system arrow glued to the edge. */
+.ap select, .ap-modal-back select, .ap-panel select {
+  -webkit-appearance: none; appearance: none; cursor: pointer;
+  padding-right: 30px !important; padding-left: 12px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8a8a' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 11px center; background-size: 12px;
+  text-overflow: ellipsis;
+}
+.ap select:hover, .ap-modal-back select:hover, .ap-panel select:hover { border-color: color-mix(in srgb, var(--ap-accent, #5b9dff) 45%, var(--ap-line, #ccc)); }
+.ap select:focus-visible, .ap-modal-back select:focus-visible, .ap-panel select:focus-visible { outline: 2px solid color-mix(in srgb, var(--ap-accent, #5b9dff) 55%, transparent); outline-offset: 1px; }
+.ap-filters select { height: 32px; padding-left: 12px; border-radius: 10px; }
+select.ap-pick { height: 28px; padding-left: 11px; border-radius: 999px; font-weight: 600; }
+.ap-panel select { height: 32px; border-radius: 10px; }
+
+/* Project list rows: a calm selected state, no heavy outline. */
+.ap-row { position: relative; padding: 9px 10px 9px 12px; border-radius: 10px; outline: none; transition: background .12s ease; }
+.ap-row:focus { outline: none; }
+.ap-row:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--ap-accent) 40%, transparent); }
+.ap-row.on { border-color: transparent; background: var(--ap-accent-bg); }
+.ap-row.on::before { content: ''; position: absolute; left: 3px; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--ap-accent); }
+.ap-row.on .ap-row-main strong { color: var(--ap-text); }
+
+/* Saved accounts in Settings → Connections */
+.acct-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
+.acct-list li { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid rgba(128, 128, 128, .28); border-radius: 12px; }
+.acct-list li.active { border-color: rgba(36, 129, 93, .55); background: rgba(36, 129, 93, .07); }
+.acct-dot { width: 9px; height: 9px; border-radius: 50%; background: rgba(128, 128, 128, .5); flex: 0 0 auto; } .acct-list li.active .acct-dot { background: #24815d; }
+.acct-main { display: grid; gap: 1px; min-width: 0; flex: 1; } .acct-main b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .acct-main small { color: #7b8591; display: inline-flex; gap: 4px; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-list button, .acct-form button { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 12px; border-radius: 9px; cursor: pointer; }
+.acct-list button.primary, .acct-form button.primary { color: #fff; border-color: transparent; background: #1768f6; }
+.acct-list button.icon { padding: 0 8px; } .acct-empty { color: #7b8591; }
+.acct-form { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; } .acct-form input { flex: 1 1 200px; min-height: 32px; padding: 0 10px; border-radius: 9px; border: 1px solid rgba(128, 128, 128, .35); background: transparent; color: inherit; }

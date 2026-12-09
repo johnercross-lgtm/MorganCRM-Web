@@ -8,7 +8,7 @@ import { createMemorySecrets, createKeychain } from '../src/secrets.mjs';
 import { createClient } from '../src/client.mjs';
 import { endpoints as readEndpoints, KEYCHAIN, TABLES } from '../src/config.mjs';
 import { TOOL_DEFINITIONS, callTool } from '../src/tools.mjs';
-import { DEMO_USER, startMock } from './mock.mjs';
+import { DEMO_USER, SECOND_USER, startMock } from './mock.mjs';
 
 async function setup({ accessTtlSec, ttlMs, approve = true, now } = {}) {
   const mock = await startMock({ accessTtlSec });
@@ -301,4 +301,58 @@ test('if the tombstone tables cannot be read, the data is marked as possibly con
   s.mock.state.forbidden = new Set(['task_tombstones']);
   await login(s.call);
   assert.equal((await s.call('GET', '/overview')).deletionsKnown, false);
+});
+
+// ------------------------------------------------------------------------------------------------ several saved accounts
+const loginSecond = (call) => call('POST', '/auth/login', { email: SECOND_USER.email, password: SECOND_USER.password });
+const accounts = async (s) => (await s.call('GET', '/status')).accounts;
+
+test('a second sign-in keeps the first account saved; switching is one call and needs no password', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await login(s.call); await loginSecond(s.call);
+  assert.deepEqual((await accounts(s)).map((a) => [a.email, a.active]), [[SECOND_USER.email, true], [DEMO_USER.email, false]]);
+  const loginsBefore = s.mock.state.requests.filter((r) => r.search.includes('grant_type=password')).length;
+  const switched = await s.call('POST', '/auth/switch', { email: DEMO_USER.email });
+  assert.equal(switched.email, DEMO_USER.email); assert.equal(switched.user.name, DEMO_USER.name);
+  assert.equal(s.mock.state.requests.filter((r) => r.search.includes('grant_type=password')).length, loginsBefore, 'no password was needed');
+  assert.deepEqual((await accounts(s)).map((a) => [a.email, a.active]), [[DEMO_USER.email, true], [SECOND_USER.email, false]]);
+  assert.equal((await s.call('GET', '/status')).accounts.find((a) => a.email === SECOND_USER.email).name, SECOND_USER.name, 'its name is remembered while it is parked');
+  const back = await s.call('POST', '/auth/switch', { email: SECOND_USER.email });
+  assert.equal(back.user.name, SECOND_USER.name);
+  assert.equal((await s.call('GET', '/status')).user.name, SECOND_USER.name);
+  assert.equal((await s.call('GET', '/overview')).projects.length > 0, true, 'data loads for the switched account');
+});
+
+test('switching drops cached data, pending plans and turns writing off; no password or token is ever in status or files', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await login(s.call); await s.call('POST', '/write/enable', { enabled: true }); await loginSecond(s.call);
+  assert.equal((await s.call('GET', '/status')).writesEnabled, false, 'a new account starts read-only');
+  await s.call('POST', '/write/enable', { enabled: true });
+  const plan = await s.call('POST', '/write/plan', { action: 'update_task', projectId: 'p_clinic', taskId: 't_2', patch: { status: 'done' } }).catch(() => null);
+  await s.call('POST', '/auth/switch', { email: DEMO_USER.email });
+  assert.equal((await s.call('GET', '/status')).writesEnabled, false);
+  if (plan) await rejects(s.call('POST', '/write/confirm', { planId: plan.planId }), 403); // writing is off again, so the old plan cannot be confirmed
+  const everything = JSON.stringify(await s.call('GET', '/status')) + JSON.stringify(s.secrets.dump());
+  assert.ok(!everything.includes(DEMO_USER.password) && !everything.includes(SECOND_USER.password));
+});
+
+test('switching to an account whose session died restores the previous account and forgets the dead one', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await login(s.call); await loginSecond(s.call);
+  s.mock.state.latest.delete(DEMO_USER.email); s.mock.state.refreshValid = new Set(s.mock.state.latest.values()); // revoked by the owner
+  await rejects(s.call('POST', '/auth/switch', { email: DEMO_USER.email }), 401, 'needs-login');
+  const list = await accounts(s);
+  assert.deepEqual(list.map((a) => [a.email, a.active]), [[SECOND_USER.email, true]]);
+  await s.call('GET', '/overview');
+  assert.equal((await s.call('GET', '/status')).user.name, SECOND_USER.name, 'still signed in as before');
+});
+
+test('removing a saved account deletes its token; an unknown account cannot be switched to', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await login(s.call); await loginSecond(s.call);
+  await rejects(s.call('POST', '/auth/switch', { email: 'nobody@example.test' }), 404);
+  await s.call('POST', '/auth/logout', { email: DEMO_USER.email });
+  assert.deepEqual((await accounts(s)).map((a) => a.email), [SECOND_USER.email]);
+  assert.ok(!Object.keys(s.secrets.dump()).some((k) => k.includes(DEMO_USER.email)), 'its Keychain item is gone');
+  assert.equal((await s.call('GET', '/status')).user.name, SECOND_USER.name, 'the active account is untouched');
 });

@@ -159,6 +159,7 @@ export function createOps({ client, session, links, settings, endpoints, now = (
   // ---- operations ------------------------------------------------------------------------------------------------
   const api = {
     consent,
+    reset() { cache = null; lastError = null; },
     async status() {
       const s = session.status();
       let connection = 'connected';
@@ -169,7 +170,7 @@ export function createOps({ client, session, links, settings, endpoints, now = (
       else if (lastError) connection = 'error';
       else if (!cache) connection = 'idle';
       return {
-        consent: consent(), connection, email: s.email, user: s.user, accessValidUntil: s.accessValidUntil,
+        consent: consent(), connection, email: s.email, user: s.user, accounts: s.accounts, accessValidUntil: s.accessValidUntil,
         fetchedAt: cache ? new Date(cache.fetchedAt).toISOString() : null, ageSec: cache ? Math.round((now() - cache.fetchedAt) / 1000) : null,
         ttlSec: Math.round(ttlMs / 1000), lastError: lastError?.message ?? s.lastError ?? null, appUrl: endpoints.appUrl,
         readOnly: settings.read().writesEnabled !== true, writesEnabled: settings.read().writesEnabled === true, tables: Object.keys(TABLES),

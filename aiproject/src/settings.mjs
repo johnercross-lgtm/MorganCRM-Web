@@ -16,6 +16,12 @@ export function createSettings(dir, { now = () => Date.now() } = {}) {
   };
   return {
     read: () => ({ ...state }),
+    accountName: (email) => state.accountNames?.[email] ?? '',
+    setAccountName(email, name) {
+      if (!email || !name || state.accountNames?.[email] === name) return;
+      state = { ...state, accountNames: { ...(state.accountNames ?? {}), [email]: String(name).slice(0, 80) } };
+      save();
+    },
     setWritesEnabled(enabled) {
       state = { ...state, writesEnabled: enabled === true, writesEnabledAt: enabled === true ? now() : null };
       save();

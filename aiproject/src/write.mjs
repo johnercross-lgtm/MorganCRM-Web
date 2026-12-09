@@ -121,6 +121,8 @@ export function createWriter({ client, ops, session, settings, dataDir = null, n
       return publicPlan(remember({ action: 'update_task', projectId: p.id, projectName: p.name, taskId, title: current.title ?? '', fields: effective, baseUpdatedAt: current.updated_at ?? null, changes, warnings, blockers: [] }));
     },
 
+    reset() { plans.clear(); },
+
     // ---------------------------------------------------------------------------- project fields (status, warmth, people)
     async planProject(input) {
       requireEnabled();
