@@ -279,3 +279,18 @@ button.ap-p-task { width: 100%; padding: 2px 0; border: 0; background: transpare
 .ap-overlay-card .ap-task { padding: 10px 11px; border-radius: 11px; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); font-size: 12.5px; }
 .ap-overlay-card .ap-btn { min-height: 32px; font-size: 12.5px; }
 @media (max-width: 700px) { .ap-overlay { padding: 0; } .ap-overlay-card { border-radius: 0; height: 100%; } }
+
+/* The side panel is narrow: nothing may be wider than it. */
+.ap-panel, .ap-p-card, .ap-p-empty, .ap-p-pick { min-width: 0; max-width: 100%; }
+.ap-p-card { overflow: hidden; }
+.ap-p-title b { display: block; }
+.ap-p-line > * { min-width: 0; }
+.ap-p-task, button.ap-p-task { min-width: 0; align-items: flex-start; }
+.ap-p-task span, button.ap-p-task span { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ap-p-task em { white-space: nowrap; }
+.ap-p-actions { min-width: 0; }
+.ap-p-actions button, .ap-p-actions a { white-space: nowrap; }
+
+.integration-status { flex-wrap: wrap; }
+.integration-status > span { flex: 1 1 260px; min-width: 0; }
+.integration-status > button { display: inline-flex; align-items: center; gap: 6px; }

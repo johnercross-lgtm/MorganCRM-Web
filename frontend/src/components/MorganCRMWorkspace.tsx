@@ -14,6 +14,7 @@ import { WhatsAppWorkspace } from './WhatsAppWorkspace';
 import { AzerothWorkspace } from './azeroth/AzerothWorkspace';
 import { AiProjectWorkspace } from './aiproject/AiProjectWorkspace';
 import { OPEN_AIPROJECT_EVENT } from './AiProjectChatPanel';
+import { OPEN_WHATSAPP_EVENT } from './ConnectedAccounts';
 import { toMessage } from '@/lib/whatsapp-channel';
 import type { WhatsAppChat, WhatsAppMessage } from '@/lib/whatsapp';
 import { MessageTimeline } from './MessageTimeline';
@@ -89,6 +90,12 @@ export function MorganCRMWorkspace() {
     const handler = (event: Event) => openAiprojectRef.current((event as CustomEvent<{ id?: string }>).detail?.id);
     window.addEventListener(OPEN_AIPROJECT_EVENT, handler);
     return () => window.removeEventListener(OPEN_AIPROJECT_EVENT, handler);
+  }, []);
+  const openWhatsappRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    const handler = () => openWhatsappRef.current();
+    window.addEventListener(OPEN_WHATSAPP_EVENT, handler);
+    return () => window.removeEventListener(OPEN_WHATSAPP_EVENT, handler);
   }, []);
   const [agentFocus, setAgentFocus] = useState<{ name: string; nonce: number }>();
   const [commandMode, setCommandMode] = useState<'search' | 'new-chat'>();
@@ -1127,6 +1134,7 @@ export function MorganCRMWorkspace() {
     if (projectID) setAiprojectFocus((current) => ({ id: projectID, nonce: (current?.nonce ?? 0) + 1 }));
   };
   openAiprojectRef.current = openAiproject;
+  openWhatsappRef.current = openWhatsapp;
   const openSettings = () => { if (activeChatID) void api.closeChat(activeChatID).catch(() => undefined); setInstagramOpen(false); setAgentsOpen(false); setWhatsappOpen(false); setAzerothOpen(false); setAiprojectOpen(false); setSettingsOpen(true); setActiveChatID(undefined); };
   const mobileTabs: (() => void)[] = [
     () => selectSidebarAspect('space'),

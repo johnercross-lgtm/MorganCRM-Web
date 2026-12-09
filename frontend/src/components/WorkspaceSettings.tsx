@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { CalendarDays, CheckCircle2, CloudUpload, KeyRound, RefreshCw, Settings2, ShieldCheck } from 'lucide-react';
 
 import { ProjectAccessImport } from './ProjectAccessImport';
+import { ConnectedAccounts } from './ConnectedAccounts';
 import type { Authorization, CalendarSnapshot } from '@/lib/types';
 
 type Props = {
@@ -31,6 +32,8 @@ export function WorkspaceSettings({ authorization, calendar, onConnectCalendar, 
         <div className="integration-status"><span className={calendar?.connected ? 'connected' : 'pending'}>{calendar?.connected ? <CheckCircle2 size={15} /> : <CalendarDays size={15} />}{calendar?.connected ? 'Календарь подключён' : 'Нужен доступ к Календарю'}</span>{calendar?.connected ? <button type="button" className="settings-secondary" onClick={onReloadCalendar}><RefreshCw size={14} />Обновить</button> : <button type="button" className="settings-primary" onClick={onConnectCalendar}>Разрешить доступ</button>}</div>
         {calendar?.error && <p className="settings-error" role="status">{calendar.error}</p>}
       </section>
+
+      <ConnectedAccounts />
 
       <section className="settings-card settings-access-card"><div className="settings-card-heading"><ShieldCheck size={18} /><div><h2>Доступы</h2><p>Статус подключений к данным CRM.</p></div></div><div className="access-row"><span>Telegram</span><b className={authorization.state === 'ready' ? 'access-ready' : ''}>{authorization.state === 'ready' ? authorization.accountName ?? 'Подключён' : 'Не подключён'}</b></div><div className="access-row"><span>CRM</span><b className="access-ready">Локальная база данных</b></div><div className="access-row"><span>Календарь macOS</span><b className={calendar?.connected ? 'access-ready' : ''}>{calendar?.connected ? 'Подключён' : 'Нет доступа'}</b></div></section>
       <section className="settings-card settings-security-card"><KeyRound size={18} /><div><h2>Данные и безопасность</h2><p>Доступы проектов хранятся локально: логины в базе MorganCRM, пароли — в Keychain этого Mac. Пароли не передаются в списках проектов.</p></div></section>
