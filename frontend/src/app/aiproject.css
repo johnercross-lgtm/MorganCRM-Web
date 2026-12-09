@@ -327,3 +327,12 @@ select.ap-pick { height: 28px; padding-left: 11px; border-radius: 999px; font-we
 .acct-list button.primary, .acct-form button.primary { color: #fff; border-color: transparent; background: #1768f6; }
 .acct-list button.icon { padding: 0 8px; } .acct-empty { color: #7b8591; }
 .acct-form { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; } .acct-form input { flex: 1 1 200px; min-height: 32px; padding: 0 10px; border-radius: 9px; border: 1px solid rgba(128, 128, 128, .35); background: transparent; color: inherit; }
+
+/* Kanban cards must fit their column: long names wrap instead of pushing the card wider. */
+.ap-col-body { grid-template-columns: minmax(0, 1fr); }
+.ap-task, .ap-col, .ap-col-body { min-width: 0; max-width: 100%; }
+.ap-task { overflow: hidden; }
+.ap-task-meta { min-width: 0; }
+.ap-who { align-items: flex-start; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }
+.ap-who svg { flex: 0 0 auto; margin-top: 2px; }
+.ap-due { white-space: nowrap; }
