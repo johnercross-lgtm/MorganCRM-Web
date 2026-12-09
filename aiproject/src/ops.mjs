@@ -42,16 +42,25 @@ export function createOps({ client, session, links, settings, endpoints, now = (
 
   // ---- loading ---------------------------------------------------------------------------------------------------
   async function loadRaw() {
-    const [me, profiles, projects, tasks, meetings] = await Promise.all([
+    const softly = (promise) => promise.then((rows) => ({ rows, known: true })).catch((e) => { if (e.code === 'forbidden' || e.code === 'missing') return { rows: [], known: false }; throw e; });
+    const [me, profiles, allProjects, allTasks, meetings, taskStones, projectStones] = await Promise.all([
       client.rest('current_user_profile', { limit: 1 }),
       client.rest('profiles', {}).catch((e) => { if (e.code === 'forbidden' || e.code === 'missing') return []; throw e; }),
       client.restAll('projects_v2', { order: { column: 'updated_at', desc: true } }),
       client.restAll('tasks', { order: { column: 'updated_at', desc: true } }),
       client.restAll('meetings', {}).catch((e) => { if (e.code === 'forbidden' || e.code === 'missing') return []; throw e; }),
+      softly(client.restAll('task_tombstones', {})),
+      softly(client.restAll('project_tombstones', {})),
     ]);
+    // Deleted in AI Project (tombstoned): never shown, never counted. The web app matches tasks by their client id (legacy_id).
+    const goneTasks = new Set(taskStones.rows.map((r) => r.task_id).filter(Boolean));
+    const goneProjects = new Set(projectStones.rows.map((r) => r.id).filter(Boolean));
+    const projects = allProjects.filter((p) => !goneProjects.has(p.id));
+    const alive = new Set(projects.map((p) => p.id));
+    const tasks = allTasks.filter((t) => alive.has(t.project_id) && !goneTasks.has(t.legacy_id) && !goneTasks.has(t.id));
     // Participants can carry clients' e-mails and phone numbers; only their ids are needed (to tell whether a project is the user's).
     for (const project of projects) project.participants_jsonb = Array.isArray(project.participants_jsonb) ? project.participants_jsonb.map((x) => ({ id: x?.id ?? null })) : [];
-    return { me: me[0] ?? null, profiles, projects, tasks, meetings };
+    return { me: me[0] ?? null, profiles, projects, tasks, meetings: meetings.filter((m) => alive.has(m.project_id)), deletionsKnown: taskStones.known && projectStones.known, hiddenDeleted: { tasks: allTasks.length - tasks.length, projects: allProjects.length - projects.length } };
   }
 
   /** Reads everything once and keeps it in memory. If AI Project is unreachable the last copy is served, marked stale. */
@@ -175,7 +184,7 @@ export function createOps({ client, session, links, settings, endpoints, now = (
       for (const t of d.tasks) if (t.open && t.responsible) labels.set(t.responsible, (labels.get(t.responsible) ?? 0) + 1);
       const me = d.me.name.trim().toLowerCase();
       return {
-        ...freshness(snap), today: d.today, me: { name: d.me.name, role: d.me.role },
+        ...freshness(snap), deletionsKnown: snap.raw.deletionsKnown, hiddenDeleted: snap.raw.hiddenDeleted, today: d.today, me: { name: d.me.name, role: d.me.role },
         projects: d.projects, statuses,
         responsibles: [...labels.entries()].sort((a, b) => b[1] - a[1]).map(([label, open]) => ({ label, open, likelyMe: me.length >= 3 && label.toLowerCase().includes(me) })),
         totals: { projects: d.projects.length, mine: d.projects.filter((p) => p.mine).length, openTasks: d.tasks.filter((t) => t.open).length, overdueTasks: d.tasks.filter((t) => t.overdue).length },

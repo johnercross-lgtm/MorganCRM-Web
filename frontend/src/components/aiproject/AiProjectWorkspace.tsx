@@ -100,6 +100,7 @@ export function AiProjectWorkspace({ chats, catalog, onOpenChat, focus }: Props)
       {s && ready && (
         <div className="ap-body">
           {o?.stale && <Notice tone="warn">AI Project недоступен — показаны данные {Math.round(o.ageSec / 60)} мин назад. {o.error?.message}</Notice>}
+          {o && !o.deletionsKnown && <Notice tone="warn">Не удалось прочитать списки удалённого в AI Project: среди задач и проектов могут быть уже удалённые.</Notice>}
           {overview.error && !o && <Notice tone="bad">{overview.error.message}</Notice>}
 
           {tab === 'links' ? (

@@ -61,7 +61,10 @@ export function createWriter({ client, ops, session, settings, dataDir = null, n
   /** The current row of one task, read straight from AI Project (not from the cache). */
   async function freshTask(projectId, legacyId) {
     const rows = await client.rest('tasks', { filters: { project_id: projectId, legacy_id: legacyId }, limit: 2 });
-    return rows[0] ?? null;
+    if (!rows[0]) return null;
+    // A task deleted in AI Project still sits in the table; it must not be edited as if it were alive.
+    const stones = await client.rest('task_tombstones', { filters: { task_id: legacyId }, limit: 1 }).catch(() => []);
+    return stones.length ? null : rows[0];
   }
 
   function normalizeFields(input, columns) {

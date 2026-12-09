@@ -48,6 +48,9 @@ export const TABLES = Object.freeze({
     'priority', 'deadline', 'responsible', 'category', 'description', 'client_responsible',
   ],
   meetings: ['id', 'legacy_id', 'project_id', 'title', 'date', 'created_at', 'updated_at'],
+  // AI Project never deletes rows: a deleted task or project stays in its table and is listed here. The web app hides them, so must we.
+  task_tombstones: ['task_id', 'project_id'],
+  project_tombstones: ['id', 'deleted_at'],
   project_events: ['id', 'at', 'project_id', 'task_id', 'actor_role', 'source', 'kind', 'field', 'from_value', 'to_value'],
 });
 

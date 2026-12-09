@@ -282,3 +282,23 @@ test('unknown routes are 404', async (t) => {
   await rejects(s.call('PUT', '/projects/p_clinic', {}), 404);
   await rejects(s.call('DELETE', '/projects/p_clinic'), 404);
 });
+
+test('tasks and projects deleted in AI Project (tombstones) are neither shown nor counted', async (t) => {
+  const s = await setup(); t.after(s.close);
+  await login(s.call);
+  const o = await s.call('GET', '/overview');
+  assert.equal(o.deletionsKnown, true);
+  assert.deepEqual(o.hiddenDeleted, { tasks: 2, projects: 1 });
+  assert.ok(!o.projects.some((p) => p.id === 'p_gone'));
+  const clinic = await s.call('GET', '/projects/p_clinic');
+  assert.ok(!clinic.tasks.some((x) => x.legacyId === 't_98'));
+  assert.equal(o.totals.overdueTasks, 3, 'a deleted overdue task is not counted');
+  await rejects(s.call('GET', '/projects/p_gone'), 404);
+});
+
+test('if the tombstone tables cannot be read, the data is marked as possibly containing deleted items', async (t) => {
+  const s = await setup(); t.after(s.close);
+  s.mock.state.forbidden = new Set(['task_tombstones']);
+  await login(s.call);
+  assert.equal((await s.call('GET', '/overview')).deletionsKnown, false);
+});

@@ -26,6 +26,8 @@ export interface ApProject {
 }
 
 export interface ApOverview extends Freshness {
+  /** false when AI Project's deletion lists could not be read: deleted tasks/projects may then still be shown. */
+  deletionsKnown: boolean; hiddenDeleted: { tasks: number; projects: number };
   today: string; me: { name: string; role: string }; projects: ApProject[]; statuses: Record<string, number>;
   responsibles: { label: string; open: number; likelyMe: boolean }[];
   totals: { projects: number; mine: number; openTasks: number; overdueTasks: number };

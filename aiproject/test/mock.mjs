@@ -59,7 +59,13 @@ export function demoSeed() {
   const current_user_profile = [{ id: DEMO_USER.id, legacy_id: 'u_me', name: DEMO_USER.name, role: 'integrator' }];
   // tg_token exists in the real projects table: seeded here so a test can prove it is never requested.
   for (const p of projects) p.tg_token = 'SECRET-TG-TOKEN-SHOULD-NEVER-LEAK';
-  return { projects_v2: projects, tasks, meetings, profiles, project_events, current_user_profile };
+  // Deleted in AI Project = a row stays in `tasks`/`projects_v2` and its id is listed in a tombstone table.
+  tasks.push(T(98, 'p_clinic', 'Удалённая задача (tombstone)', { status: 'todo', deadline: dl(-30) }));
+  projects.push(P('p_gone', 'AI(удалённый проект)MyChatBot', 'Gone', 'В роботі', '', { updated_at: day(-1) }));
+  tasks.push(T(99, 'p_gone', 'Задача удалённого проекта', { status: 'todo' }));
+  const task_tombstones = [{ task_id: 't_98', project_id: 'p_clinic' }];
+  const project_tombstones = [{ id: 'p_gone', deleted_at: day(-1) }];
+  return { projects_v2: projects, tasks, meetings, profiles, project_events, current_user_profile, task_tombstones, project_tombstones };
 }
 
 export async function startMock({ seed = demoSeed(), accessTtlSec = 3600, port = 0 } = {}) {
