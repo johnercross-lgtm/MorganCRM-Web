@@ -1,4 +1,4 @@
-import { FORBIDDEN_COLUMN, REQUEST_TIMEOUT_MS, TABLES } from './config.mjs';
+import { FORBIDDEN_COLUMN, REQUEST_TIMEOUT_MS, TABLES, WRITE_FUNCTIONS } from './config.mjs';
 
 export class HttpError extends Error {
   constructor(status, message, code = 'error') { super(message); this.status = status; this.code = code; }
@@ -105,5 +105,21 @@ export function createClient({ fetchImpl = fetch, endpoints, getAccessToken, for
     try { await send(`${base}/auth/v1/logout?scope=local`, { method: 'POST', headers: { apikey: endpoints.anonKey, authorization: `Bearer ${accessToken}` } }); } catch { /* the local session is forgotten either way */ }
   }
 
-  return { rest, restAll, token, signOut };
+  /**
+   * One of the two allowed write functions. A 401 means the request was refused before it did anything, so it is retried once
+   * with a fresh token. The raw status and body go back to the caller, which decides what a failure means; a network failure
+   * throws Unreachable, and the caller must treat the outcome of that write as unknown.
+   */
+  async function call(fn, body) {
+    if (!WRITE_FUNCTIONS.includes(fn)) throw new HttpError(500, `Функция ${fn} не входит в список разрешённых.`, 'forbidden-function');
+    const post = (accessToken) => send(`${endpoints.functionsUrl}/${fn}`, {
+      method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', origin: endpoints.appUrl }, body: JSON.stringify(body),
+    });
+    let response = await post(await getAccessToken());
+    if (response.status === 401) response = await post(await forceRefresh());
+    if (response.status === 401) throw new NotSignedIn();
+    return { status: response.status, body: await readJson(response) };
+  }
+
+  return { rest, restAll, token, signOut, call };
 }

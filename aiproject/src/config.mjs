@@ -13,6 +13,7 @@ export const PROD = Object.freeze({
   profile: 'dev_yura',
   // The public "anon" key of the Supabase project. It ships in the site's JavaScript bundle for every visitor and
   // identifies the project only; the data is protected by the user's own session and Supabase row-level security.
+  functionsUrl: 'https://ai-project.app/.netlify/functions',
   anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFxdWJkd2dzdmlkYmVtdWZ6YXJhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUzMzQ1MTAsImV4cCI6MjA5MDkxMDUxMH0.FacYakhrcVXYTeH8cGaQO-_z4VtOYxWtZ1CW3nYt1Lw',
 });
 
@@ -27,7 +28,7 @@ export function endpoints(env = process.env) {
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
     throw new Error('MORGANCRM_AIPROJECT_BASE_URL разрешён только для loopback (тесты и демо).');
   }
-  return { ...PROD, supabaseUrl: url.origin, appUrl: 'https://ai-project.app', anonKey: env.MORGANCRM_AIPROJECT_ANON_KEY || PROD.anonKey };
+  return { ...PROD, supabaseUrl: url.origin, functionsUrl: `${url.origin}/.netlify/functions`, appUrl: 'https://ai-project.app', anonKey: env.MORGANCRM_AIPROJECT_ANON_KEY || PROD.anonKey };
 }
 
 /**
@@ -54,6 +55,14 @@ export const TABLES = Object.freeze({
 export const FORBIDDEN_COLUMN = /pass(word)?|token|secret|login|key|hash|tg_/i;
 
 export const KEYCHAIN = Object.freeze({ service: 'com.morgancrm.web', refreshAccount: 'aiproject.refresh-token', emailAccount: 'aiproject.email' });
+
+/**
+ * The only two Netlify Functions the service may call, and the only task fields it may change. Deleting, bulk upserts, project
+ * and meeting saves are deliberately absent: there is no code path to them.
+ */
+export const WRITE_FUNCTIONS = Object.freeze(['task-create', 'task-update']);
+export const PATCH_FIELDS = Object.freeze(['title', 'description', 'status', 'priority', 'deadline', 'responsible']);
+export const WRITE_PLAN_TTL_MS = 10 * 60_000;
 
 export const CACHE_TTL_MS = 5 * 60_000;
 export const REQUEST_TIMEOUT_MS = 20_000;

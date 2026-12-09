@@ -245,10 +245,11 @@ test('logout forgets the saved session and signs it out remotely', async (t) => 
   assert.ok(s.mock.state.requests.some((r) => r.path === '/auth/v1/logout'));
 });
 
-test('the tool layer is read-only and refuses unknown names', async (t) => {
+test('the tool layer reads and plans only, and refuses unknown names', async (t) => {
   const s = await setup(); t.after(s.close);
   await login(s.call);
-  assert.ok(TOOL_DEFINITIONS.every((d) => !/create|update|delete|write|set_|add_/.test(d.name)));
+  assert.ok(TOOL_DEFINITIONS.every((d) => !/delete|write|set_|add_|confirm|execute/.test(d.name)));
+  assert.ok(TOOL_DEFINITIONS.filter((d) => /create|update/.test(d.name)).every((d) => d.name.startsWith('plan_')), 'only planning tools exist');
   const overdue = await callTool('overdue_tasks', {}, { ops: s.app.ops });
   assert.equal(overdue.reduce((n, p) => n + p.overdue, 0), 3);
   assert.equal((await callTool('find_project', { query: 'greenforest' }, { ops: s.app.ops })).length, 1);

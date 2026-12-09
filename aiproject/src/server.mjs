@@ -7,6 +7,7 @@ import { createOps } from './ops.mjs';
 import { createKeychain } from './secrets.mjs';
 import { createSession } from './session.mjs';
 import { createSettings } from './settings.mjs';
+import { createWriter } from './write.mjs';
 import { callTool, TOOL_DEFINITIONS } from './tools.mjs';
 
 const text = (value, label, max = 300) => {
@@ -23,6 +24,8 @@ export function createApp({ fetchImpl = fetch, secrets, dataDir = null, endpoint
   const settings = createSettings(dataDir, { now });
   const links = createLinkStore(dataDir, { now });
   const ops = createOps({ client, session, links, settings, endpoints, now, ttlMs, log });
+
+  const writer = createWriter({ client, ops, session, settings, dataDir, now, log });
 
   const requireConsent = () => { if (!settings.read().ownerApproved) throw new HttpError(403, 'Сначала подтвердите, что владелец AI Project согласовал такое подключение.', 'needs-consent'); };
 
@@ -46,8 +49,15 @@ export function createApp({ fetchImpl = fetch, secrets, dataDir = null, endpoint
     ['POST', /^\/links$/, (_, __, body) => ({ link: ops.link({ aiProjectId: text(body.aiProjectId, 'aiProjectId', 100), kind: body.kind, targetId: text(body.targetId, 'targetId', 100) }) })],
     ['POST', /^\/links\/remove$/, (_, __, body) => ({ removed: ops.unlink({ aiProjectId: String(body.aiProjectId ?? ''), kind: body.kind, targetId: String(body.targetId ?? '') }) })],
 
-    ['GET', /^\/tools$/, () => ({ tools: TOOL_DEFINITIONS, readOnly: true })],
-    ['POST', /^\/tools\/call$/, (_, __, body) => callTool(String(body.name), body.args ?? {}, { ops })],
+    // Writes: off until the user turns them on; every change is a plan that a person confirms (see write.mjs).
+    ['POST', /^\/write\/enable$/, (_, __, body) => { settings.setWritesEnabled(body.enabled === true); return ops.status(); }],
+    ['POST', /^\/write\/plan$/, (_, __, body) => (body.action === 'create_task' ? writer.planCreate(body) : body.action === 'update_task' ? writer.planUpdate(body) : Promise.reject(new HttpError(400, 'Неизвестное действие.')))],
+    ['POST', /^\/write\/confirm$/, (_, __, body) => writer.confirm(text(body.planId, 'planId', 100))],
+    ['POST', /^\/write\/cancel$/, (_, __, body) => writer.cancel(body.planId)],
+
+    // Tools (for MCP / the assistant): reading plus *planning*. There is no confirm tool: only the CRM window confirms a write.
+    ['GET', /^\/tools$/, () => ({ tools: TOOL_DEFINITIONS, readOnly: false, confirmation: 'human-in-the-crm-window' })],
+    ['POST', /^\/tools\/call$/, (_, __, body) => callTool(String(body.name), body.args ?? {}, { ops, writer })],
   ];
 
   async function handle(method, url, body) {
@@ -60,7 +70,7 @@ export function createApp({ fetchImpl = fetch, secrets, dataDir = null, endpoint
     }
     throw new HttpError(404, 'Не найдено.');
   }
-  return { handle, ops, session };
+  return { handle, ops, session, writer };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -97,7 +107,7 @@ export function startServer(env = process.env, { secrets = createKeychain(), end
       return response.end(JSON.stringify({ error: error instanceof HttpError ? error.message : 'Ошибка сервиса AI Project.', code: error.code ?? 'error' }));
     }
   });
-  server.listen(PORT, '127.0.0.1', () => console.log(`[AIProject] service on 127.0.0.1:${PORT} (read-only), data in ${dir}`));
+  server.listen(PORT, '127.0.0.1', () => console.log(`[AIProject] service on 127.0.0.1:${PORT} (writes need confirmation), data in ${dir}`));
   const shutdown = () => { server.close(); process.exit(0); };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

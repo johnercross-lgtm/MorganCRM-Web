@@ -122,12 +122,45 @@ export async function startMock({ seed = demoSeed(), accessTtlSec = 3600, port =
       if (select && select !== '*') { const cols = select.split(','); rows = rows.map((r) => Object.fromEntries(cols.map((c) => [c, r[c]]))); }
       return send(200, rows);
     }
+    // Netlify Functions: only the two the service may call exist here; every other name is a 404 (and is recorded).
+    if (url.pathname.startsWith('/.netlify/functions/')) {
+      const fn = url.pathname.slice('/.netlify/functions/'.length);
+      const auth = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+      if (auth !== state.validAccess) return send(401, { error: 'unauthorized' });
+      if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
+      const body = JSON.parse(raw || '{}');
+      const tasks = state.seed.tasks;
+      if (state.writeMode === 'down-before') return send(503, { error: 'unavailable' });
+      if (state.writeMode === 'reject') return send(400, { error: 'bad request' });
+      if (state.writeMode === 'lost') { applyWrite(); return req.socket.destroy(); }
+      if (state.writeMode === 'conflict') return send(409, { conflict: true, serverTask: { title: 'x', status: 'done' } });
+      function applyWrite() {
+        if (state.writeMode === 'noop') return;
+        if (fn === 'task-create') {
+          const t = body.task;
+          tasks.push({ id: `uuid-${t.id}`, legacy_id: t.id, project_id: body.projectId, title: t.title, done: false, tags: [], created_at: t.created, updated_at: new Date().toISOString(), created_by: t.createdBy, status: t.status, priority: t.priority, deadline: t.deadline || null, responsible: t.responsible || null, category: t.category, description: t.description, client_responsible: null });
+        } else if (fn === 'task-update') {
+          const row = tasks.find((x) => x.legacy_id === body.taskId && x.project_id === body.projectId);
+          if (!row) return;
+          for (const [k, v] of Object.entries(body.patch)) { row[k] = k === 'deadline' ? (v ? `${v}T00:00:00+00:00` : null) : v; if (k === 'status') row.done = v === 'done'; }
+          row.updated_at = new Date(Date.now() + (state.tick = (state.tick ?? 0) + 1)).toISOString();
+        }
+      }
+      if (fn === 'task-create') { applyWrite(); return send(200, { ok: true }); }
+      if (fn === 'task-update') {
+        const row = tasks.find((x) => x.legacy_id === body.taskId && x.project_id === body.projectId);
+        if (!row) return send(404, { notFound: true });
+        if (body.clientUpdatedAt !== row.updated_at) return send(409, { conflict: true, serverTask: row });
+        applyWrite(); return send(200, { ok: true });
+      }
+      return send(404, { error: 'unknown function' });
+    }
     return send(404, { message: 'not found' });
   });
   await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   return {
-    url: origin, state, endpoints: { supabaseUrl: origin, appUrl: 'https://ai-project.app', profile: 'dev_yura', anonKey: 'anon-test-key' },
+    url: origin, state, endpoints: { supabaseUrl: origin, functionsUrl: `${origin}/.netlify/functions`, appUrl: 'https://ai-project.app', profile: 'dev_yura', anonKey: 'anon-test-key' },
     close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); }),
   };
 }

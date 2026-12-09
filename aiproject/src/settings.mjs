@@ -16,6 +16,11 @@ export function createSettings(dir, { now = () => Date.now() } = {}) {
   };
   return {
     read: () => ({ ...state }),
+    setWritesEnabled(enabled) {
+      state = { ...state, writesEnabled: enabled === true, writesEnabledAt: enabled === true ? now() : null };
+      save();
+      return { ...state };
+    },
     setOwnerApproved(approved) {
       state = { ...state, ownerApproved: approved === true, ownerApprovedAt: approved === true ? now() : null };
       save();

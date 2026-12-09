@@ -1,13 +1,14 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { CalendarClock, Copy, ExternalLink, Folder, MessageSquare, RefreshCw, TriangleAlert, User } from 'lucide-react';
+import { CalendarClock, Copy, ExternalLink, Folder, MessageSquare, Pencil, Plus, RefreshCw, TriangleAlert, User } from 'lucide-react';
 
 import {
   aiproject, deadlineLabel, formatDateTime, formatDay, PRIORITY_LABEL, statusTone, type ApDetail, type ApTask,
 } from '@/lib/aiproject';
 import type { Chat, CRMFolder } from '@/lib/types';
 import { Empty, Notice, useAsync } from './parts';
+import { EditTaskDialog, NewTaskDialog } from './TaskEditor';
 
 type Tab = 'kanban' | 'tasks' | 'history';
 
@@ -21,10 +22,11 @@ type Props = {
   onChanged: () => void;
 };
 
-function TaskCard({ task, today }: { task: ApTask; today: string }) {
+function TaskCard({ task, today, onEdit }: { task: ApTask; today: string; onEdit?: () => void }) {
   return (
     <article className={`ap-task ${task.overdue ? 'overdue' : ''}`}>
       <b title={task.description || task.title}>{task.title}</b>
+      {onEdit && <button className="ap-task-edit" onClick={onEdit} aria-label={`Изменить задачу: ${task.title}`} title="Изменить"><Pencil size={11} /></button>}
       <div className="ap-task-meta">
         <span className={`ap-prio ${task.priority}`}>{PRIORITY_LABEL[task.priority]}</span>
         {task.open && <span className={`ap-due ${task.overdue ? 'bad' : ''}`}><CalendarClock size={11} /> {deadlineLabel(task.deadline, today)}</span>}
@@ -42,6 +44,11 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
   const detail = useAsync<ApDetail>(() => aiproject.project(projectID), [projectID, version]);
   const d = detail.data;
   const [forcing, setForcing] = useState(false);
+  const status = useAsync(() => aiproject.status(), [version]);
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<ApTask | null>(null);
+  const [gate, setGate] = useState(false);
+  const writesOn = status.data?.writesEnabled === true;
 
   const refresh = async () => {
     setForcing(true);
@@ -66,6 +73,9 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
   const p = d.project;
   const linkedFolders = p.links.filter((l) => l.kind === 'folder').map((l) => folders.find((f) => f.id === l.targetId)).filter((f): f is CRMFolder => Boolean(f));
   const linkedChats = p.links.filter((l) => l.kind === 'chat').map((l) => chats.find((c) => c.id === l.targetId)).filter((c): c is Chat => Boolean(c));
+  const canWrite = writesOn && p.mine;
+  const responsibles = [...new Set(d.tasks.map((t) => t.responsible).filter((r): r is string => Boolean(r)))];
+  const edit = (t: ApTask) => (canWrite && t.legacyId ? () => setEditing(t) : undefined);
   const listed = d.tasks.filter((t) => only === 'all' || (only === 'open' ? t.open : t.overdue));
 
   return (
@@ -116,8 +126,28 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
         {([['kanban', 'Канбан'], ['tasks', `Задачи (${d.tasks.length})`], ['history', 'История']] as [Tab, string][]).map(([id, label]) => (
           <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
         ))}
-        <span className="ap-readonly" title="Изменения вносятся только в самом AI Project">только чтение</span>
+        <span className="ap-write-state">
+          {canWrite && <button className="ap-btn primary" onClick={() => setCreating(true)}><Plus size={13} /> Новая задача</button>}
+          {!p.mine ? <span className="ap-readonly" title="Менять задачи можно только в своих проектах">чужой проект: только чтение</span>
+            : writesOn ? <button className="ap-link" onClick={() => void aiproject.writeEnable(false).then(() => { status.reload(); })} title="Выключить запись в AI Project">запись включена · выключить</button>
+            : <button className="ap-link" onClick={() => setGate(true)} title="Сейчас раздел только читает данные">только чтение · включить запись</button>}
+        </span>
       </nav>
+
+      {gate && (
+        <div className="ap-modal-back" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setGate(false); }}>
+          <div className="ap-modal" role="dialog" aria-modal="true" aria-label="Включить запись">
+            <header><b>Включить запись в AI Project?</b></header>
+            <div className="ap-review">
+              <p>Можно будет создавать задачи и менять в них статус, срок, ответственного, приоритет, название и описание — только в ваших проектах.</p>
+              <ul className="ap-mismatch"><li>Каждое изменение сначала показывается списком «что изменится» и записывается только после вашего подтверждения.</li><li>Удалять ничего нельзя; проекты и встречи не меняются.</li><li>Если задачу успели изменить в AI Project, запись не выполняется.</li><li>Это изменения в рабочей системе компании: убедитесь, что владелец AI Project согласовал такое подключение.</li></ul>
+              <footer><button className="ap-btn" onClick={() => setGate(false)}>Отмена</button><button className="ap-btn primary" onClick={() => void aiproject.writeEnable(true).then(() => { setGate(false); status.reload(); })}>Включить запись</button></footer>
+            </div>
+          </div>
+        </div>
+      )}
+      {creating && <NewTaskDialog projectID={p.id} responsibles={responsibles} onClose={() => setCreating(false)} onDone={() => onChanged()} />}
+      {editing && <EditTaskDialog projectID={p.id} task={editing} columns={d.columns} responsibles={responsibles} onClose={() => setEditing(null)} onDone={() => onChanged()} />}
 
       {tab === 'kanban' && (
         d.tasks.length === 0 ? <Empty>В проекте пока нет задач.</Empty> : (
@@ -127,7 +157,7 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
               return (
                 <section key={col.id} className="ap-col">
                   <h4>{col.title}<span>{items.length}</span></h4>
-                  <div className="ap-col-body">{items.map((t) => <TaskCard key={t.id} task={t} today={d.today} />)}{items.length === 0 && <i className="ap-col-empty">пусто</i>}</div>
+                  <div className="ap-col-body">{items.map((t) => <TaskCard key={t.id} task={t} today={d.today} onEdit={edit(t)} />)}{items.length === 0 && <i className="ap-col-empty">пусто</i>}</div>
                 </section>
               );
             })}
@@ -142,7 +172,7 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
           </div>
           {listed.length === 0 ? <Empty>Нет задач по этому фильтру.</Empty> : (
             <table className="ap-table">
-              <thead><tr><th>Задача</th><th>Статус</th><th>Приоритет</th><th>Срок</th><th>Ответственный</th></tr></thead>
+              <thead><tr><th>Задача</th><th>Статус</th><th>Приоритет</th><th>Срок</th><th>Ответственный</th><th /></tr></thead>
               <tbody>
                 {listed.map((t) => (
                   <tr key={t.id} className={t.overdue ? 'overdue' : ''}>
@@ -151,6 +181,7 @@ export function ProjectDetail({ projectID, folders, chats, version, onOpenChat, 
                     <td><span className={`ap-prio ${t.priority}`}>{PRIORITY_LABEL[t.priority]}</span></td>
                     <td className={t.overdue ? 'ap-bad' : ''}>{t.open ? deadlineLabel(t.deadline, d.today) : formatDay(t.deadline)}</td>
                     <td>{t.responsible ?? '—'}</td>
+                    <td>{edit(t) && <button className="ap-link" onClick={edit(t)}><Pencil size={11} /> изменить</button>}</td>
                   </tr>
                 ))}
               </tbody>

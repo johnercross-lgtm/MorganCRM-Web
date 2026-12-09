@@ -5,7 +5,7 @@ import { ConnectPanel } from '@/components/aiproject/parts';
 import type { ApStatus } from '@/lib/aiproject';
 import { makeChat } from './factories';
 
-const status = (patch: Partial<ApStatus> = {}): ApStatus => ({ consent: true, connection: 'connected', email: 'me@example.test', user: null, accessValidUntil: null, fetchedAt: null, ageSec: 10, ttlSec: 300, lastError: null, appUrl: 'https://ai-project.app', readOnly: true, ...patch });
+const status = (patch: Partial<ApStatus> = {}): ApStatus => ({ consent: true, connection: 'connected', email: 'me@example.test', user: null, accessValidUntil: null, fetchedAt: null, ageSec: 10, ttlSec: 300, lastError: null, appUrl: 'https://ai-project.app', readOnly: true, writesEnabled: false, ...patch });
 const project = { id: 'p_clinic', name: 'AI( mirumclinic )MyChatBot', company: 'mirumclinic', status: 'В роботі', warmth: '', tasks: { open: 2, overdue: 1, done: 0, total: 2 }, sameNameCount: 1, url: 'https://ai-project.app/projects/p_clinic', links: [], linkedVia: ['chat'], openTasks: [{ id: 't1', title: 'Налаштувати календар', status: 'todo', priority: 'high', deadline: '2020-01-01T00:00:00+00:00', overdue: true, responsible: null }] };
 const fresh = { fetchedAt: '2026-12-09T10:00:00Z', ageSec: 5, stale: false, error: null };
 

@@ -1,11 +1,19 @@
-/** AI Project (read-only): types, small pure helpers and the client of the local service through the Next proxy. */
+/** AI Project: types, small pure helpers and the client of the local service through the Next proxy. */
 
 export type Connection = 'needs-consent' | 'needs-login' | 'idle' | 'connected' | 'offline' | 'error';
 
 export interface ApStatus {
   consent: boolean; connection: Connection; email: string; user: { legacyId: string | null; id: string | null; name: string; role: string } | null;
-  accessValidUntil: number | null; fetchedAt: string | null; ageSec: number | null; ttlSec: number; lastError: string | null; appUrl: string; readOnly: boolean;
+  accessValidUntil: number | null; fetchedAt: string | null; ageSec: number | null; ttlSec: number; lastError: string | null; appUrl: string; readOnly: boolean; writesEnabled: boolean;
 }
+
+export interface ApWriteChange { label: string; from: string; to: string }
+export interface ApWritePlan { planId: string; action: 'create_task' | 'update_task'; projectId: string; projectName: string; taskId: string | null; title: string; changes: ApWriteChange[]; warnings: string[]; blockers: string[]; expiresInSec: number }
+export interface ApWriteResult {
+  planId: string; action: string; projectId: string; taskId: string | null; ok: boolean; outcome: 'created' | 'updated' | 'conflict' | 'rejected' | 'unknown';
+  verified?: boolean; mismatches?: { field: string; expected: string; actual: string }[]; retryable?: boolean; message: string; server?: Record<string, string | null>;
+}
+export interface ApTaskInput { title?: string; description?: string; status?: string; priority?: 'low' | 'medium' | 'high'; deadline?: string; responsible?: string }
 
 export interface Freshness { fetchedAt: string; ageSec: number; stale: boolean; error: { code: string; message: string } | null }
 
@@ -73,6 +81,11 @@ export const aiproject = {
   match: (queries: { key: string; name: string }[]) => request<{ results: ApMatch[] }>('POST', '/match', { queries }),
   chatContext: (input: { chatId: string; folderIds: string[]; agentName: string }) => request<ApChatContext>('POST', '/chat-context', input),
   link: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links', { aiProjectId, kind, targetId }),
+  writeEnable: (enabled: boolean) => request<ApStatus>('POST', '/write/enable', { enabled }),
+  planCreate: (projectId: string, input: ApTaskInput & { title: string }, allowDuplicate = false) => request<ApWritePlan>('POST', '/write/plan', { action: 'create_task', projectId, ...input, allowDuplicate }),
+  planUpdate: (projectId: string, taskId: string, patch: ApTaskInput) => request<ApWritePlan>('POST', '/write/plan', { action: 'update_task', projectId, taskId, patch }),
+  confirm: (planId: string) => request<ApWriteResult>('POST', '/write/confirm', { planId }),
+  cancel: (planId: string) => request<{ cancelled: boolean }>('POST', '/write/cancel', { planId }),
   unlink: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links/remove', { aiProjectId, kind, targetId }),
 };
 

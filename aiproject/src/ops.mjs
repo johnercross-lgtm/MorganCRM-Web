@@ -15,8 +15,9 @@ export const DEFAULT_COLUMNS = Object.freeze([
 const PRIORITY = new Map([['low', 'low'], ['низький', 'low'], ['medium', 'medium'], ['середній', 'medium'], ['high', 'high'], ['високий', 'high'], ['major', 'high'], ['critical', 'critical'], ['критичний', 'critical']]);
 export const normalizePriority = (raw) => PRIORITY.get(String(raw ?? '').trim().toLowerCase()) ?? 'medium';
 
-const CYR = { 'А': 'A', 'а': 'a', 'І': 'I', 'і': 'i', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X' };
-const latinLook = (s) => String(s ?? '').replace(/[АаІіВЕКМНОРСТХ]/g, (c) => CYR[c] ?? c);
+const CYR = { 'а': 'a', 'і': 'i', 'в': 'b', 'е': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'х': 'x' };
+/** Lower-cases first, then maps Cyrillic letters that look like Latin ones, so "Наш" and "наш" (or "AI" typed with Cyrillic "АІ") compare equal. */
+const latinLook = (s) => String(s ?? '').toLowerCase().replace(/[аівекмнортсх]/g, (c) => CYR[c] ?? c);
 /** Full normalised form: used for exact name equality (case, punctuation, and look-alike Cyrillic letters ignored). */
 export const normalizeName = (s) => latinLook(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 /** Without the boilerplate every project name carries ("AI( … )MyChatBot"): used for looser matches. */
@@ -161,7 +162,7 @@ export function createOps({ client, session, links, settings, endpoints, now = (
         consent: consent(), connection, email: s.email, user: s.user, accessValidUntil: s.accessValidUntil,
         fetchedAt: cache ? new Date(cache.fetchedAt).toISOString() : null, ageSec: cache ? Math.round((now() - cache.fetchedAt) / 1000) : null,
         ttlSec: Math.round(ttlMs / 1000), lastError: lastError?.message ?? s.lastError ?? null, appUrl: endpoints.appUrl,
-        readOnly: true, tables: Object.keys(TABLES),
+        readOnly: settings.read().writesEnabled !== true, writesEnabled: settings.read().writesEnabled === true, tables: Object.keys(TABLES),
       };
     },
 
