@@ -118,7 +118,31 @@ export function MessageTimeline(props: Props) {
   const { chat, page } = props;
   const chatID = chat.id;
   const messages = page?.messages ?? [];
-  const entries = useMemo(() => groupMediaAlbums(messages), [messages]);
+  const keyMemory = useRef<{ previous: ReturnType<typeof groupMediaAlbums>; alias: Map<string, string>; chatID: string }>({ previous: [], alias: new Map(), chatID });
+  // A message you send changes its id on the way (local draft → Telegram's temporary id → final id). The row keeps ONE key
+  // through all of that, so it is updated in place instead of vanishing and being drawn again.
+  const entries = useMemo(() => {
+    const memory = keyMemory.current;
+    const fresh = groupMediaAlbums(messages);
+    if (memory.chatID !== chatID) { memory.chatID = chatID; memory.previous = []; memory.alias.clear(); }
+    const current = fresh.map((entry) => (memory.alias.has(entry.key) ? { ...entry, key: memory.alias.get(entry.key)! } : entry));
+    const before = new Set(memory.previous.map((entry) => entry.key));
+    const now = new Set(current.map((entry) => entry.key));
+    const gone = memory.previous.filter((entry) => !now.has(entry.key) && entry.message.isOutgoing);
+    const stable = current.map((entry, i) => {
+      if (before.has(entry.key) || !entry.message.isOutgoing) return entry;
+      const index = gone.findIndex((old) => old.message.text === entry.message.text
+        && old.members.length === entry.members.length
+        && (old.message.media?.name ?? '') === (entry.message.media?.name ?? ''));
+      if (index < 0) return entry;
+      const [old] = gone.splice(index, 1);
+      memory.alias.set(fresh[i].key, old.key);
+      return { ...entry, key: old.key };
+    });
+    memory.previous = stable;
+    if (memory.alias.size > 400) for (const k of [...memory.alias.keys()].slice(0, 200)) memory.alias.delete(k);
+    return stable;
+  }, [messages, chatID]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const prependRef = useRef<{ scrollTop: number; scrollHeight: number; anchorKey?: string; anchorOffset?: number } | null>(null);
