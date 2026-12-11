@@ -5,8 +5,9 @@ import type { DragEvent } from 'react';
 import {
   ArrowLeft, ChevronRight, Download, ExternalLink, File as FileIcon, FileAudio, FilePlus, FileText, FileVideo, Folder,
   FolderKanban, FolderPlus, Image as ImageIcon, Merge, Pencil, Tag, Plug, Plus, Save, Search, Trash2, Upload, X,
-  ListPlus, MessageSquareText,
+  ListPlus, MessageSquareText, Copy,
 } from 'lucide-react';
+import { copyText } from '@/lib/azerothShare';
 import { api } from '@/lib/api';
 import { OperationCard, type Operation } from './OperationCard';
 import { renderMarkdown } from '@/lib/markdown';
@@ -53,6 +54,9 @@ type Props = {
   /** Open this project as soon as the list is loaded; `nonce` makes a repeat request count. */
   focus?: { name: string; nonce: number };
 };
+
+// macOS stores folder names decomposed (NFD); chat links are composed (NFC).
+const sameName = (a?: string | null, b?: string | null) => !!a && !!b && a.normalize('NFC') === b.normalize('NFC');
 
 export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Props) {
   const [overview, setOverview] = useState<AgentOverview>();
@@ -193,7 +197,7 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
   // "Open project" from a client card.
   useEffect(() => {
     if (!focus || !overview || handledFocus.current === focus.nonce) return;
-    const target = overview.projects.find((entry) => entry.name === focus.name);
+    const target = overview.projects.find((entry) => sameName(entry.name, focus.name));
     handledFocus.current = focus.nonce;
     if (target) void openProject(target);
     else say(`Папки проекта «${focus.name}» нет в Agents.`, true);
@@ -518,7 +522,7 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
     const parts = dir.split('/').filter(Boolean);
     return parts.map((part, index) => ({ name: part, path: parts.slice(0, index + 1).join('/') }));
   }, [dir, project]);
-  const linkedChats = useMemo(() => (project ? chats.filter((chat) => chat.agentProject === project) : []), [chats, project]);
+  const linkedChats = useMemo(() => (project ? chats.filter((chat) => sameName(chat.agentProject, project)) : []), [chats, project]);
   const activeSection = project ? sectionOf(dir, project) : undefined;
   const view = openPath ? 'viewer' : project ? 'browser' : 'list';
 
@@ -543,6 +547,14 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
       )}
     </button>
   );
+
+  // Full path on this Mac, ready to paste into Claude ("fix this file").
+  const copyPath = (relative: string, isDirectory: boolean) => {
+    const root = (overview?.rootPath ?? '').replace(/\/+$/, '');
+    const full = relative ? `${root}/${relative}` : root;
+    copyText(full).then(() => say(`Путь скопирован: ${full}`)).catch(() => say('Не удалось скопировать путь.', true));
+    return isDirectory;
+  };
 
   const renderEntry = (entry: AgentEntry) => (
     <li key={entry.path} className={`ag-entry ${openPath === entry.path ? 'is-open' : ''} ${dragOver === entry.path ? 'is-drop' : ''}`}
@@ -573,6 +585,7 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
       ) : (
         <span className="ag-entry-actions">
           <button type="button" title="Переименовать" aria-label={`Переименовать ${entry.name}`} onClick={() => { setRenaming(entry.path); setRenameValue(entry.name); }}><Pencil size={13} /></button>
+          {!entry.external && <button type="button" title="Скопировать путь" aria-label={`Скопировать путь ${entry.name}`} onClick={() => copyPath(entry.path, entry.isDirectory)}><Copy size={13} /></button>}
           <button type="button" title="Показать в Finder" aria-label={`Показать ${entry.name} в Finder`} onClick={() => void api.agentsReveal(entry.path).catch((failure) => say(failure.message, true))}><ExternalLink size={13} /></button>
           <button type="button" title="В корзину (Quarantine)" aria-label={`Убрать ${entry.name}`} onClick={() => setConfirmTrash(entry.path)}><Trash2 size={13} /></button>
         </span>
@@ -689,6 +702,7 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
                 <button type="button" title="Новый файл" aria-label="Новый файл" onClick={() => { setCreating('file'); setNewName(''); }}><FilePlus size={15} /></button>
                 <button type="button" title="Новая папка" aria-label="Новая папка" onClick={() => { setCreating('folder'); setNewName(''); }}><FolderPlus size={15} /></button>
                 <button type="button" title="Загрузить файлы" aria-label="Загрузить файлы" onClick={() => uploadRef.current?.click()}><Upload size={15} /></button>
+                <button type="button" title="Скопировать путь к папке" aria-label="Скопировать путь к папке" onClick={() => copyPath(dir, true)}><Copy size={15} /></button>
                 <button type="button" title="Показать в Finder" aria-label="Показать в Finder" onClick={() => void api.agentsReveal(dir).catch((failure) => say(failure.message, true))}><ExternalLink size={15} /></button>
               </div>
             </header>
@@ -751,7 +765,7 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
                         <li key={chat.id}>
                           <button type="button" onClick={() => void pickChat(chat)}>
                             <span>{chat.title}</span>
-                            {chat.agentProject === current.name && <em>привязан</em>}
+                            {sameName(chat.agentProject, current.name) && <em>привязан</em>}
                           </button>
                         </li>
                       ))}
@@ -883,6 +897,7 @@ export function AgentProjects({ chats = [], onOpenChat, onLinkChat, focus }: Pro
                 )}
                 {file.editable && <button type="button" className="ag-primary" disabled={!dirty || saving} onClick={() => void save()}><Save size={14} />{saving ? 'Сохраняю…' : 'Сохранить'}</button>}
                 {file.kind !== 'text' || !file.masked ? <a className="ag-tool" href={api.agentsRawURL(file.path, true)} title="Скачать" aria-label="Скачать"><Download size={15} /></a> : null}
+                <button type="button" title="Скопировать путь к файлу" aria-label="Скопировать путь к файлу" onClick={() => copyPath(file.path, false)}><Copy size={15} /></button>
                 <button type="button" title="Показать в Finder" aria-label="Показать в Finder" onClick={() => void api.agentsReveal(file.path).catch((failure) => say(failure.message, true))}><ExternalLink size={15} /></button>
                 <button type="button" title="В корзину (Quarantine)" aria-label="Убрать файл" onClick={() => setConfirmTrash(file.path)}><Trash2 size={15} /></button>
                 <button type="button" title="Закрыть" aria-label="Закрыть" className="ag-close" onClick={() => { if (confirmDiscard()) closeFile(); }}><X size={15} /></button>
