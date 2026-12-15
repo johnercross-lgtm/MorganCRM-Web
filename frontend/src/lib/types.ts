@@ -8,6 +8,8 @@ export type Authorization = {
   /** The signed-in Telegram account, for recognising mentions of you. */
   userID?: string;
   username?: string;
+  /** Telegram Premium: voice-to-text needs it. */
+  isPremium?: boolean;
 };
 
 /** One @-mention inside a message, in UTF-16 offsets — JavaScript's own string units. */
@@ -172,6 +174,10 @@ export type Media = {
   size?: number;
   /** Photos: the largest rendition, for the viewer. */
   fullFileID?: string;
+  /** Voice and video notes: Telegram's speech-to-text (Premium). */
+  transcript?: string;
+  transcriptState?: 'pending' | 'text' | 'error';
+  transcriptError?: string;
 };
 
 /** Where one Telegram file stands on this machine, in TDLib's own numbers. */

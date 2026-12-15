@@ -11,6 +11,8 @@ struct AuthorizationDTO: Codable, Sendable {
     /// from any other mention.
     var userID: String? = nil
     var username: String? = nil
+    /// Telegram Premium: voice-to-text and Business tools need it.
+    var isPremium: Bool? = nil
 }
 
 struct TelegramCredentialsInput: Decodable, Sendable {
@@ -162,6 +164,11 @@ struct MediaDTO: Codable, Sendable {
     /// Photos: the largest rendition, for the full-screen viewer. `fileID` is
     /// the bubble-sized one.
     var fullFileID: String? = nil
+    /// Voice notes and video notes: Telegram's speech-to-text (Premium).
+    /// `transcriptState` is pending | text | error.
+    var transcript: String? = nil
+    var transcriptState: String? = nil
+    var transcriptError: String? = nil
 
     /// Telegram stores voice-note waveform as bit-packed 5-bit samples.
     /// Convert it once on the server so the browser receives ordinary
@@ -247,11 +254,13 @@ struct MediaDTO: Codable, Sendable {
                             mimeType: video.file.mimeType, width: video.width, height: video.height, duration: video.duration, waveform: nil)
         case .videoNote(let video):
             return MediaDTO(kind: "videoNote", fileID: String(video.file.id), name: "Видеосообщение",
-                            mimeType: "video/mp4", width: video.length, height: video.length, duration: video.duration, waveform: nil)
+                            mimeType: "video/mp4", width: video.length, height: video.length, duration: video.duration, waveform: nil,
+                            transcript: video.transcript?.text, transcriptState: video.transcript?.state.rawValue, transcriptError: video.transcript?.error)
         case .voice(let voice):
             return MediaDTO(kind: "voice", fileID: String(voice.file.id), name: "Голосовое сообщение",
                             mimeType: "audio/ogg", width: nil, height: nil, duration: voice.duration,
-                            waveform: unpackVoiceWaveform(voice.waveform))
+                            waveform: unpackVoiceWaveform(voice.waveform),
+                            transcript: voice.transcript?.text, transcriptState: voice.transcript?.state.rawValue, transcriptError: voice.transcript?.error)
         case .document(let document):
             return MediaDTO(kind: "document", fileID: String(document.file.id), name: document.fileName,
                             mimeType: document.mimeType, width: nil, height: nil, duration: nil, waveform: nil,

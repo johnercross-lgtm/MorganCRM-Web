@@ -113,10 +113,35 @@ struct TelegramPhotoMedia: Hashable {
     static let previewWidth = 640
 }
 
+/// Telegram's own speech-to-text for a voice note or video note (Premium).
+struct TelegramTranscript: Hashable {
+    enum State: String, Hashable { case pending, text, error }
+    let state: State
+    /// Final text, or the part recognised so far while `pending`.
+    let text: String
+    let error: String?
+
+    static func from(_ result: [String: Any]?) -> TelegramTranscript? {
+        guard let result else { return nil }
+        switch result.string(forKey: "@type") {
+        case "speechRecognitionResultPending":
+            return TelegramTranscript(state: .pending, text: result.string(forKey: "partial_text") ?? "", error: nil)
+        case "speechRecognitionResultText":
+            return TelegramTranscript(state: .text, text: result.string(forKey: "text") ?? "", error: nil)
+        case "speechRecognitionResultError":
+            let message = result.dictionary(forKey: "error")?.string(forKey: "message")
+            return TelegramTranscript(state: .error, text: "", error: message ?? "Не удалось распознать речь.")
+        default:
+            return nil
+        }
+    }
+}
+
 struct TelegramVoiceMedia: Hashable {
     let file: TelegramMediaFile
     let duration: TimeInterval
     let waveform: [UInt8]
+    var transcript: TelegramTranscript? = nil
 }
 
 struct TelegramVideoNoteMedia: Hashable {
@@ -124,6 +149,7 @@ struct TelegramVideoNoteMedia: Hashable {
     let duration: TimeInterval
     /// TDLib's video-note side length in pixels; video notes are square.
     let length: Int
+    var transcript: TelegramTranscript? = nil
 }
 
 struct TelegramVideoMedia: Hashable {
@@ -243,7 +269,8 @@ enum TelegramMessageMedia: Hashable {
             return .voice(TelegramVoiceMedia(
                 file: file,
                 duration: TimeInterval(voice.int(forKey: "duration") ?? 0),
-                waveform: waveform
+                waveform: waveform,
+                transcript: TelegramTranscript.from(voice.dictionary(forKey: "speech_recognition_result"))
             ))
         case "messageVideoNote":
             guard let videoNote = content.dictionary(forKey: "video_note"),
@@ -255,7 +282,8 @@ enum TelegramMessageMedia: Hashable {
                     mimeType: "video/mp4"
                 ),
                 duration: TimeInterval(videoNote.int(forKey: "duration") ?? 0),
-                length: videoNote.int(forKey: "length") ?? 0
+                length: videoNote.int(forKey: "length") ?? 0,
+                transcript: TelegramTranscript.from(videoNote.dictionary(forKey: "speech_recognition_result"))
             ))
         case "messageDocument":
             guard let document = content.dictionary(forKey: "document"),

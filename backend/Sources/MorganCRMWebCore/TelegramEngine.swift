@@ -1186,7 +1186,13 @@ actor TelegramEngine {
             guard let raw = update.dictionary(forKey: "chat"), let chat = TelegramChat.fromChatObject(raw) else { return }
             await store(chat)
         case "updateUser":
-            await applyUserUpdate(update.dictionary(forKey: "user") ?? update)
+            let user = update.dictionary(forKey: "user") ?? update
+            if let myID = myIdentity?.userID, user.int64(forKey: "id") == myID {
+                let wasPremium = authorization.isPremium
+                applyIdentity(user)
+                if wasPremium != authorization.isPremium { await eventHub.publish(ServerEvent(type: "authorization.updated")) }
+            }
+            await applyUserUpdate(user)
         case "updateNewMessage":
             guard let raw = update.dictionary(forKey: "message"), let message = TelegramMessage.fromMessageObject(raw), !message.isScheduled else { return }
             let didInsert = upsert(message)
@@ -1875,6 +1881,7 @@ actor TelegramEngine {
         myIdentity = TelegramIdentity(userID: userID, username: username?.isEmpty == false ? username : nil)
         authorization.userID = String(userID)
         authorization.username = myIdentity?.username
+        authorization.isPremium = me.bool(forKey: "is_premium") ?? false
     }
 
     private func ensureIdentity() async {
@@ -2497,6 +2504,12 @@ actor TelegramEngine {
             result.append(await messageDTO(message))
         }
         return PinnedMessagesDTO(messages: result)
+    }
+
+    /// Telegram's speech-to-text. The text arrives later as
+    /// `updateMessageContent`; Premium accounts have no weekly limit.
+    func transcribeMessage(chatID: Int64, messageID: Int64) async throws {
+        _ = try await requestThrowing(["@type": "recognizeSpeech", "chat_id": chatID, "message_id": messageID])
     }
 
     func pinMessage(chatID: Int64, messageID: Int64) async throws {

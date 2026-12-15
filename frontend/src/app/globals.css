@@ -8463,3 +8463,12 @@ html:not([data-theme='light']) .attachment-asfile.on { color: #9cc2f5; border-co
 /* The virtual list manages its own scroll position; the browser's automatic anchoring would fight it and cause jumps. */
 .timeline-scroll { overflow-anchor: none; }
 .virtual-message { overflow-anchor: none; }
+
+.transcript { margin-top: 6px; font-size: 12px; line-height: 1.45; display: grid; gap: 4px; justify-items: start; }
+.transcript p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transcript button { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11px; color: inherit; opacity: .75; border: 1px solid rgba(128, 138, 150, .4); border-radius: 999px; background: transparent; cursor: pointer; }
+.transcript button:hover { opacity: 1; }
+.transcript-wait, .transcript-note { font-size: 11px; opacity: .65; display: inline-flex; align-items: center; gap: 4px; }
+.transcript-err { color: #d16d66; font-size: 11px; }
+.transcript .spin { animation: transcript-spin 1s linear infinite; }
+@keyframes transcript-spin { to { transform: rotate(360deg); } }

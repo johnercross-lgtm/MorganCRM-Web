@@ -232,6 +232,8 @@ const telegramApi = {
   revealPath: (path: string) => request<{ status: string }>('/system/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
   translate: (text: string, target = 'ru') =>
     request<{ text: string; detected: string }>('/translate', { method: 'POST', body: JSON.stringify({ text, target }) }),
+  transcribeMessage: (chatID: string, messageID: string) =>
+    request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}/transcribe`, { method: 'POST' }),
   pinMessage: (chatID: string, messageID: string) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}/pin`, { method: 'POST' }),
   forwardMessages: (chatID: string, destinationChatID: string, messageIDs: string[], options: { comment?: string; hideAuthor?: boolean } = {}) =>

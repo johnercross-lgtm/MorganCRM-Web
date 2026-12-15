@@ -14,6 +14,7 @@ import { PinnedBar } from './PinnedBar';
 import { ChatMaterials } from './ChatMaterials';
 import { ConversationHeader } from './ConversationHeader';
 import { DocumentAttachment } from './DocumentAttachment';
+import { Transcript } from './Transcript';
 import { MessageText } from './MessageText';
 import { usePeople } from '@/lib/people-context';
 import {
@@ -2148,6 +2149,7 @@ function VoiceMessagePlayer({
             {playbackError}
           </span>
         )}
+        <Transcript message={message} />
       </div>
 
         <a
@@ -2233,11 +2235,14 @@ function MessageMedia({ message, onPreview }: { message: Message; onPreview: (ur
   }
   if (isRoundVideoMessage(message)) {
     return (
-      <RoundVideoNote
-        url={url}
-        title={media.name || 'Видеосообщение'}
-        fallbackDuration={media.duration}
-      />
+      <>
+        <RoundVideoNote
+          url={url}
+          title={media.name || 'Видеосообщение'}
+          fallbackDuration={media.duration}
+        />
+        <Transcript message={message} />
+      </>
     );
   }
 

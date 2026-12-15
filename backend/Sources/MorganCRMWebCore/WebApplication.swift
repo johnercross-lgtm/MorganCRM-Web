@@ -513,6 +513,13 @@ public enum WebApplication {
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
+        router.post("/api/chats/{chatID}/messages/{messageID}/transcribe") { _, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            let messageID = try requireMessageID(context)
+            do { try await telegram.transcribeMessage(chatID: chatID, messageID: messageID) }
+            catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
         router.post("/api/chats/{chatID}/messages/{messageID}/pin") { _, context async throws -> HealthDTO in
             let chatID = try requireChatID(context)
             let messageID = try requireMessageID(context)
