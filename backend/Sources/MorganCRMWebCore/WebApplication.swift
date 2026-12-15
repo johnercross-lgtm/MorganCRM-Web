@@ -513,6 +513,40 @@ public enum WebApplication {
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
+        router.get("/api/business") { _, _ async throws -> BusinessStateDTO in
+            do { return try await telegram.businessState() } catch { throw httpError(error) }
+        }
+        router.put("/api/business/away") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: BusinessAwayDTO.self, context: context)
+            do { try await telegram.saveAway(input) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.put("/api/business/greeting") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: BusinessGreetingDTO.self, context: context)
+            do { try await telegram.saveGreeting(input) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.put("/api/business/opening-hours") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: BusinessHoursDTO.self, context: context)
+            do { try await telegram.saveOpeningHours(input) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/business/shortcuts") { request, context async throws -> HealthDTO in
+            let input = try await request.decode(as: QuickReplyInput.self, context: context)
+            do { try await telegram.addQuickReply(name: input.name, text: input.text) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.delete("/api/business/shortcuts/{shortcutID}") { _, context async throws -> HealthDTO in
+            guard let id = context.parameters.get("shortcutID").flatMap(Int.init) else { throw HTTPError(.badRequest) }
+            do { try await telegram.deleteQuickReply(id: id) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
+        router.post("/api/chats/{chatID}/quick-reply/{shortcutID}") { _, context async throws -> HealthDTO in
+            let chatID = try requireChatID(context)
+            guard let id = context.parameters.get("shortcutID").flatMap(Int.init) else { throw HTTPError(.badRequest) }
+            do { try await telegram.sendQuickReply(chatID: chatID, shortcutID: id) } catch { throw httpError(error) }
+            return HealthDTO(status: "ok")
+        }
         router.post("/api/chats/{chatID}/messages/{messageID}/transcribe") { _, context async throws -> HealthDTO in
             let chatID = try requireChatID(context)
             let messageID = try requireMessageID(context)

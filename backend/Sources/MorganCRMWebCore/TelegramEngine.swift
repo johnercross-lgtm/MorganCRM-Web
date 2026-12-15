@@ -43,6 +43,9 @@ actor TelegramEngine {
     /// starting a second pass over the same chats.
     private var mentionFeedTask: Task<[MentionFeedItemDTO], Error>?
     private let encoder = JSONEncoder()
+    /// Telegram Business quick replies, kept up to date from TDLib's updates.
+    var quickReplyCache: [Int: QuickReplyDTO] = [:]
+    var quickReplyOrder: [Int] = []
 
     init(repository: CRMRepository, eventHub: EventHub) {
         self.repository = repository
@@ -1272,6 +1275,12 @@ actor TelegramEngine {
             if let message = history.messages.first(where: { $0.id == messageID }) {
                 await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
             }
+        case "updateQuickReplyShortcut":
+            if let shortcut = update.dictionary(forKey: "shortcut") { storeQuickReply(shortcut) }
+        case "updateQuickReplyShortcutDeleted":
+            if let id = update.int(forKey: "shortcut_id") { forgetQuickReply(id) }
+        case "updateQuickReplyShortcuts":
+            if let ids = update.array(forKey: "shortcut_ids")?.compactMap({ ($0 as? NSNumber)?.intValue }) { quickReplyOrder = ids.filter { quickReplyCache[$0] != nil || true } }
         case "updateDeleteMessages":
             guard let chatID = update.int64(forKey: "chat_id") else { return }
 

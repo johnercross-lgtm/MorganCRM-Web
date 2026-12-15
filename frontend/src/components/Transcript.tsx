@@ -11,7 +11,7 @@ let premiumCache: boolean | undefined;
 const waiters = new Set<(value: boolean) => void>();
 
 /** Telegram Premium status of the signed-in account (speech-to-text needs it). */
-function usePremium(): boolean | undefined {
+export function usePremium(): boolean | undefined {
   const [premium, setPremium] = useState<boolean | undefined>(premiumCache);
   useEffect(() => {
     waiters.add(setPremium);

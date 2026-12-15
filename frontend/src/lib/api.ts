@@ -1,5 +1,5 @@
 import type {
-  Authorization, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask, CRMTaskInput,
+  Authorization, BusinessAway, BusinessGreeting, BusinessHours, BusinessState, Chat, ChatContext, ChatDetails, ChatParticipant, ClientAccess, ClientAccessInput, CRMCatalog, CRMTask, CRMTaskInput,
   SystemSnapshot, ReactionOption,
     FocusData, FocusScheduledMessage, CalendarInfo, CalendarAgenda, CalendarSnapshot, CalendarEvent, CalendarEventInput,
     BotInfo, CommonGroup, SharedCounts, SharedKind, SharedPage, CallbackAnswer, WebAppInput, WebAppLaunch, Message, MessagePage, ProjectAccess, ProjectAccessImportInput, ProjectAccessImportResult, ServerEvent, UsefulLink, UsefulLinkInput,
@@ -232,6 +232,13 @@ const telegramApi = {
   revealPath: (path: string) => request<{ status: string }>('/system/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
   translate: (text: string, target = 'ru') =>
     request<{ text: string; detected: string }>('/translate', { method: 'POST', body: JSON.stringify({ text, target }) }),
+  business: () => request<BusinessState>('/business'),
+  saveBusinessAway: (value: BusinessAway) => request<{ status: string }>('/business/away', { method: 'PUT', body: JSON.stringify(value) }),
+  saveBusinessGreeting: (value: BusinessGreeting) => request<{ status: string }>('/business/greeting', { method: 'PUT', body: JSON.stringify(value) }),
+  saveBusinessHours: (value: BusinessHours) => request<{ status: string }>('/business/opening-hours', { method: 'PUT', body: JSON.stringify(value) }),
+  addQuickReply: (name: string, text: string) => request<{ status: string }>('/business/shortcuts', { method: 'POST', body: JSON.stringify({ name, text }) }),
+  deleteQuickReply: (shortcutID: number) => request<{ status: string }>(`/business/shortcuts/${shortcutID}`, { method: 'DELETE' }),
+  sendQuickReply: (chatID: string, shortcutID: number) => request<{ status: string }>(`/chats/${id(chatID)}/quick-reply/${shortcutID}`, { method: 'POST' }),
   transcribeMessage: (chatID: string, messageID: string) =>
     request<{ status: string }>(`/chats/${id(chatID)}/messages/${id(messageID)}/transcribe`, { method: 'POST' }),
   pinMessage: (chatID: string, messageID: string) =>

@@ -15,6 +15,7 @@ import { ChatMaterials } from './ChatMaterials';
 import { ConversationHeader } from './ConversationHeader';
 import { DocumentAttachment } from './DocumentAttachment';
 import { Transcript } from './Transcript';
+import { QuickReplies } from './QuickReplies';
 import { MessageText } from './MessageText';
 import { usePeople } from '@/lib/people-context';
 import {
@@ -3243,6 +3244,7 @@ function MessageComposer({ chat, chatChoices, primaryMeetURL, reply, replyQuote,
           <Maximize2 size={16} />
         </button>
         <span className="composer-hint">⌘V — файл · ⇧ Enter — новая строка</span>
+        {chat.kind !== 'whatsapp' && <QuickReplies chatID={chat.id} disabled={busy} onInsert={(value) => setText((current) => (current.trim() ? `${current.replace(/\s+$/, '')}\n${value}` : value))} />}
         {!text.trim() && chat.kind !== 'whatsapp' && <button className="composer-action" onClick={() => setRecorderKind('audio')} title="Записать голосовое" disabled={busy} aria-label="Записать голосовое"><Mic size={16} /></button>}
         {!text.trim() && chat.kind !== 'whatsapp' && <button className="composer-action" onClick={() => setRecorderKind('video')} title="Записать видео" disabled={busy} aria-label="Записать видео"><Video size={16} /></button>}
         <button className="send-button" onClick={() => void submit()} disabled={!canSubmit} aria-label="Отправить сообщение" data-expand-submit="Отправить">

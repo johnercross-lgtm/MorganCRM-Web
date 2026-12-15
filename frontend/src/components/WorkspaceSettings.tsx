@@ -1,10 +1,11 @@
 'use client';
 
 import { useState } from 'react';
-import { CalendarDays, CheckCircle2, CloudUpload, KeyRound, RefreshCw, Settings2, ShieldCheck } from 'lucide-react';
+import { Briefcase, CalendarDays, CheckCircle2, CloudUpload, KeyRound, RefreshCw, Settings2, ShieldCheck } from 'lucide-react';
 
 import { ProjectAccessImport } from './ProjectAccessImport';
 import { ConnectedAccounts } from './ConnectedAccounts';
+import { BusinessSettings } from './BusinessSettings';
 import type { Authorization, CalendarSnapshot } from '@/lib/types';
 
 type Props = {
@@ -16,16 +17,18 @@ type Props = {
 
 /** Workspace integrations and access import live in one settings area. */
 export function WorkspaceSettings({ authorization, calendar, onConnectCalendar, onReloadCalendar }: Props) {
-  const [activeTab, setActiveTab] = useState<'import' | 'connections'>('import');
+  const [activeTab, setActiveTab] = useState<'import' | 'connections' | 'business'>('import');
   return <main className={`workspace-settings ${activeTab === 'import' ? 'workspace-settings-import' : 'workspace-settings-connections'}`} aria-label="Настройки рабочего пространства">
-    <header className="settings-header"><span className="settings-kicker">MORGAN CRM · РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>{activeTab === 'import' ? 'Импорт доступов' : 'Подключения'}</h1><p>{activeTab === 'import' ? 'Сопоставьте доступы с проектами и диалогами перед сохранением.' : 'Подключения и локальная безопасность рабочего пространства.'}</p></header>
+    <header className="settings-header"><span className="settings-kicker">MORGAN CRM · РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>{activeTab === 'import' ? 'Импорт доступов' : activeTab === 'business' ? 'Telegram Business' : 'Подключения'}</h1><p>{activeTab === 'import' ? 'Сопоставьте доступы с проектами и диалогами перед сохранением.' : activeTab === 'business' ? 'Быстрые ответы, автоответчик, приветствие и часы работы. Нужен Telegram Premium.' : 'Подключения и локальная безопасность рабочего пространства.'}</p></header>
 
     <div className="workspace-settings-tabs" role="tablist" aria-label="Разделы настроек">
       <button type="button" role="tab" aria-selected={activeTab === 'import'} className={activeTab === 'import' ? 'is-active' : ''} onClick={() => setActiveTab('import')}><CloudUpload size={15} />Импорт доступов</button>
       <button type="button" role="tab" aria-selected={activeTab === 'connections'} className={activeTab === 'connections' ? 'is-active' : ''} onClick={() => setActiveTab('connections')}><Settings2 size={15} />Подключения</button>
+      <button type="button" role="tab" aria-selected={activeTab === 'business'} className={activeTab === 'business' ? 'is-active' : ''} onClick={() => setActiveTab('business')}><Briefcase size={15} />Business</button>
     </div>
 
     <div role="tabpanel" aria-label="Импорт доступов" hidden={activeTab !== 'import'}><ProjectAccessImport /></div>
+    {activeTab === 'business' && <div role="tabpanel" aria-label="Telegram Business"><BusinessSettings /></div>}
     <div role="tabpanel" aria-label="Подключения" hidden={activeTab !== 'connections'}>
       <section className="settings-card">
         <div className="settings-card-heading"><CalendarDays size={18} /><div><h2>Календарь macOS</h2><p>План дня в «Фокусе» берётся из Календаря этого Mac: iCloud, Google и другие аккаунты, добавленные в систему. Ключи и облачные квоты не нужны.</p></div></div>

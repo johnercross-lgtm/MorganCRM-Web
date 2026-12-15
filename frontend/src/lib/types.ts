@@ -476,3 +476,11 @@ export type ChatExportJob = {
 };
 
 export type FolderChoice = { title: string; path: string };
+
+/** Telegram Business (Premium): quick replies, away/greeting messages, opening hours. */
+export type QuickReply = { id: number; name: string; messageCount: number; text?: string; hasMedia: boolean };
+export type BusinessAudience = 'all' | 'new' | 'existing' | 'contacts' | 'nonContacts' | 'custom';
+export type BusinessAway = { enabled: boolean; shortcutID?: number; audience: BusinessAudience; schedule: 'always' | 'outsideHours' | 'custom'; startDate?: number; endDate?: number; offlineOnly: boolean };
+export type BusinessGreeting = { enabled: boolean; shortcutID?: number; audience: BusinessAudience; inactivityDays: number };
+export type BusinessHours = { enabled: boolean; timeZone: string; intervals: { startMinute: number; endMinute: number }[] };
+export type BusinessState = { isPremium: boolean; shortcuts: QuickReply[]; away: BusinessAway; greeting: BusinessGreeting; openingHours: BusinessHours };
