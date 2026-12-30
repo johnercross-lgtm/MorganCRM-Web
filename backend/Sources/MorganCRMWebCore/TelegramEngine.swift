@@ -2265,6 +2265,7 @@ actor TelegramEngine {
         var onlineMemberCount: Int?
         var bio: String?
         var isVerified = false
+        var canSend = permissions?.bool(forKey: "can_send_basic_messages") ?? true
 
         switch type?.string(forKey: "@type") {
         case "chatTypePrivate", "chatTypeSecret":
@@ -2282,6 +2283,11 @@ actor TelegramEngine {
             }
         case "chatTypeSupergroup":
             if let supergroupID = type?.int64(forKey: "supergroup_id") {
+                let group = await request(["@type": "getSupergroup", "supergroup_id": supergroupID])
+                if group.string(forKey: "@type") == "supergroup" {
+                    canSend = ChatSendRights.canSend(defaultAllows: canSend, isChannel: type?.bool(forKey: "is_channel") ?? false,
+                                                     status: group.dictionary(forKey: "status"))
+                }
                 let full = await request(["@type": "getSupergroupFullInfo", "supergroup_id": supergroupID])
                 memberCount = full.int(forKey: "member_count")
                 onlineMemberCount = raw.int(forKey: "online_member_count")
@@ -2289,6 +2295,10 @@ actor TelegramEngine {
             }
         case "chatTypeBasicGroup":
             if let groupID = type?.int64(forKey: "basic_group_id") {
+                let group = await request(["@type": "getBasicGroup", "basic_group_id": groupID])
+                if group.string(forKey: "@type") == "basicGroup" {
+                    canSend = ChatSendRights.canSend(defaultAllows: canSend, isChannel: false, status: group.dictionary(forKey: "status"))
+                }
                 let full = await request(["@type": "getBasicGroupFullInfo", "basic_group_id": groupID])
                 memberCount = (full.array(forKey: "members") ?? []).count
                 bio = full.string(forKey: "description")
@@ -2305,7 +2315,7 @@ actor TelegramEngine {
             onlineMemberCount: onlineMemberCount,
             bio: bio?.isEmpty == false ? bio : nil,
             isVerified: isVerified,
-            canSendMessages: permissions?.bool(forKey: "can_send_basic_messages") ?? true,
+            canSendMessages: canSend,
             canReactToMessages: permissions?.bool(forKey: "can_react_to_messages"),
             availableReactions: Self.emojis(from: availability)
         )
