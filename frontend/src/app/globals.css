@@ -8500,3 +8500,6 @@ html:not([data-theme='light']) .quick-replies-pop { background: #1d2229; }
 .quick-reply-row b { font-size: 12px; }
 .quick-reply-row span { font-size: 11px; opacity: .65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quick-reply-row button { display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid rgba(128, 138, 150, .4); border-radius: 7px; background: transparent; color: inherit; cursor: pointer; }
+
+.migrated-bar { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin: 6px 12px 0; padding: 8px 12px; font-size: 12px; line-height: 1.4; border: 1px solid rgba(128, 138, 150, .35); border-radius: 10px; background: rgba(70, 125, 226, .08); }
+.migrated-bar button { flex: none; padding: 4px 10px; border: 1px solid rgba(128, 138, 150, .5); border-radius: 8px; background: transparent; color: inherit; font-size: 12px; cursor: pointer; }

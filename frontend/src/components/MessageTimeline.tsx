@@ -981,6 +981,13 @@ export function MessageTimeline(props: Props) {
 
       <PinnedBar chatID={chatID} onOpen={(messageID) => void openQuoted(messageID)} />
 
+      {chat.migratedFromChatID && (
+        <div className="migrated-bar" role="note">
+          <span>Раньше это была обычная группа — Telegram сменил ей номер. Переписка до перехода лежит в архиве, работа с клиентом перенесена сюда.</span>
+          <button type="button" onClick={() => props.chatActions.open(chat.migratedFromChatID!)}>Открыть старую переписку</button>
+        </div>
+      )}
+
       {materialsOpen && (
         <ChatMaterials
           chatID={chatID}
