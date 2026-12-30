@@ -46,7 +46,7 @@ export function createApp({ fetchImpl = fetch, secrets, dataDir = null, endpoint
     ['GET', /^\/overview$/, ([], query) => ops.overview({ force: query.force === '1' })],
     ['GET', /^\/projects\/([^/]+)$/, ([id], query) => ops.project(decodeURIComponent(id), { force: query.force === '1' })],
     ['POST', /^\/match$/, (_, __, body) => ops.match(Array.isArray(body.queries) ? body.queries.map((q) => ({ key: String(q.key ?? ''), name: String(q.name ?? '').slice(0, 300) })) : [])],
-    ['POST', /^\/chat-context$/, (_, __, body) => ops.chatContext({ chatId: text(body.chatId, 'chatId', 100), folderIds: (Array.isArray(body.folderIds) ? body.folderIds : []).slice(0, 20).map(String), agentName: String(body.agentName ?? '').slice(0, 300) })],
+    ['POST', /^\/chat-context$/, (_, __, body) => ops.chatContext({ chatId: text(body.chatId, 'chatId', 100), alsoChatIds: (Array.isArray(body.alsoChatIds) ? body.alsoChatIds : []).slice(0, 5).map(String), folderIds: (Array.isArray(body.folderIds) ? body.folderIds : []).slice(0, 20).map(String), agentName: String(body.agentName ?? '').slice(0, 300) })],
 
     // Links live in the CRM's own small file; they never touch AI Project.
     ['GET', /^\/links$/, () => ({ links: ops.links() })],

@@ -59,6 +59,8 @@ struct ChatDTO: Codable, Identifiable, Sendable {
     let tariffPeriod: String?
     let mcp: String?
     let agentProject: String?
+    /// Id of the basic group this supergroup replaced (its links live there).
+    let migratedFromChatID: String?
     let tagIDs: [String]
     let labelIDs: [String]
     let tagNames: [String]
@@ -102,6 +104,7 @@ struct ChatDTO: Codable, Identifiable, Sendable {
         tariffPeriod = crm.tariffPeriod
         mcp = crm.mcp
         agentProject = crm.agentProject
+        migratedFromChatID = crm.migratedFrom
         tagIDs = crm.tagIDs
         labelIDs = crm.labelIDs
         tagNames = crm.tagNames

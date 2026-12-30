@@ -241,8 +241,9 @@ export function createOps({ client, session, links, settings, endpoints, now = (
     },
 
     /** What a conversation's side panel needs: the projects already linked to this chat or its folders, plus a suggestion if none. */
-    async chatContext({ chatId, folderIds = [], agentName = '' }) {
-      const linked = [...links.forTargets('chat', [String(chatId)]), ...links.forTargets('folder', folderIds.map(String))];
+    async chatContext({ chatId, alsoChatIds = [], folderIds = [], agentName = '' }) {
+      // alsoChatIds: the basic group this supergroup replaced; its links still belong here.
+      const linked = [...links.forTargets('chat', [String(chatId), ...alsoChatIds.map(String)]), ...links.forTargets('folder', folderIds.map(String))];
       const snap = await snapshot();
       const d = derive(snap);
       const byId = new Map(d.projects.map((p) => [p.id, p]));

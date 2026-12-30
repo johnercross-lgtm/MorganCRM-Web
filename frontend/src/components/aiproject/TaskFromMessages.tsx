@@ -31,7 +31,7 @@ export function TaskFromMessagesAiProject({ chat, catalogFolders, messages, onCl
       if (!alive) return;
       setStatus(s);
       const ready = s.consent && s.connection !== 'needs-consent' && s.connection !== 'needs-login';
-      setContext(ready ? await aiproject.chatContext({ chatId: chat.id, folderIds, agentName }).catch(() => null) : null);
+      setContext(ready ? await aiproject.chatContext({ chatId: chat.id, alsoChatIds: chat.migratedFromChatID ? [chat.migratedFromChatID] : [], folderIds, agentName }).catch(() => null) : null);
     }).catch(() => { if (alive) { setStatus(null); setContext(null); } });
     return () => { alive = false; };
   }, [chat.id, folderIds, agentName]);

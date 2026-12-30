@@ -167,6 +167,40 @@ actor CRMRepository {
         try execute("UPDATE crm_chats SET agent_project = ? WHERE agent_project = ?", values: [.text(to), .text(from)])
     }
 
+    /// A basic group became a supergroup (a new chat id). The CRM work done on
+    /// the old chat — status, folders, notes, tags, links, tasks — moves to the
+    /// new one, and the old one goes to the archive. Skipped when the new chat
+    /// has already been worked on, so nothing is ever overwritten. Returns
+    /// whether anything moved.
+    @discardableResult
+    func migrateChat(from oldID: Int64, to newID: Int64) throws -> Bool {
+        guard let old = try chat(telegramID: oldID), let new = try chat(telegramID: newID) else { return false }
+        if new.migratedFrom == String(oldID) { return false }
+        let untouched = new.statusID == "needs-action" && new.projectID == nil && new.noteText.isEmpty
+            && new.tagIDs.isEmpty && new.labelIDs.isEmpty && new.agentProject == nil
+        let from = SQLValue.text(String(oldID)), to = SQLValue.text(String(newID))
+        if untouched {
+            try execute("""
+                UPDATE crm_chats SET
+                    visibility = o.visibility, visibility_source = o.visibility_source, status_id = o.status_id,
+                    project_id = o.project_id, additional_project_ids = o.additional_project_ids, priority = o.priority,
+                    note_text = o.note_text, next_action = o.next_action, next_action_due_at = o.next_action_due_at,
+                    tariff_name = o.tariff_name, tariff_price = o.tariff_price, tariff_period = o.tariff_period,
+                    tag_ids = o.tag_ids, label_ids = o.label_ids, mcp = o.mcp, agent_project = o.agent_project,
+                    is_focus_pinned = o.is_focus_pinned, focus_pinned_at = o.focus_pinned_at,
+                    is_note_focus_pinned = o.is_note_focus_pinned, note_focus_pinned_at = o.note_focus_pinned_at,
+                    note_updated_at = o.note_updated_at, detected_project_name = o.detected_project_name
+                FROM (SELECT * FROM crm_chats WHERE telegram_id = ?) AS o
+                WHERE crm_chats.telegram_id = ?
+                """, values: [from, to])
+            try execute("UPDATE crm_useful_links SET telegram_chat_id = ? WHERE telegram_chat_id = ?", values: [to, from])
+            try execute("UPDATE crm_tasks SET telegram_chat_id = ? WHERE telegram_chat_id = ?", values: [to, from])
+        }
+        try execute("UPDATE crm_chats SET migrated_from = ? WHERE telegram_id = ?", values: [from, to])
+        if !old.isArchived { try execute("UPDATE crm_chats SET is_archived = 1 WHERE telegram_id = ?", values: [from]) }
+        return untouched
+    }
+
     func updateChat(telegramID: Int64, input: CRMUpdateInput) throws -> CRMChatRecord {
         guard try chat(telegramID: telegramID) != nil else { throw RepositoryError.recordMissing }
         let key = SQLValue.text(String(telegramID))
@@ -992,6 +1026,7 @@ actor CRMRepository {
         try rebuildFoldersWithoutUniqueTitle()
         try addColumnIfMissing(table: "crm_chats", column: "mcp", definition: "TEXT")
         try addColumnIfMissing(table: "crm_chats", column: "agent_project", definition: "TEXT")
+        try addColumnIfMissing(table: "crm_chats", column: "migrated_from", definition: "TEXT")
         try addColumnIfMissing(table: "crm_folders", column: "focus_pinned_at", definition: "REAL")
         try addColumnIfMissing(table: "crm_folders", column: "status_ids", definition: "TEXT")
         try addColumnIfMissing(table: "crm_folders", column: "created_at", definition: "REAL")
@@ -1120,7 +1155,8 @@ actor CRMRepository {
             isNoteFocusPinned: int(row, "is_note_focus_pinned") != 0,
             noteFocusPinnedAt: real(row, "note_focus_pinned_at").map(Date.init(timeIntervalSince1970:)),
             noteUpdatedAt: real(row, "note_updated_at").map(Date.init(timeIntervalSince1970:)),
-            detectedProjectName: text(row, "detected_project_name")
+            detectedProjectName: text(row, "detected_project_name"),
+            migratedFrom: text(row, "migrated_from")
         )
     }
 

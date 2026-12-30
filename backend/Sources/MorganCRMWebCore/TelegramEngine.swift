@@ -46,6 +46,8 @@ actor TelegramEngine {
     /// Telegram Business quick replies, kept up to date from TDLib's updates.
     var quickReplyCache: [Int: QuickReplyDTO] = [:]
     var quickReplyOrder: [Int] = []
+    /// Basic group chat id → the supergroup chat that replaced it.
+    var upgradedChats: [Int64: Int64] = [:]
 
     init(repository: CRMRepository, eventHub: EventHub) {
         self.repository = repository
@@ -1188,6 +1190,7 @@ actor TelegramEngine {
         case "updateNewChat":
             guard let raw = update.dictionary(forKey: "chat"), let chat = TelegramChat.fromChatObject(raw) else { return }
             await store(chat)
+            if upgradedChats[chat.id] != nil || upgradedChats.values.contains(chat.id) { await migrateUpgradedChats() }
         case "updateUser":
             let user = update.dictionary(forKey: "user") ?? update
             if let myID = myIdentity?.userID, user.int64(forKey: "id") == myID {
@@ -1275,6 +1278,11 @@ actor TelegramEngine {
             if let message = history.messages.first(where: { $0.id == messageID }) {
                 await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
             }
+        case "updateBasicGroup":
+            guard let group = update.dictionary(forKey: "basic_group"), let groupID = group.int64(forKey: "id"),
+                  let superID = group.int64(forKey: "upgraded_to_supergroup_id"), superID != 0 else { return }
+            upgradedChats[-groupID] = -(1_000_000_000_000 + superID)
+            await migrateUpgradedChats()
         case "updateQuickReplyShortcut":
             if let shortcut = update.dictionary(forKey: "shortcut") { storeQuickReply(shortcut) }
         case "updateQuickReplyShortcutDeleted":
@@ -1819,6 +1827,16 @@ actor TelegramEngine {
         guard response.string(forKey: "@type") == "message", let message = TelegramMessage.fromMessageObject(response) else { return }
         upsert(message)
         await eventHub.publish(ServerEvent(type: "message.updated", chatID: String(chatID), message: await messageDTO(message)))
+    }
+
+    /// Moves CRM work from a basic group to the supergroup it became, once both are known.
+    func migrateUpgradedChats() async {
+        for (old, new) in upgradedChats {
+            guard let moved = try? await repository.migrateChat(from: old, to: new) else { continue }
+            if moved, let record = try? await repository.chat(telegramID: new) {
+                await eventHub.publish(ServerEvent(type: "chat.updated", chatID: String(new), chat: ChatDTO(telegram: chats[new], crm: record)))
+            }
+        }
     }
 
     func requestThrowing(_ request: [String: Any]) async throws -> [String: Any] {

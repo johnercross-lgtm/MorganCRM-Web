@@ -125,6 +125,8 @@ export type Chat = {
   tariffPeriod?: string;
   mcp?: string;
   agentProject?: string;
+  /** The basic group this supergroup replaced. */
+  migratedFromChatID?: string;
   tagIDs: string[];
   labelIDs: string[];
   tagNames: string[];

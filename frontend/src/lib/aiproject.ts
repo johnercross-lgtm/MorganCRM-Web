@@ -88,7 +88,7 @@ export const aiproject = {
   overview: (force = false) => request<ApOverview>('GET', `/overview${force ? '?force=1' : ''}`),
   project: (id: string, force = false) => request<ApDetail>('GET', `/projects/${encodeURIComponent(id)}${force ? '?force=1' : ''}`),
   match: (queries: { key: string; name: string }[]) => request<{ results: ApMatch[] }>('POST', '/match', { queries }),
-  chatContext: (input: { chatId: string; folderIds: string[]; agentName: string }) => request<ApChatContext>('POST', '/chat-context', input),
+  chatContext: (input: { chatId: string; alsoChatIds?: string[]; folderIds: string[]; agentName: string }) => request<ApChatContext>('POST', '/chat-context', input),
   links: () => request<{ links: { aiProjectId: string; kind: 'chat' | 'folder'; targetId: string }[] }>('GET', '/links'),
   link: (aiProjectId: string, kind: 'chat' | 'folder', targetId: string) => request('POST', '/links', { aiProjectId, kind, targetId }).then((r) => { announceLinksChanged(); return r; }),
   writeEnable: (enabled: boolean) => request<ApStatus>('POST', '/write/enable', { enabled }),

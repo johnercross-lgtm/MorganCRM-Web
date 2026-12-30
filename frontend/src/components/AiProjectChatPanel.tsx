@@ -47,7 +47,7 @@ export function AiProjectChatPanel({ chat, catalogFolders }: Props) {
   const ready = Boolean(s && s.consent && s.connection !== 'needs-consent' && s.connection !== 'needs-login');
   const agentName = chat.agentProject?.trim() || chat.detectedProjectName?.trim() || '';
   const context = useAsync<ApChatContext | null>(
-    () => (ready ? aiproject.chatContext({ chatId: chat.id, folderIds, agentName }) : Promise.resolve(null)),
+    () => (ready ? aiproject.chatContext({ chatId: chat.id, alsoChatIds: chat.migratedFromChatID ? [chat.migratedFromChatID] : [], folderIds, agentName }) : Promise.resolve(null)),
     [ready, chat.id, folderIds.join(','), agentName, version],
   );
   const c = context.data ?? undefined;

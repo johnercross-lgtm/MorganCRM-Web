@@ -38,6 +38,8 @@ struct CRMChatRecord: Sendable, Equatable {
     var noteFocusPinnedAt: Date?
     var noteUpdatedAt: Date?
     var detectedProjectName: String?
+    /// A basic group that became this supergroup: its CRM work moved here.
+    var migratedFrom: String? = nil
 
     /// Every folder this chat is filed in — the primary one first.
     var folderIDs: [String] {
