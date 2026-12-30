@@ -163,7 +163,7 @@ actor TelegramEngine {
         )
     }
 
-    func openChat(_ chatID: Int64) async throws -> MessagePageDTO {
+    func openChatCore(_ chatID: Int64) async throws -> MessagePageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         if openChatID != chatID, let previous = openChatID {
             _ = await request(["@type": "closeChat", "chat_id": previous])
@@ -183,15 +183,95 @@ actor TelegramEngine {
         openChatID = nil
     }
 
-    func history(chatID: Int64, cursor: Int64?, direction: String) async throws -> MessagePageDTO {
+    func historyCore(chatID: Int64, cursor: Int64?, direction: String) async throws -> MessagePageDTO {
         guard authorization.state == "ready" else { throw EngineError.telegramNotReady }
         if histories[chatID]?.didLoadInitialPage != true {
-            return try await openChat(chatID)
+            return try await openChatCore(chatID)
         }
         guard let cursor else { return await page(chatID) }
         let pageDirection: HistoryDirection = direction == "newer" ? .newer : .older
         try await loadHistory(chatID: chatID, cursor: cursor, direction: pageDirection, initial: false)
         return await page(chatID)
+    }
+
+    // MARK: - History from before a group became a supergroup
+
+    /// Ids of messages from the basic group a supergroup replaced are shifted
+    /// by this, so they never collide with the supergroup's own ids and still
+    /// sort and page like any other message.
+    static let legacyOffset: Int64 = 1 << 52
+
+    func legacySource(of chatID: Int64) async -> Int64? {
+        if let old = upgradedChats.first(where: { $0.value == chatID })?.key { return old }
+        guard let raw = (try? await repository.chat(telegramID: chatID))?.migratedFrom else { return nil }
+        return Int64(raw)
+    }
+
+    /// An action on a message from the old group is an action in the old group.
+    func resolveLegacy(chatID: Int64, messageID: Int64) async -> (chatID: Int64, messageID: Int64) {
+        guard messageID >= Self.legacyOffset, let old = await legacySource(of: chatID) else { return (chatID, messageID) }
+        return (old, messageID - Self.legacyOffset)
+    }
+
+    private func remapLegacy(_ dto: MessageDTO, old: Int64, new: Int64) -> MessageDTO? {
+        guard let data = try? encoder.encode(dto),
+              var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let id = (object["id"] as? String).flatMap(Int64.init), id > 0, id < Self.legacyOffset else { return nil }
+        object["id"] = String(id + Self.legacyOffset)
+        object["chatID"] = String(new)
+        if let reply = (object["replyToMessageID"] as? String).flatMap(Int64.init), reply > 0, reply < Self.legacyOffset {
+            let replyChat = object["replyToChatID"] as? String
+            if replyChat == nil || replyChat == String(old) {
+                object["replyToMessageID"] = String(reply + Self.legacyOffset)
+                object["replyToChatID"] = String(new)
+            }
+        }
+        guard let out = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(MessageDTO.self, from: out)
+    }
+
+    /// The old group's messages, presented as part of the new chat. `before` is
+    /// the old group's own id of the oldest message already shown.
+    private func legacyWindow(old: Int64, new: Int64, before: Int64?) async throws -> MessagePageDTO {
+        if histories[old]?.didLoadInitialPage != true {
+            try await loadHistory(chatID: old, cursor: 0, direction: .older, initial: true)
+        } else if let before {
+            try await loadHistory(chatID: old, cursor: before, direction: .older, initial: false)
+        }
+        let source = await page(old)
+        return MessagePageDTO(
+            chatID: String(new), messages: source.messages.compactMap { remapLegacy($0, old: old, new: new) },
+            hasOlder: source.hasOlder, hasNewer: false,
+            oldestID: source.oldestID.flatMap(Int64.init).map { String($0 + Self.legacyOffset) }, newestID: nil
+        )
+    }
+
+    private func withLegacyFlag(_ page: MessagePageDTO, chatID: Int64) async -> MessagePageDTO {
+        guard !page.hasOlder, await legacySource(of: chatID) != nil else { return page }
+        return MessagePageDTO(chatID: page.chatID, messages: page.messages, hasOlder: true, hasNewer: page.hasNewer,
+                              oldestID: page.oldestID, newestID: page.newestID)
+    }
+
+    func openChat(_ chatID: Int64) async throws -> MessagePageDTO {
+        await withLegacyFlag(try await openChatCore(chatID), chatID: chatID)
+    }
+
+    func history(chatID: Int64, cursor: Int64?, direction: String) async throws -> MessagePageDTO {
+        guard direction != "newer", let old = await legacySource(of: chatID) else {
+            return try await historyCore(chatID: chatID, cursor: cursor, direction: direction)
+        }
+        if let cursor, cursor >= Self.legacyOffset {
+            return try await legacyWindow(old: old, new: chatID, before: cursor - Self.legacyOffset)
+        }
+        let own = try await historyCore(chatID: chatID, cursor: cursor, direction: direction)
+        if own.hasOlder { return own }
+        if cursor == nil { return await withLegacyFlag(own, chatID: chatID) }
+        // The supergroup's own history is exhausted: continue into the old group.
+        let legacy = try await legacyWindow(old: old, new: chatID, before: nil)
+        return MessagePageDTO(chatID: own.chatID, messages: own.messages + legacy.messages, hasOlder: legacy.hasOlder,
+                              hasNewer: own.hasNewer, oldestID: legacy.oldestID ?? own.oldestID, newestID: own.newestID)
     }
 
     func historyDiagnostics(chatID: Int64) -> HistoryDiagnosticsDTO {

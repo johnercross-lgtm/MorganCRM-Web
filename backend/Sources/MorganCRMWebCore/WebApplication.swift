@@ -441,8 +441,9 @@ public enum WebApplication {
             do { return try await telegram.botInfo(chatID: chatID) } catch { throw httpError(error) }
         }
         router.post("/api/chats/{chatID}/messages/{messageID}/callback") { request, context async throws -> CallbackAnswerDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             let input = try await request.decode(as: CallbackInput.self, context: context)
             do { return try await telegram.callbackAnswer(chatID: chatID, messageID: messageID, data: input.data) } catch { throw httpError(error) }
         }
@@ -456,33 +457,38 @@ public enum WebApplication {
             return HealthDTO(status: "ok")
         }
         router.get("/api/chats/{chatID}/messages/{messageID}/actions") { _, context async throws -> MessageDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             do { return try await telegram.messageCapabilities(chatID: chatID, messageID: messageID) }
             catch { throw httpError(error) }
         }
         router.get("/api/chats/{chatID}/messages/{messageID}/context") { _, context async throws -> MessagePageDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             do { return try await telegram.messageContext(chatID: chatID, messageID: messageID) }
             catch { throw httpError(error) }
         }
         router.get("/api/chats/{chatID}/messages/{messageID}/available-reactions") { _, context async throws -> [ReactionOptionDTO] in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             do { return try await telegram.availableReactions(chatID: chatID, messageID: messageID) }
             catch { throw httpError(error) }
         }
         router.patch("/api/chats/{chatID}/messages/{messageID}") { request, context async throws -> MessageDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             let input = try await request.decode(as: EditMessageInput.self, context: context)
             do { return try await telegram.editMessage(chatID: chatID, messageID: messageID, text: input.text) }
             catch { throw httpError(error) }
         }
         router.patch("/api/chats/{chatID}/scheduled-messages/{messageID}") { request, context async throws -> HealthDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             let input = try await request.decode(as: EditScheduledMessageInput.self, context: context)
 
             let formatter = ISO8601DateFormatter()
@@ -506,8 +512,9 @@ public enum WebApplication {
         }
 
         router.delete("/api/chats/{chatID}/messages/{messageID}") { request, context async throws -> HealthDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             let revoke = queryValue(request, named: "revoke") == "true"
             do { try await telegram.deleteMessage(chatID: chatID, messageID: messageID, revoke: revoke) }
             catch { throw httpError(error) }
@@ -548,15 +555,17 @@ public enum WebApplication {
             return HealthDTO(status: "ok")
         }
         router.post("/api/chats/{chatID}/messages/{messageID}/transcribe") { _, context async throws -> HealthDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             do { try await telegram.transcribeMessage(chatID: chatID, messageID: messageID) }
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")
         }
         router.post("/api/chats/{chatID}/messages/{messageID}/pin") { _, context async throws -> HealthDTO in
-            let chatID = try requireChatID(context)
-            let messageID = try requireMessageID(context)
+            var chatID = try requireChatID(context)
+            var messageID = try requireMessageID(context)
+            (chatID, messageID) = await telegram.resolveLegacy(chatID: chatID, messageID: messageID)
             do { try await telegram.pinMessage(chatID: chatID, messageID: messageID) }
             catch { throw httpError(error) }
             return HealthDTO(status: "ok")

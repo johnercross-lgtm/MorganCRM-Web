@@ -983,8 +983,8 @@ export function MessageTimeline(props: Props) {
 
       {chat.migratedFromChatID && (
         <div className="migrated-bar" role="note">
-          <span>Раньше это была обычная группа — Telegram сменил ей номер. Переписка до перехода лежит в архиве, работа с клиентом перенесена сюда.</span>
-          <button type="button" onClick={() => props.chatActions.open(chat.migratedFromChatID!)}>Открыть старую переписку</button>
+          <span>Раньше это была обычная группа — Telegram сменил ей номер. Старая переписка подгружается выше при прокрутке, работа с клиентом перенесена сюда.</span>
+          <button type="button" onClick={() => props.chatActions.open(chat.migratedFromChatID!)}>Открыть старый чат</button>
         </div>
       )}
 
